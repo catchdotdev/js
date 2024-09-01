@@ -1,13 +1,27 @@
 {
   "name": "next",
-  "version": "1.0.1",
-  "description": "",
+  "version": "1.0.2",
+  "description": "> TODO: description",
   "main": "index.js",
-  "private": true,
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
-  "author": "",
-  "license": "ISC"
+  "author": "mecatchdev <me@catch.dev>",
+  "license": "ISC",
+  "homepage": "https://github.com/tinycatch/js#readme",
+  "directories": {
+    "lib": "lib",
+    "test": "__tests__"
+  },
+  "files": [
+    "lib"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tinycatch/js.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tinycatch/js/issues"
+  }
 }
