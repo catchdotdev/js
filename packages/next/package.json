@@ -1,5 +1,5 @@
 {
-  "name": "next",
+  "name": "@tinycatch/next",
   "version": "1.0.3",
   "description": "> TODO: description",
   "main": "index.js",
@@ -23,5 +23,6 @@
   },
   "bugs": {
     "url": "https://github.com/tinycatch/js/issues"
-  }
+  },
+  "gitHead": "2c3b861317725b92183609406b50446b8ba4d824"
 }

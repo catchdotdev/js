@@ -1,5 +1,5 @@
 {
-  "name": "nest",
+  "name": "@tinycatch/nest",
   "version": "1.0.2",
   "description": "> TODO: description",
   "author": "mecatchdev <me@catch.dev>",
@@ -22,5 +22,6 @@
   },
   "bugs": {
     "url": "https://github.com/tinycatch/js/issues"
-  }
+  },
+  "gitHead": "2c3b861317725b92183609406b50446b8ba4d824"
 }
