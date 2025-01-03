@@ -1,6 +1,6 @@
 {
   "name": "@tinycatch/nest",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "> TODO: description",
   "author": "",
   "homepage": "https://github.com/tinycatch/js#readme",
@@ -25,6 +25,6 @@
   },
   "gitHead": "2c3b861317725b92183609406b50446b8ba4d824",
   "dependencies": {
-    "@tinycatch/shared-browser": "^1.0.0"
+    "@tinycatch/shared-browser": "^1.0.1"
   }
 }
