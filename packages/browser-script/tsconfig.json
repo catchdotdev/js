@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "lib": ["es2019", "dom"],
+    "module": "es6",
+    "target": "es2019"
+  }
+}
