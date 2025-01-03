@@ -2,7 +2,7 @@
   "name": "@tinycatch/express",
   "version": "1.0.3",
   "description": "> TODO: description",
-  "author": "mecatchdev <me@catch.dev>",
+  "author": "",
   "homepage": "https://github.com/tinycatch/js#readme",
   "license": "ISC",
   "main": "lib/express.js",

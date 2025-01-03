@@ -2,7 +2,7 @@
   "name": "@tinycatch/nest",
   "version": "1.0.3",
   "description": "> TODO: description",
-  "author": "mecatchdev <me@catch.dev>",
+  "author": "",
   "homepage": "https://github.com/tinycatch/js#readme",
   "license": "ISC",
   "main": "index",
@@ -23,5 +23,8 @@
   "bugs": {
     "url": "https://github.com/tinycatch/js/issues"
   },
-  "gitHead": "2c3b861317725b92183609406b50446b8ba4d824"
+  "gitHead": "2c3b861317725b92183609406b50446b8ba4d824",
+  "dependencies": {
+    "@tinycatch/shared-browser": "^1.0.0"
+  }
 }
