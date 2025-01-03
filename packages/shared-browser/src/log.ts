@@ -153,14 +153,6 @@ export const processOnError = (message, source, line, column, err) => {
   return true;
 };
 
-// Register error handlers to send events to the server.
-
-window.onerror = processOnError;
-window.addEventListener("unhandledrejection", (event) => {
-  const { message, stack } = event.reason;
-  processOnError(message, "", "", "", { stack });
-});
-
 // Activity Tracking for HAU, DAU, WAU, MAU, etc. Send a ping every 5 minutes.
 
 let lastTime = 0;
@@ -172,16 +164,30 @@ export const logActivity = () => {
     processOnError("ping", "", "", "", { stack: "" });
   }
 };
-document.addEventListener("click", logActivity);
-document.addEventListener("keydown", logActivity);
-document.addEventListener("touchstart", logActivity);
 
-// Periodically trigger sync (e.g., every 5 minutes), this'll be no-op if there are no requests to sync.
-setInterval(() => {
-  manualSync()
-    .then(() => console.log("Manual sync completed ✅"))
-    .catch((error) => console.error("Manual sync error:", error));
-}, 5 * 60 * 1000);
+export const install = () => {
+  // Register error handlers to send events to the server.
+  window.onerror = processOnError;
+  window.addEventListener("unhandledrejection", (event) => {
+    const { message, stack } = event.reason;
+    processOnError(message, "", "", "", { stack });
+  });
 
-// Initialize TinyCatch and send data to the server.
-console.log("TinyCatch initialized! ✅");
+  // For DAU, HAU, WAU, MAU, etc. Send a ping every 5 minutes.
+  document.addEventListener("click", logActivity);
+  document.addEventListener("keydown", logActivity);
+  document.addEventListener("touchstart", logActivity);
+
+  // Periodically trigger sync (e.g., every 5 minutes), this'll be no-op if there are no requests to sync.
+  setInterval(
+    () => {
+      manualSync()
+        .then(() => console.log("Manual sync completed ✅"))
+        .catch((error) => console.error("Manual sync error:", error));
+    },
+    5 * 60 * 1000
+  );
+
+  // Initialize TinyCatch and send djata to the server.
+  console.log("TinyCatch initialized! ✅");
+};

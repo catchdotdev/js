@@ -12,7 +12,7 @@ const apiUrl = isProduction ? 'https://tinycatch.com' : 'http://localhost:4000';
  */
 const bundle = (config) => ({
   ...config,
-  input: 'src/tinycatch.ts',
+  input: 'lib/browser-script.ts',
   external: (id) => !/^[./]/.test(id),
 });
 
