@@ -2,13 +2,14 @@
   "name": "@tinycatch/browser-script",
   "version": "1.0.6",
   "scripts": {
-    "build": "NODE_ENV=production npx rollup -c && cp dist/browser/tinycatch.js ../frontend/public",
-    "build:dev": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser/tinycatch.js ../frontend/public\"",
-    "start": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser/tinycatch.js ../frontend/public\"",
+    "build": "NODE_ENV=production npx rollup -c && cp dist/browser/browser-script.js ../../../../frontend/public",
+    "build:dev": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser/browser-script.js ../../../../frontend/public\"",
+    "start": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser/browser-script.js ../../../../frontend/public\"",
     "test": "npm run test_lint && npm run test_coverage",
     "test_lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "test_coverage": "jest --coverage",
-    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\""
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
+    "prepublishOnly": "NODE_ENV=production npx rollup -c "
   },
   "main": "dist/tinycatch.js",
   "module": "dist/tinycatch.mjs",

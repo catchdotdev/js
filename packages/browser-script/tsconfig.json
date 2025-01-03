@@ -2,6 +2,9 @@
   "compilerOptions": {
     "lib": ["es2019", "dom"],
     "module": "es6",
-    "target": "es2019"
+    "target": "es2019",
+    "paths": {
+      "@tinycatch/shared-browser": ["../shared-browser/lib/shared-browser"]
+    }
   }
 }
