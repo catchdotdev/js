@@ -1,6 +1,6 @@
 // This is the sdk. It's written in a unit testable way. It's mandatory to be 100% covered by tests.
 
-import { log } from "@tinycatch/shared-browser";
+// import { log } from "@tinycatch/shared-browser";
 
 type Request = {
   url: string;
