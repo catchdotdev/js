@@ -1,5 +1,5 @@
 {
-  "name": "shared-backend",
+  "name": "@tinycatch/shared-backend",
   "version": "1.0.0",
   "description": "> TODO: description",
   "author": "mecatchdev <me@catch.dev>",
