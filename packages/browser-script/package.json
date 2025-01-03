@@ -1,6 +1,6 @@
 {
   "name": "@tinycatch/browser-script",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "scripts": {
     "build": "NODE_ENV=production npx rollup -c && cp dist/browser/tinycatch.js ../frontend/public",
     "build:dev": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser/tinycatch.js ../frontend/public\"",
@@ -17,7 +17,7 @@
     "@jest/globals": "^29.7.0",
     "@rollup/plugin-json": "^6.1.0",
     "@rollup/plugin-terser": "^0.4.4",
-    "@tinycatch/shared-browser": "^1.0.1",
+    "@tinycatch/shared-browser": "^1.0.2",
     "@types/jest": "^29.5.12",
     "@typescript-eslint/eslint-plugin": "^6.0.0",
     "@typescript-eslint/parser": "^6.0.0",

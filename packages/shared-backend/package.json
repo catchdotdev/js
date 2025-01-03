@@ -1,6 +1,6 @@
 {
   "name": "@tinycatch/shared-backend",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "> TODO: description",
   "author": "mecatchdev <me@catch.dev>",
   "homepage": "https://github.com/tinycatch/js#readme",
@@ -22,5 +22,8 @@
   },
   "bugs": {
     "url": "https://github.com/tinycatch/js/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

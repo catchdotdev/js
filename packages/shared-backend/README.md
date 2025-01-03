@@ -1,11 +1,11 @@
-# `shared-backend`
+# `@tinycatch/shared-backend`
 
 > TODO: description
 
 ## Usage
 
 ```
-const sharedBackend = require('shared-backend');
+const sharedBackend = require('@tinycatch/shared-backend');
 
 // TODO: DEMONSTRATE API
 ```
