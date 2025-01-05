@@ -6,6 +6,6 @@
     "outDir": "./dist",
     "strict": true
   },
-  "include": ["src/**/*"],
+  "include": ["lib/index.ts", "lib/log.ts"],
   "exclude": ["node_modules", "dist"]
 }

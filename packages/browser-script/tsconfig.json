@@ -4,7 +4,7 @@
     "module": "es6",
     "target": "es2019",
     "paths": {
-      "@tinycatch/shared-browser": ["../shared-browser/lib/shared-browser"]
+      "@tinycatch/shared-browser": ["../shared-browser/lib/index"]
     }
   }
 }

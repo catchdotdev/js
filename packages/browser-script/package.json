@@ -56,5 +56,8 @@
   },
   "bugs": {
     "url": "https://github.com/tinycatch/js/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
