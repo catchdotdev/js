@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2020", // Target modern JavaScript features
+    "module": "CommonJS", // CommonJS module system (used by Node.js)
+    "lib": ["ES2020"], // Include necessary libraries
+    "moduleResolution": "node", // Resolve modules in Node.js style
+    "strict": true, // Enable all strict type-checking options
+    "esModuleInterop": true, // Allow default imports from CommonJS modules
+    "forceConsistentCasingInFileNames": true, // Enforce consistent casing in file names
+    "skipLibCheck": true, // Skip type checking for declaration files
+    "outDir": "./dist", // Output directory for compiled files
+    "resolveJsonModule": true, // Allow importing JSON files
+    "types": ["node"], // Include Node.js types
+    "noImplicitAny": true, // Disallow `any` unless explicitly typed
+    "useDefineForClassFields": true, // Align behavior with ECMAScript standards
+    "paths": {
+      "@tinycatch/express": ["../../packages/express/lib/index"],
+      "@tinycatch/shared-backend": ["../../packages/shared-backend/lib/index"]
+    }
+  },
+  "include": ["index.ts"],
+  "exclude": ["node_modules", "dist"]
+}
