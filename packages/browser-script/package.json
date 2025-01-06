@@ -2,22 +2,25 @@
   "name": "@tinycatch/browser-script",
   "version": "1.0.9",
   "scripts": {
-    "build": "NODE_ENV=production npx rollup -c && cp dist/browser/browser-script.js ../../../../frontend/public",
-    "build:dev": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser/browser-script.js ../../../../frontend/public\"",
-    "start": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser/browser-script.js ../../../../frontend/public\"",
+    "build": "NODE_ENV=production npx rollup -c && cp dist/browser-script.js ../../../../frontend/public/tinycatch.js",
+    "build:dev": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser-script.js ../../../../frontend/public/tinycatch.js\"",
+    "start": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser-script.js ../../../../frontend/public/tinycatch.js\"",
     "test": "npm run test_lint && npm run test_coverage",
     "test_lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "test_coverage": "jest --coverage",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "prepublishOnly": "NODE_ENV=production npx rollup -c "
   },
-  "main": "dist/tinycatch.js",
-  "module": "dist/tinycatch.mjs",
+  "main": "dist/browser/browser-script.js",
   "typings": "dist/tinycatch.d.ts",
+  "type": "module",
   "devDependencies": {
     "@jest/globals": "^29.7.0",
+    "@rollup/plugin-alias": "^5.1.1",
     "@rollup/plugin-json": "^6.1.0",
+    "@rollup/plugin-node-resolve": "^16.0.0",
     "@rollup/plugin-terser": "^0.4.4",
+    "@rollup/plugin-typescript": "^12.1.2",
     "@types/jest": "^29.5.12",
     "@typescript-eslint/eslint-plugin": "^6.0.0",
     "@typescript-eslint/parser": "^6.0.0",
@@ -35,6 +38,7 @@
     "ts-jest": "^29.1.2"
   },
   "dependencies": {
+    "@rollup/plugin-commonjs": "^28.0.2",
     "@rollup/plugin-replace": "^5.0.5",
     "tslint": "^6.1.3"
   },

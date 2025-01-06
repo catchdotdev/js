@@ -201,8 +201,12 @@ export const install = (
   setInterval(
     () => {
       manualSync()
-        .then(() => console.log("Manual sync completed ✅"))
-        .catch((error) => console.error("Manual sync error:", error));
+        .then(() => {
+          console.log("Manual sync completed ✅");
+        })
+        .catch((error) => {
+          console.error("Manual sync error:", error);
+        });
     },
     5 * 60 * 1000
   );
