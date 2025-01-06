@@ -11,8 +11,7 @@
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "prepublishOnly": "NODE_ENV=production npx rollup -c "
   },
-  "main": "dist/browser/browser-script.js",
-  "typings": "dist/tinycatch.d.ts",
+  "main": "dist/browser-script.js",
   "type": "module",
   "devDependencies": {
     "@jest/globals": "^29.7.0",
