@@ -1,6 +1,6 @@
 {
   "name": "@tinycatch/browser-script",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "scripts": {
     "build": "NODE_ENV=production npx rollup -c && cp dist/browser-script.js ../../../../frontend/public/tinycatch.js",
     "build:dev": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser-script.js ../../../../frontend/public/tinycatch.js\"",
