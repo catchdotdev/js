@@ -160,6 +160,8 @@ export const processOnError = (
   return true;
 };
 
+export const log = processOnError;
+
 // Activity Tracking for HAU, DAU, WAU, MAU, etc. Send a ping every 5 minutes.
 
 let lastTime = 0;
