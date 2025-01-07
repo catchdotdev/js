@@ -61,5 +61,6 @@
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "gitHead": "c03d781107766b312da4e8c6b980ee9133186fe4"
 }
