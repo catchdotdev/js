@@ -1,6 +1,6 @@
 {
   "name": "@tinycatch/shared-browser",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "description": "> TODO: description",
   "scripts": {
     "build": "tsc",
