@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["jest"],
+    "target": "ES2020", // Target modern Node.js
+    "outDir": "./dist/tests/node",
+    "paths": {
+      "@tinycatch/fetch": ["./lib/node/fetch.ts"],
+      "@tinycatch/init": ["./lib/node/init.ts"],
+      "@tinycatch/globals": ["./lib/node/globals.ts"],
+      "@tinycatch/user": ["./lib/node/user.ts"]
+    }
+  },
+  "include": ["tests/node/**/*.ts"]
+}

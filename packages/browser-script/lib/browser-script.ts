@@ -1,3 +1,3 @@
-import { install } from '@tinycatch/shared-browser';
+import { init } from '@tinycatch/core';
 
-install();
+init();

@@ -1,0 +1,54 @@
+{
+  "name": "@tinycatch/core",
+  "version": "1.0.0",
+  "description": "> TODO: description",
+  "author": "mecatchdev <me@catch.dev>",
+  "homepage": "https://github.com/tinycatch/js#readme",
+  "license": "ISC",
+  "main": "./dist/node/index.cjs.js",
+  "module": "./dist/node/index.js",
+  "browser": "./dist/browser/index.js",
+  "directories": {
+    "lib": "lib",
+    "test": "__tests__"
+  },
+  "type": "module",
+  "exports": {
+    "./browser": "./dist/browser/index.js",
+    "./node": "./dist/node/index.js"
+  },
+  "files": [
+    "lib"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tinycatch/js.git"
+  },
+  "scripts": {
+    "build:browser": "BUILD_ENV=browser rollup -c",
+    "build:browser:transfer": "BUILD_ENV=browser rollup -c && cp dist/browser/index.js ../../../../frontend/public/tinycatch.js",
+    "build:node": "BUILD_ENV=node rollup -c",
+    "build:all": "rollup -c",
+    "build:types": "tsc --emitDeclarationOnly",
+    "build": "npm run build:all && npm run build:types",
+    "prepublishOnly": "npm run build:browser",
+    "test:coverage:node": "jest --config jest.node.config.js --coverage",
+    "test:coverage:browser": "jest --config jest.browser.config.js --coverage",
+    "test:coverage": "npm run coverage:node && npm run coverage:browser",
+    "test:coverage:merge": "jest-coverage-merger --coverageDirectory=coverage --outputFile=coverage/merged.lcov",
+    "test:node": "jest --config jest.node.config.js",
+    "test:browser": "jest --config jest.browser.config.js",
+    "test": "npm run test:node && npm run test:browser"
+  },
+  "devDependencies": {
+    "@rollup/plugin-commonjs": "^28.0.2",
+    "@rollup/plugin-node-resolve": "^16.0.0",
+    "@rollup/plugin-terser": "^0.4.4",
+    "rollup": "^4.30.1",
+    "rollup-plugin-esbuild": "^6.1.1",
+    "typescript": "^5.0.0"
+  },
+  "bugs": {
+    "url": "https://github.com/tinycatch/js/issues"
+  }
+}

@@ -10,10 +10,7 @@
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
     "downlevelIteration": true,
-    "noImplicitAny": true,
-    "paths": {
-      "@tinycatch/shared-browser": ["../shared-browser/lib/index.ts"]
-    }
+    "noImplicitAny": true
   },
   "include": ["lib/browser-script.ts"],
   "exclude": ["node_modules", "dist"]

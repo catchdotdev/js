@@ -1,0 +1,48 @@
+import { init as initForPlatform } from "@tinycatch/init";
+import { log, logActivity, manualSync } from "./log";
+import {
+  setBaseUrl,
+  setEnvironment,
+  setKey,
+  setVersion,
+} from "@tinycatch/globals";
+import { identify } from "@tinycatch/user";
+
+export const init = (
+  givenKey?: string,
+  givenVersion?: string,
+  givenEnvironment?: string,
+  givenBaseUrl?: string
+): void => {
+  if (givenKey) {
+    setKey(givenKey);
+  }
+  if (givenVersion) {
+    setVersion(givenVersion);
+  }
+  if (givenEnvironment) {
+    setEnvironment(givenEnvironment);
+  }
+  if (givenBaseUrl) {
+    setBaseUrl(givenBaseUrl);
+  }
+  initForPlatform(log, logActivity);
+  setInterval(
+    () => {
+      manualSync()
+        .then(() => {
+          console.log("Manual sync completed ✅");
+        })
+        .catch((error) => {
+          console.error("Manual sync error:", error);
+        });
+    },
+    5 * 60 * 1000
+  );
+  console.log("TinyCatch initialized! ✅");
+};
+
+export default {
+  init,
+  identify,
+};

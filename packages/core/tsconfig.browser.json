@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["jest"],
+    "lib": ["dom", "es2020"], // Include browser APIs
+    "outDir": "./dist/tests/web",
+    "paths": {
+      "@tinycatch/fetch": ["./lib/browers/fetch.ts"],
+      "@tinycatch/init": ["./lib/browser/init.ts"],
+      "@tinycatch/globals": ["./lib/browser/globals.ts"],
+      "@tinycatch/user": ["./lib/browser/user.ts"]
+    }
+  },
+  "include": ["tests/web/**/*.ts"]
+}
