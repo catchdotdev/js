@@ -1,3 +1,3 @@
-import { init } from '@tinycatch/core';
+import { init } from '@tinycatch/core/browser';
 
 init();

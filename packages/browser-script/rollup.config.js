@@ -1,4 +1,4 @@
-import resolve from '@rollup/plugin-node-resolve';
+import { nodeResolve } from '@rollup/plugin-node-resolve';
 import commonjs from '@rollup/plugin-commonjs';
 import esbuild from 'rollup-plugin-esbuild';
 import terser from '@rollup/plugin-terser';
@@ -13,7 +13,14 @@ const config = [
       },
     ],
     external: [],
-    plugins: [resolve(), commonjs(), esbuild(), terser()],
+    plugins: [
+      nodeResolve({
+        modulePaths: ['../node_modules'],
+      }),
+      commonjs(),
+      esbuild(),
+      terser(),
+    ],
   },
 ];
 

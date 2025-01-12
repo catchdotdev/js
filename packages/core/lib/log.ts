@@ -24,19 +24,8 @@ function makeRequest(
   body: any,
   requestAttemptCount: number = 1
 ): Promise<void> {
-  if (process.env.TC_LOG_ENABLED) {
-    console.log("Making request: ", url, method, body);
-  }
   return fetch(url, method, body).catch(() => {
     // There was an error, so we'll try again later.
-    if (process.env.TC_LOG_ENABLED) {
-      console.log(
-        "Making request failed, queuing for future: ",
-        url,
-        method,
-        body
-      );
-    }
     const request = {
       url,
       method,
