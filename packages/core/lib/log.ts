@@ -71,7 +71,15 @@ export async function manualSync() {
 
 // Request logic for sending events to the server.
 
-export const log = (
+export type LogFunction = (
+  message: string | Event,
+  source?: string,
+  line?: number,
+  column?: number,
+  err?: Error
+) => boolean;
+
+export const log: LogFunction = (
   message: string | Event,
   source: string | undefined,
   line: number | undefined,
@@ -104,9 +112,11 @@ export const log = (
 
 // Activity Tracking for HAU, DAU, WAU, MAU, etc. Send a ping every 5 minutes.
 
+export type LogActivityFunction = () => void;
+
 let lastTime = 0;
 const THRESHOLD = 5 * 60 * 1000; // 5mins in ms;
-export const logActivity = () => {
+export const logActivity: LogActivityFunction = () => {
   const now = Date.now();
   if (now - lastTime >= THRESHOLD) {
     lastTime = now;

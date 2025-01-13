@@ -8,7 +8,7 @@ import {
 } from "@tinycatch/globals";
 import { identify } from "@tinycatch/user";
 
-export const init = (
+const init = (
   givenKey?: string,
   givenVersion?: string,
   givenEnvironment?: string,
@@ -42,7 +42,7 @@ export const init = (
   console.log("TinyCatch initialized! ✅");
 };
 
-export default {
+export {
   init,
   identify,
 };

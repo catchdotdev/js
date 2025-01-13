@@ -4,4 +4,4 @@
 //
 //
 
-export * from "./core";
+export { init, identify } from "./core";

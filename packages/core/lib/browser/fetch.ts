@@ -1,4 +1,8 @@
-export async function fetch(url, method, body): Promise<any> {
+export async function fetch(
+  url: string,
+  method: string,
+  body: Record<string, string>
+): Promise<any> {
   return new Promise((resolve, reject) => {
     const xhr: XMLHttpRequest = new XMLHttpRequest();
     xhr.open(method, url, true);

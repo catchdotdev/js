@@ -1,16 +1,17 @@
 {
   "compilerOptions": {
+    "moduleResolution": "nodenext",
     "target": "ES5",
-    "module": "ESNext",
+    "module": "NodeNext",
     "lib": ["DOM", "ES5", "ES2015"],
     "outDir": "./dist",
-    "rootDir": "..",
     "strict": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
     "downlevelIteration": true,
-    "noImplicitAny": true
+    "noImplicitAny": true,
+    "baseUrl": "." // Use the current directory as the base
   },
   "include": ["lib/browser-script.ts"],
   "exclude": ["node_modules", "dist"]

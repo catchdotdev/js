@@ -14,8 +14,14 @@
   },
   "type": "module",
   "exports": {
-    "./browser": "./dist/browser/index.js",
-    "./node": "./dist/node/index.js"
+    "./browser": {
+      "import": "./dist/browser/index.js",
+      "types": "./dist/browser/types/index.d.ts"
+    },
+    "./node": {
+      "import": "./dist/node/index.js",
+      "types": "./dist/node/types/index.d.ts"
+    }
   },
   "files": [
     "lib"
@@ -29,8 +35,7 @@
     "build:browser:transfer": "BUILD_ENV=browser rollup -c && cp dist/browser/index.js ../../../../frontend/public/tinycatch.js",
     "build:node": "BUILD_ENV=node rollup -c",
     "build:all": "rollup -c",
-    "build:types": "tsc --emitDeclarationOnly",
-    "build": "npm run build:all && npm run build:types",
+    "build": "npm run build:browser",
     "prepublishOnly": "npm run build:browser",
     "test:coverage:node": "jest --config jest.node.config.js --coverage",
     "test:coverage:browser": "jest --config jest.browser.config.js --coverage",
@@ -44,6 +49,7 @@
     "@rollup/plugin-commonjs": "^28.0.2",
     "@rollup/plugin-node-resolve": "^16.0.0",
     "@rollup/plugin-terser": "^0.4.4",
+    "@types/node-fetch": "^2.6.12",
     "rollup": "^4.30.1",
     "rollup-plugin-esbuild": "^6.1.1",
     "typescript": "^5.0.0"

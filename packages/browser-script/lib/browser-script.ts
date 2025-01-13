@@ -1,3 +1,5 @@
-import { init } from '@tinycatch/core/browser';
+import { init, identify } from '@tinycatch/core/browser';
 
 init();
+
+(window as any).identify = identify;

@@ -3,13 +3,14 @@
   "compilerOptions": {
     "types": ["jest"],
     "lib": ["dom", "es2020"], // Include browser APIs
-    "outDir": "./dist/tests/web",
+    "declarationDir": "./dist/browser/types", // Output directory for .d.ts files
+    "outDir": "./dist/browser", // Output directory for compiled files
     "paths": {
-      "@tinycatch/fetch": ["./lib/browers/fetch.ts"],
+      "@tinycatch/fetch": ["./lib/browser/fetch.ts"],
       "@tinycatch/init": ["./lib/browser/init.ts"],
       "@tinycatch/globals": ["./lib/browser/globals.ts"],
       "@tinycatch/user": ["./lib/browser/user.ts"]
     }
   },
-  "include": ["tests/web/**/*.ts"]
+  "include": ["lib/*.ts", "lib/browser/**/*.ts"]
 }

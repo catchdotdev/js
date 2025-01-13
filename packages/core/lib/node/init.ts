@@ -1,40 +1,16 @@
-export const init = (
-  givenKey?: string,
-  givenVersion?: string,
-  givenEnvironment?: string,
-  givenBaseUrl?: string
-): void => {
-  if (givenKey) {
-    key = givenKey;
-  }
-  if (givenVersion) {
-    version = givenVersion;
-  }
-  if (givenEnvironment) {
-    environment = givenEnvironment;
-  }
-  if (givenBaseUrl) {
-    baseUrl = givenBaseUrl;
-    url = `${baseUrl}/api/v1/event`;
-  }
+export const init = (log, logActivity) => {
+  // Register error handlers to send events to the server.
   process.on("uncaughtException", (err: Error) => {
-    processOnError(err.message, "", "", "", { stack: err.stack });
+    log(err.message, "", "", "", { stack: err.stack });
   });
   process.on("unhandledRejection", (reason: any) => {
     const { message, stack } = reason || {};
-    processOnError(message || "Unhandled rejection", "", "", "", { stack });
+    log(message || "Unhandled rejection", "", "", "", { stack });
   });
-  setInterval(
-    () => {
-      manualSync()
-        .then(() => {
-          console.log("Manual sync completed ✅");
-        })
-        .catch((error) => {
-          console.error("Manual sync error:", error);
-        });
-    },
-    5 * 60 * 1000
-  );
-  console.log("TinyCatch initialized! ✅");
+
+  // For DAU, HAU, WAU, MAU, etc. Send a ping every 5 minutes.
+  // TODO
+  // document.addEventListener("click", logActivity);
+  // document.addEventListener("keydown", logActivity);
+  // document.addEventListener("touchstart", logActivity);
 };

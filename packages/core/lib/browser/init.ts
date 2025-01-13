@@ -1,4 +1,6 @@
-export const init = (log, logActivity) => {
+import type { LogFunction, LogActivityFunction } from "../log";
+
+export const init = (log: LogFunction, logActivity: LogActivityFunction) => {
   // Register error handlers to send events to the server.
   window.onerror = (arg1, arg2, arg3, arg4, arg5) => {
     log(arg1, arg2, arg3, arg4, arg5);

@@ -1,6 +1,6 @@
 import { nodeResolve } from "@rollup/plugin-node-resolve";
 import commonjs from "@rollup/plugin-commonjs";
-import esbuild from "rollup-plugin-esbuild";
+import typescript from "@rollup/plugin-typescript";
 import replace from "@rollup/plugin-replace";
 import alias from "@rollup/plugin-alias";
 import terser from "@rollup/plugin-terser";
@@ -35,11 +35,8 @@ export default environments.map((env) => ({
       "process.env.BUILD_ENV": JSON.stringify(env),
       preventAssignment: true,
     }),
-    esbuild({
-      target: "es2020",
-      loaders: {
-        ".ts": "ts",
-      },
+    typescript({
+      tsconfig: `./tsconfig.${env}.json`,
     }),
     nodeResolve(),
     commonjs(),
