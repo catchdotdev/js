@@ -77,15 +77,15 @@ export type LogFunction = (
   line?: number,
   column?: number,
   err?: Error
-) => boolean;
+) => Promise<boolean>;
 
-export const log: LogFunction = (
+export const log: LogFunction = async (
   message: string | Event,
   source: string | undefined,
   line: number | undefined,
   column: number | undefined,
   err: Error | undefined
-): boolean => {
+): Promise<boolean> => {
   const key = getKey();
   const version = getVersion();
   const environment = getEnvironment();
@@ -102,8 +102,8 @@ export const log: LogFunction = (
     version,
     environment,
     meta: {
-      visitorId: getVisitorId(),
-      userId: getUserId(),
+      visitorId: await getVisitorId(),
+      userId: await getUserId(),
       ...getMeta(),
     },
   });
@@ -116,11 +116,11 @@ export type LogActivityFunction = () => void;
 
 let lastTime = 0;
 const THRESHOLD = 5 * 60 * 1000; // 5mins in ms;
-export const logActivity: LogActivityFunction = () => {
+export const logActivity: LogActivityFunction = async () => {
   const now = Date.now();
   if (now - lastTime >= THRESHOLD) {
     lastTime = now;
-    log("ping", "", undefined, undefined, {
+    await log("ping", "", undefined, undefined, {
       name: "",
       stack: "",
       message: "",

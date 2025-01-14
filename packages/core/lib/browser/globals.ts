@@ -30,4 +30,5 @@ export const getEnvironment = () => environment;
 export const getMeta = () => ({
   userAgent: navigator.userAgent,
   language: navigator.language,
+  runtime: "browser",
 });

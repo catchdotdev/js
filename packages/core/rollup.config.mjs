@@ -4,6 +4,7 @@ import typescript from "@rollup/plugin-typescript";
 import replace from "@rollup/plugin-replace";
 import alias from "@rollup/plugin-alias";
 import terser from "@rollup/plugin-terser";
+import json from "@rollup/plugin-json";
 
 import path from "path";
 import { fileURLToPath } from "url";
@@ -38,7 +39,10 @@ export default environments.map((env) => ({
     typescript({
       tsconfig: `./tsconfig.${env}.json`,
     }),
-    nodeResolve(),
+    nodeResolve({
+      preferBuiltins: true,
+    }),
+    json(),
     commonjs(),
     terser(),
   ],

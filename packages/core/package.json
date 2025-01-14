@@ -35,7 +35,7 @@
     "build:browser:transfer": "BUILD_ENV=browser rollup -c && cp dist/browser/index.js ../../../../frontend/public/tinycatch.js",
     "build:node": "BUILD_ENV=node rollup -c",
     "build:all": "rollup -c",
-    "build": "npm run build:browser",
+    "build": "npm run build:all",
     "prepublishOnly": "npm run build:browser",
     "test:coverage:node": "jest --config jest.node.config.js --coverage",
     "test:coverage:browser": "jest --config jest.browser.config.js --coverage",
@@ -47,6 +47,7 @@
   },
   "devDependencies": {
     "@rollup/plugin-commonjs": "^28.0.2",
+    "@rollup/plugin-json": "^6.1.0",
     "@rollup/plugin-node-resolve": "^16.0.0",
     "@rollup/plugin-terser": "^0.4.4",
     "@types/node-fetch": "^2.6.12",

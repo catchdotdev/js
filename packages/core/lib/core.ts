@@ -6,7 +6,7 @@ import {
   setKey,
   setVersion,
 } from "@tinycatch/globals";
-import { identify } from "@tinycatch/user";
+import { identify as identifyForPlatform } from "@tinycatch/user";
 
 const init = (
   givenKey?: string,
@@ -42,7 +42,10 @@ const init = (
   console.log("TinyCatch initialized! ✅");
 };
 
-export {
-  init,
-  identify,
+// On NodeJS environments identify acts as a "logActivity" function to count active users.
+const identify = (userId: string): void => {
+  logActivity();
+  identifyForPlatform(userId);
 };
+
+export { init, identify };
