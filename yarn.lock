@@ -1800,7 +1800,7 @@ __metadata:
     "@rollup/plugin-replace": "npm:^5.0.5"
     "@rollup/plugin-terser": "npm:^0.4.4"
     "@rollup/plugin-typescript": "npm:^12.1.2"
-    "@tinycatch/core": "npm:*"
+    "@tinycatch/core": "workspace:*"
     "@types/jest": "npm:^29.5.14"
     "@types/node": "npm:^22.10.7"
     "@typescript-eslint/eslint-plugin": "npm:^6.0.0"
@@ -1854,7 +1854,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@tinycatch/core@npm:*, @tinycatch/core@workspace:packages/core":
+"@tinycatch/core@npm:*, @tinycatch/core@workspace:*, @tinycatch/core@workspace:packages/core":
   version: 0.0.0-use.local
   resolution: "@tinycatch/core@workspace:packages/core"
   dependencies:

@@ -4,8 +4,8 @@
   "description": "",
   "private": true,
   "scripts": {
-    "build": "yarn workspaces foreach --all run build",
-    "test": "yarn workspaces foreach --all run test",
+    "build": "yarn workspaces foreach --all -pt run build",
+    "test": "yarn workspaces foreach --all -pt run test",
     "lint": "eslint .",
     "format": "prettier --write ."
   },
