@@ -23,7 +23,7 @@ jobs:
           corepack enable
           corepack prepare yarn@4.6.0 --activate
 
-      - name: Install Playwright Browsers
+      - name: Install Playwright dependencies
         run: npx playwright install --with-deps
 
       - name: Cache node_modules
