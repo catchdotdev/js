@@ -1,9 +1,8 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["jest"],
     "target": "ES2020", // Target modern Node.js
-    "declarationDir": "./dist/node/types", // Output directory for .d.ts files
+    "types": ["node"], // Include Node.js types
     "outDir": "./dist/node", // Output directory for compiled files
     "paths": {
       "@tinycatch/fetch": ["./lib/node/fetch.ts"],

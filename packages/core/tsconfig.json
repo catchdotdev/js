@@ -11,7 +11,6 @@
     "forceConsistentCasingInFileNames": true, // Enforce consistent casing in file names
     "skipLibCheck": true, // Skip type checking for declaration files
     "resolveJsonModule": true, // Allow importing JSON files
-    "types": ["node"], // Include Node.js types
     "noImplicitAny": true, // Disallow `any` unless explicitly typed
     "useDefineForClassFields": true, // Align behavior with ECMAScript standards
     "paths": {

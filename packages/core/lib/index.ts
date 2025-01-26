@@ -4,4 +4,4 @@
 //
 //
 
-export { init, identify } from "./core";
+export { init, identify, log } from "./core.js";

@@ -1,18 +1,26 @@
 import { Request, Response, NextFunction } from "express";
-import { install, log } from "@tinycatch/shared-backend";
+import { init, log, identify } from "@tinycatch/core";
 
 export class TinyCatch {
-  constructor(private readonly key?: string) {
-    install(key, "0.0.1", "development", "http://localhost:4000");
+  static init = init;
+
+  // In expressjs, we use res.locals to store the userId and meta.
+  // This is automatically cleared after the request is completed.
+  static identify(res: Response, userId: string): void {
+    res.locals.tinycatch = {
+      userId,
+    };
+    identify(userId);
   }
 
-  errorHandler(
+  static errorHandler(
     err: any,
     req: Request,
     res: Response,
     next: NextFunction
   ): void {
-    log(err.message, "", "", "", { stack: err.stack });
-    next();
+    const userId = res?.locals?.tinycatch?.userId;
+    log(err.message, "", 0, 0, err, { userId });
+    next(err);
   }
 }

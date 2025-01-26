@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2020", // Target modern JavaScript features
+    "module": "nodenext", // Use ESM
+    "moduleResolution": "nodenext", // Match Node.js ESM resolution
+    "strict": true, // Enable strict type-checking
+    "esModuleInterop": true, // Enable interoperability with CommonJS
+    "forceConsistentCasingInFileNames": true, // Enforce case consistency
+    "resolveJsonModule": true, // Allow importing JSON files
+    "sourceMap": true, // Include source maps
+    "declaration": true, // Generate type declaration files
+    "declarationMap": true, // Generate declaration map files
+    "outDir": "dist", // Output directory for compiled files
+  },
+  "include": ["src/**/*.ts", "__tests__/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

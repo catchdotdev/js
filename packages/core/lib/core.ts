@@ -1,5 +1,5 @@
 import { init as initForPlatform } from "@tinycatch/init";
-import { log, logActivity, manualSync } from "./log";
+import { log, logActivity, manualSync } from "./log.js";
 import {
   setBaseUrl,
   setEnvironment,
@@ -48,4 +48,4 @@ const identify = (userId: string): void => {
   identifyForPlatform(userId);
 };
 
-export { init, identify };
+export { init, identify, log };

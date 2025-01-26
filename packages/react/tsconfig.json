@@ -1,24 +1,17 @@
 {
   "compilerOptions": {
-    "target": "ES5",
-    "module": "ESNext",
-    "lib": ["DOM", "ES5", "ES2015"],
-    "outDir": "./dist",
-    "rootDir": "..",
+    "target": "es2018",
     "strict": true,
     "esModuleInterop": true,
-    "forceConsistentCasingInFileNames": true,
-    "skipLibCheck": true,
-    "downlevelIteration": true,
-    "noImplicitAny": true,
-    "typeRoots": ["./node_modules/@types"],
-    "paths": {
-      "@tinycatch/shared-browser": ["../shared-browser/lib/index.ts"],
-      "@testing-library/react": ["./node_modules/@testing-library/react"]
-    },
-    "jsx": "react",
-    "declaration": true
+    "module": "nodenext", // Ensure ES Module syntax
+    "moduleResolution": "nodenext", // Align with modern Node.js ESM resolution
+    "declaration": true, // Emit .d.ts files
+    "declarationMap": true, // Emit .d.ts.map files
+    "sourceMap": true, // Include source maps
+    "resolveJsonModule": true, // Allow JSON imports
+    "outDir": "dist", // Output directory
+    "allowSyntheticDefaultImports": true, // Support synthetic default imports
+    "jsx": "react", // Options: "react", "react-jsx", "preserve", etc.
   },
-  "include": ["lib/**/*", "__tests__/**/*"],
-  "exclude": ["node_modules", "dist"]
+  "include": ["lib"]
 }

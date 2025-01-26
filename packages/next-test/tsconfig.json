@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "module": "esnext", // Use ES module syntax
+    "target": "esnext", // Match module syntax to Node.js
+    "esModuleInterop": true, // Allows default imports for CommonJS modules
+    "moduleResolution": "node", // Match Node.js resolution
+    "strict": true, // Optional, for better type safety
+    "outDir": "dist"
+  },
+  "include": ["src", "tests"]
+}

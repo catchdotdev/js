@@ -1,22 +1,16 @@
 {
   "compilerOptions": {
-    "target": "ES2020", // Target modern JavaScript features
-    "module": "CommonJS", // CommonJS module system (used by Node.js)
-    "lib": ["ES2020"], // Include necessary libraries
-    "moduleResolution": "node", // Resolve modules in Node.js style
-    "strict": true, // Enable all strict type-checking options
-    "esModuleInterop": true, // Allow default imports from CommonJS modules
-    "forceConsistentCasingInFileNames": true, // Enforce consistent casing in file names
-    "skipLibCheck": true, // Skip type checking for declaration files
-    "outDir": "./dist", // Output directory for compiled files
-    "resolveJsonModule": true, // Allow importing JSON files
-    "types": ["node"], // Include Node.js types
-    "noImplicitAny": true, // Disallow `any` unless explicitly typed
-    "useDefineForClassFields": true, // Align behavior with ECMAScript standards
-    "paths": {
-      "@tinycatch/shared-backend": ["../shared-backend/lib/index"]
-    }
+    "target": "es2018",
+    "strict": true,
+    "esModuleInterop": true,
+    "module": "nodenext", // Ensure ES Module syntax
+    "moduleResolution": "nodenext", // Align with modern Node.js ESM resolution
+    "declaration": true, // Emit .d.ts files
+    "declarationMap": true, // Emit .d.ts.map files
+    "sourceMap": true, // Include source maps
+    "resolveJsonModule": true, // Allow JSON imports
+    "outDir": "dist", // Output directory
+    "allowSyntheticDefaultImports": true // Support synthetic default imports
   },
-  "include": ["lib/index.ts"],
-  "exclude": ["node_modules", "dist"]
+  "include": ["lib"]
 }

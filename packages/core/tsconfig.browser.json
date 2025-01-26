@@ -1,9 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["jest"],
     "lib": ["dom", "es2020"], // Include browser APIs
-    "declarationDir": "./dist/browser/types", // Output directory for .d.ts files
     "outDir": "./dist/browser", // Output directory for compiled files
     "paths": {
       "@tinycatch/fetch": ["./lib/browser/fetch.ts"],

@@ -1,0 +1,25 @@
+{
+  "name": "@tinycatch/react-test",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@tinycatch/react": "*",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.2.0",
+    "@types/jest": "^29.5.14",
+    "@types/react": "18",
+    "@types/react-dom": "18",
+    "jest": "^29.7.0",
+    "typescript": "^5.7.3"
+  },
+  "scripts": {
+    "build": "",
+    "test": "node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --config jest.config.mjs --forceExit"
+  }
+}

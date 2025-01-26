@@ -76,7 +76,8 @@ export type LogFunction = (
   source?: string,
   line?: number,
   column?: number,
-  err?: Error
+  err?: Error,
+  moreMeta?: Record<string, any>,
 ) => Promise<boolean>;
 
 export const log: LogFunction = async (
@@ -84,7 +85,8 @@ export const log: LogFunction = async (
   source: string | undefined,
   line: number | undefined,
   column: number | undefined,
-  err: Error | undefined
+  err: Error | undefined,
+  moreMeta: Record<string, any> = {}
 ): Promise<boolean> => {
   const key = getKey();
   const version = getVersion();
@@ -105,6 +107,7 @@ export const log: LogFunction = async (
       visitorId: await getVisitorId(),
       userId: await getUserId(),
       ...getMeta(),
+      ...moreMeta,
     },
   });
   return true;
