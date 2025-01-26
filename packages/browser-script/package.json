@@ -2,7 +2,7 @@
   "name": "@tinycatch/browser-script",
   "version": "1.0.20",
   "scripts": {
-    "build": "NODE_ENV=production npx rollup -c && cp dist/browser-script.js ../../../../frontend/public/tinycatch.js",
+    "build": "NODE_ENV=production npx rollup -c",
     "build:dev": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser-script.js ../../../../frontend/public/tinycatch.js\"",
     "start": "npx rollup -c --watch --watch.onEnd=\"cp dist/browser-script.js ../../../../frontend/public/tinycatch.js\"",
     "test": "",
