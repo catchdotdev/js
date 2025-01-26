@@ -18,6 +18,11 @@ jobs:
         with:
           node-version: '22.13.0'
 
+      - name: Install Yarn 4.6.0
+        run: |
+          corepack enable
+          corepack prepare yarn@4.6.0 --activate
+
       - name: Cache node_modules
         uses: actions/cache@v3
         with:
