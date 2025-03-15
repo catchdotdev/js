@@ -1,13 +1,18 @@
+import config from '../../jest.config.mjs';
+
 export default {
-  testEnvironment: "node",
+  ...config, // Spread base configuration first
+  moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json', 'node'],
+  extensionsToTreatAsEsm: ['.ts', '.tsx'],
+  testEnvironment: 'jsdom',
   transform: {
-    '^.+\\.(t|j)s$': 'babel-jest',
+    '^.+\\.(ts|tsx)$': ['ts-jest', { useESM: true }], // Transform .ts and .tsx files
   },
   moduleNameMapper: {
-    "^@/(.*)$": "<rootDir>/src/$1",
+    '^@/(.*)$': '<rootDir>/src/$1', // Example alias for src directory
   },
-  transformIgnorePatterns: [
-    '/node_modules/(?!node-fetch|fetch-mock|fetch-mock-jest)', 
+  testMatch: [
+    '**/__tests__/**/*.test.(ts|tsx|js|jsx)', // Look for test files in __tests__ folders
+    '**/?(*.)+(spec|test).(ts|tsx|js|jsx)', // Look for test files with .spec or .test suffix
   ],
-  extensionsToTreatAsEsm: [".ts"],
 };

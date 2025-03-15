@@ -6,6 +6,7 @@
   "scripts": {
     "build": "yarn workspaces foreach --all -pt run build",
     "test": "yarn workspaces foreach --all -pt run test",
+    "install": "yarn workspaces foreach --all -pt run install --production=false",
     "lint": "eslint .",
     "format": "prettier --write ."
   },

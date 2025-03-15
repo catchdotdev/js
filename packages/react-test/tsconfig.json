@@ -4,10 +4,15 @@
     "allowJs": true,
     "experimentalDecorators": true,
     "jsx": "react", // Options: "react", "react-jsx", "preserve", etc.
-    "types": ["node", "jest", "@testing-library/jest-dom", "@testing-library/jest-dom/jest-globals"],
+    "types": [
+      "node",
+      "jest",
+      "@testing-library/jest-dom",
+      "@testing-library/jest-dom/jest-globals"
+    ],
     "paths": {
       "react": ["./node_modules/react"],
       "react-dom": ["./node_modules/react-dom"]
-    },
+    }
   }
 }

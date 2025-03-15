@@ -1,7 +1,3 @@
-'use strict';
-
-module.exports = next;
-
-function next() {
-  return 'Hello from next';
-}
+// This file is kept for backward compatibility
+// The actual implementation is in index.ts
+export * from './index';

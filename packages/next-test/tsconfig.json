@@ -1,11 +1,18 @@
 {
+  "extends": "../../tsconfig.test.json",
   "compilerOptions": {
-    "module": "esnext", // Use ES module syntax
-    "target": "esnext", // Match module syntax to Node.js
-    "esModuleInterop": true, // Allows default imports for CommonJS modules
-    "moduleResolution": "node", // Match Node.js resolution
-    "strict": true, // Optional, for better type safety
-    "outDir": "dist"
-  },
-  "include": ["src", "tests"]
+    "allowJs": true,
+    "experimentalDecorators": true,
+    "jsx": "react", // Options: "react", "react-jsx", "preserve", etc.
+    "types": [
+      "node",
+      "jest",
+      "@testing-library/jest-dom",
+      "@testing-library/jest-dom/jest-globals"
+    ],
+    "paths": {
+      "react": ["./node_modules/react"],
+      "react-dom": ["./node_modules/react-dom"]
+    }
+  }
 }

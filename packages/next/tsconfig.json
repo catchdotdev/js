@@ -1,0 +1,35 @@
+// {
+//   "compilerOptions": {
+//     "target": "es2018",
+//     "module": "esnext",
+//     "lib": ["dom", "dom.iterable", "esnext"],
+//     "declaration": true,
+//     "sourceMap": true,
+//     "outDir": "./dist",
+//     "strict": true,
+//     "moduleResolution": "node",
+//     "esModuleInterop": true,
+//     "skipLibCheck": true,
+//     "forceConsistentCasingInFileNames": true,
+//     "jsx": "react"
+//   },
+//   "include": ["lib/**/*"],
+// }
+
+{
+  "compilerOptions": {
+    "target": "es2018",
+    "strict": true,
+    "esModuleInterop": true,
+    "module": "nodenext", // Ensure ES Module syntax
+    "moduleResolution": "nodenext", // Align with modern Node.js ESM resolution
+    "declaration": true, // Emit .d.ts files
+    "declarationMap": true, // Emit .d.ts.map files
+    "sourceMap": true, // Include source maps
+    "resolveJsonModule": true, // Allow JSON imports
+    "outDir": "dist", // Output directory
+    "allowSyntheticDefaultImports": true, // Support synthetic default imports
+    "jsx": "react" // Options: "react", "react-jsx", "preserve", etc.
+  },
+  "include": ["lib"]
+}

@@ -1,4 +1,12 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from '@jest/globals';
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterAll,
+  beforeEach,
+  afterEach,
+} from '@jest/globals';
 import request from 'supertest';
 import http from 'http';
 import app from '../../src/v5/app';
@@ -30,6 +38,8 @@ describe('Express v5 Unit Tests (fetch-mock v12)', () => {
     const response = await request(server).get('/fake-error');
     expect(response.status).toBe(500);
     const callLog = fetchMock.callHistory.lastCall();
-    expect((callLog as CallLog).url).toBe('https://api.tinycatch.com/api/v1/event');
+    expect((callLog as CallLog).url).toBe(
+      'https://api.tinycatch.com/api/v1/event',
+    );
   });
 });
