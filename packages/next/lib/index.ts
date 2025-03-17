@@ -1,9 +1,26 @@
 import { NextApiRequest, NextApiResponse } from 'next';
 import { ErrorInfo } from 'react';
 import { init, log, identify } from '@tinycatch/core';
-import ErrorBoundary from './ErrorBoundary.js';
 
+// Import ErrorBoundary only on the client side
+// This prevents server-side errors with React Component
+let ErrorBoundary: any;
+
+// Only import ErrorBoundary on the client side
+if (typeof window !== 'undefined') {
+  // Using dynamic import to avoid server-side issues
+  ErrorBoundary = require('./ErrorBoundary.tsx').default;
+} else {
+  // Provide a placeholder for server-side
+  ErrorBoundary = ({ children }: { children: React.ReactNode }) => children;
+}
+
+// Export both the original ErrorBoundary and the client-side wrapper
 export { ErrorBoundary };
+export { default as ClientErrorBoundary } from './ClientErrorBoundary.js';
+
+// Export App Router utilities
+export { handleAppRouterError, createGlobalErrorHandler } from './appRouter.js';
 
 export class TinyCatch {
   static init = init;

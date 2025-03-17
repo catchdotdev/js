@@ -1,8 +1,10 @@
+'use client';
+
 import React, { useState } from 'react';
-import { TinyCatch } from '@tinycatch/next';
+// import { TinyCatch } from '@tinycatch/next';
 
 // Initialize TinyCatch
-TinyCatch.init('test-api-key');
+// TinyCatch.init('test-api-key');
 
 export default function Home() {
   const [error, setError] = useState<string | null>(null);

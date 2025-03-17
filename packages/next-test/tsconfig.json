@@ -1,18 +1,24 @@
 {
-  "extends": "../../tsconfig.test.json",
   "compilerOptions": {
+    "target": "es2018",
+    "module": "esnext",
+    "moduleResolution": "node",
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "strict": true,
+    "jsx": "react",
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "lib": ["dom", "dom.iterable", "esnext"],
     "allowJs": true,
-    "experimentalDecorators": true,
-    "jsx": "react", // Options: "react", "react-jsx", "preserve", etc.
-    "types": [
-      "node",
-      "jest",
-      "@testing-library/jest-dom",
-      "@testing-library/jest-dom/jest-globals"
-    ],
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "types": ["node"],
     "paths": {
-      "react": ["./node_modules/react"],
-      "react-dom": ["./node_modules/react-dom"]
+      "@/*": ["./src/*"]
     }
-  }
+  },
+  "include": ["src/**/*", "tests/**/*"],
+  "exclude": ["node_modules", "dist"]
 }

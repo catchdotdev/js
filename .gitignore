@@ -3,6 +3,7 @@
 /node_modules
 **/dist
 **/node_modules
+**/.next
 
 # Logs
 logs
@@ -21,6 +22,8 @@ lerna-debug.log*
 /coverage
 /.nyc_output
 /test-results
+**/test-results
+**/playwright-report
 
 # IDEs and editors
 /.idea

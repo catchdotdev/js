@@ -1,18 +1,28 @@
-import config from '../../jest.config.mjs';
-
 export default {
-  ...config, // Spread base configuration first
-  moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json', 'node'],
-  extensionsToTreatAsEsm: ['.ts', '.tsx'],
-  testEnvironment: 'jsdom',
+  preset: 'ts-jest/presets/js-with-ts-esm',
+  testEnvironment: 'node',
+  testMatch: ['**/tests/api/**/*.spec.ts'],
   transform: {
-    '^.+\\.(ts|tsx)$': ['ts-jest', { useESM: true }], // Transform .ts and .tsx files
+    '^.+\\.(ts|tsx)$': [
+      'ts-jest',
+      {
+        useESM: true,
+        tsconfig: {
+          // Allow importing TypeScript files without extensions
+          allowImportingTsExtensions: true,
+        },
+      },
+    ],
   },
+  extensionsToTreatAsEsm: ['.ts', '.tsx'],
   moduleNameMapper: {
-    '^@/(.*)$': '<rootDir>/src/$1', // Example alias for src directory
+    '^@/(.*)$': '<rootDir>/src/$1',
+    // Handle .js extensions in imports (ESM requires extensions)
+    '^(\\.{1,2}/.*)\\.js$': '$1',
+    // Also handle imports without extensions
+    '^(\\.{1,2}/.*?)(\\.ts|\\.tsx)?$': '$1',
   },
-  testMatch: [
-    '**/__tests__/**/*.test.(ts|tsx|js|jsx)', // Look for test files in __tests__ folders
-    '**/?(*.)+(spec|test).(ts|tsx|js|jsx)', // Look for test files with .spec or .test suffix
-  ],
+  // Make sure Next.js specific modules are mocked
+  modulePathIgnorePatterns: ['<rootDir>/node_modules/'],
+  transformIgnorePatterns: ['node_modules/(?!(next|@tinycatch)/)'],
 };
