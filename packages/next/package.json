@@ -1,11 +1,7 @@
 {
   "name": "@tinycatch/next",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "TinyCatch integration for Next.js applications",
-  "scripts": {
-    "build": "tsc",
-    "test": ""
-  },
   "keywords": [
     "error",
     "monitoring",
@@ -16,11 +12,21 @@
   "author": "TinyCatch Team",
   "license": "ISC",
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./dist/browser/index.js",
+  "node": "./dist/node/index.js",
+  "browser": "./dist/browser/index.js",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "import": "./dist/browser/index.js",
+      "types": "./dist/browser/index.d.ts"
+    },
+    "./browser": {
+      "import": "./dist/browser/index.js",
+      "types": "./dist/browser/index.d.ts"
+    },
+    "./node": {
+      "import": "./dist/node/index.js",
+      "types": "./dist/node/index.d.ts"
     }
   },
   "homepage": "https://github.com/tinycatch/js#readme",
@@ -39,15 +45,35 @@
   "bugs": {
     "url": "https://github.com/tinycatch/js/issues"
   },
+  "scripts": {
+    "build:node": "BUILD_ENV=node rollup -c --format esm",
+    "build:browser": "BUILD_ENV=browser rollup -c --format esm",
+    "build:all": "npm run build:node && npm run build:browser",
+    "build": "npm run build:all",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "@rollup/plugin-alias": "^5.1.1",
+    "@rollup/plugin-commonjs": "^28.0.2",
+    "@rollup/plugin-json": "^6.1.0",
+    "@rollup/plugin-node-resolve": "^16.0.0",
+    "@rollup/plugin-replace": "^6.0.2",
+    "@rollup/plugin-terser": "^0.4.4",
+    "@rollup/plugin-typescript": "^12.1.2",
+    "@types/node": "^22.10.7",
+    "rollup": "^4.30.1",
+    "typescript": "^5.0.0"
+  },
   "dependencies": {
     "@tinycatch/core": "*",
+    "@tinycatch/react": "*",
     "@types/node": "^18.0.0",
     "@types/react": "^18.0.0",
     "@types/react-dom": "^18",
     "next": "^12.0.0",
+    "next-connect": "^1.0.0",
     "react": "^18.0.0",
-    "react-dom": "^18",
-    "typescript": "^5.0.0"
+    "react-dom": "^18"
   },
   "peerDependencies": {
     "next": ">=12.0.0",

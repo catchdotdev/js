@@ -1,5 +1,5 @@
 {
-  "name": "@tinycatch/next-test",
+  "name": "@tinycatch/next-node-test",
   "version": "1.0.0",
   "private": true,
   "dependencies": {

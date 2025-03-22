@@ -1,10 +1,17 @@
-import React, { Component, ErrorInfo, ReactNode } from "react";
-import { log as tcLog } from "@tinycatch/core/browser";
+import React, { Component, ErrorInfo, ReactNode } from 'react';
+import { log, identify, init } from '@tinycatch/core/browser';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
   onError?: (error: Error, errorInfo: ErrorInfo) => void;
-  log?: (message: string | Event, source?: string, line?: number, column?: number, err?: Error, moreMeta?: Record<string, any>) => Promise<Boolean>;
+  log?: (
+    message: string | Event,
+    source?: string,
+    line?: number,
+    column?: number,
+    err?: Error,
+    moreMeta?: Record<string, any>,
+  ) => Promise<Boolean>;
 }
 
 interface ErrorBoundaryState {
@@ -13,9 +20,12 @@ interface ErrorBoundaryState {
 
 class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   static displayName = 'ErrorBoundary';
+  state = {
+    hasError: false,
+  };
 
   constructor(props: ErrorBoundaryProps) {
-    const updatedProps = { ...props, log: props.log || tcLog };
+    const updatedProps = { ...props, log: props.log || log };
     super(updatedProps);
     this.state = { hasError: false };
   }
@@ -25,7 +35,8 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
-    this.props.log && this.props.log(error.toString(), undefined, undefined, undefined, error);
+    this.props.log &&
+      this.props.log(error.toString(), undefined, undefined, undefined, error);
     if (this.props.onError) {
       this.props.onError(error, errorInfo);
     }
@@ -40,4 +51,4 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   }
 }
 
-export default ErrorBoundary;
+export { ErrorBoundary, identify, init, log };

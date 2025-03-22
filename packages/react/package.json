@@ -5,7 +5,7 @@
   "author": "mecatchdev <me@catch.dev>",
   "homepage": "https://github.com/tinycatch/js#readme",
   "license": "ISC",
-  "types": "dist/types/index.d.ts",
+  "types": "dist/index.d.ts",
   "type": "module",
   "main": "./dist/index.js",
   "exports": {

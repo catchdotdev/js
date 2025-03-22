@@ -1,0 +1,32 @@
+{
+  "name": "@tinycatch/next-browser-test",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@tinycatch/next": "*",
+    "next": "14.2.25",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@playwright/test": "^1.40.0",
+    "@types/jest": "^29.5.0",
+    "@types/node": "^18.11.18",
+    "@types/react": "^18.0.27",
+    "@types/react-dom": "^18.0.10",
+    "jest": "^29.5.0",
+    "jest-environment-node": "^29.5.0",
+    "ts-jest": "^29.1.0",
+    "typescript": "^5.7.3"
+  },
+  "scripts": {
+    "build": "next build",
+    "dev": "next dev -p 3001 ./src",
+    "start-test-app": "next start -p 3001 ./src",
+    "build-test-app": "next build ./src",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui",
+    "test": "npm run test:e2e"
+  }
+}

@@ -1,14 +1,12 @@
-import { NextRequest } from 'next/server';
-import { TinyCatch, handleAppRouterError } from '@tinycatch/next';
+import { init, log } from '@tinycatch/next/node';
 
-TinyCatch.init('test-api-key');
-
-export async function GET(request: NextRequest) {
+export async function GET(request: any) {
+  init('test-api-key');
   try {
     throw new Error('Test API error');
   } catch (error) {
     if (error instanceof Error) {
-      handleAppRouterError(error, { path: '/api/error' });
+      log(error.message, 'api', 0, 0, error);
     }
     return new Response(JSON.stringify({ error: 'Test API error' }), {
       status: 500,
