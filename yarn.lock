@@ -2257,7 +2257,6 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@tinycatch/next-node-test@workspace:packages/next-node-test"
   dependencies:
-    "@playwright/test": "npm:^1.40.0"
     "@tinycatch/next": "npm:*"
     "@types/jest": "npm:^29.5.0"
     "@types/node": "npm:^18.11.18"

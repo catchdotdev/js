@@ -3,7 +3,7 @@
   "compilerOptions": {
     "allowJs": true,
     "experimentalDecorators": true,
-    "jsx": "react", // Options: "react", "react-jsx", "preserve", etc.
+    "jsx": "preserve", // Options: "react", "react-jsx", "preserve", etc.
     "types": [
       "node",
       "jest",
@@ -11,8 +11,36 @@
       "@testing-library/jest-dom/jest-globals"
     ],
     "paths": {
-      "react": ["./node_modules/react"],
-      "react-dom": ["./node_modules/react-dom"]
-    }
-  }
+      "react": [
+        "./node_modules/react"
+      ],
+      "react-dom": [
+        "./node_modules/react-dom"
+      ]
+    },
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
+    "skipLibCheck": true,
+    "noEmit": true,
+    "incremental": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ]
+  },
+  "include": [
+    "next-env.d.ts",
+    ".next/types/**/*.ts",
+    "**/*.ts",
+    "**/*.tsx"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
 }

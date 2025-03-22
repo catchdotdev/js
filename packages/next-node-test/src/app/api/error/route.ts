@@ -1,9 +1,7 @@
-import { NextRequest } from 'next/server';
 import { init, log } from '@tinycatch/next/node';
 
-init('test-api-key');
-
-export async function GET(request: NextRequest) {
+export async function GET(request: any) {
+  init('test-api-key');
   try {
     throw new Error('Test API error');
   } catch (error) {

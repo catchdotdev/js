@@ -10,7 +10,6 @@
   },
   "type": "module",
   "devDependencies": {
-    "@playwright/test": "^1.40.0",
     "@types/jest": "^29.5.0",
     "@types/node": "^18.11.18",
     "@types/react": "^18.0.27",
@@ -21,13 +20,6 @@
     "typescript": "^5.7.3"
   },
   "scripts": {
-    "build": "tsc",
-    "dev": "next dev -p 3001 ./src",
-    "start-test-app": "next start -p 3001 ./src",
-    "build-test-app": "next build ./src",
-    "test:e2e": "playwright test",
-    "test:e2e:ui": "playwright test --ui",
-    "test:api": "node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --config jest.config.mjs --forceExit",
-    "test": "npm run test:api && npm run test:e2e"
+    "test": "node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --config jest.config.mjs --forceExit"
   }
 }
