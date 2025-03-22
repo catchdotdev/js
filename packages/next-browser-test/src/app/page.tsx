@@ -17,6 +17,10 @@ export default function Home() {
     }
   };
 
+  const triggerUncaughtError = () => {
+    throw new Error('Test uncaught error');
+  };
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       init('test-api-key');
@@ -40,6 +44,19 @@ export default function Home() {
           }}
         >
           Trigger Client Error
+        </button>
+        <button
+          onClick={triggerUncaughtError}
+          style={{
+            padding: '10px 15px',
+            backgroundColor: '#f44336',
+            color: 'white',
+            border: 'none',
+            borderRadius: '4px',
+            cursor: 'pointer',
+          }}
+        >
+          Trigger Uncaught Error
         </button>
       </div>
       {error && (
