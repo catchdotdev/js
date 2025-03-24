@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { init, ErrorBoundary } from '@tinycatch/next/browser';
+import TinyCatch from '@tinycatch/next';
 
 export default function Home() {
   const [error, setError] = useState<string | null>(null);
@@ -23,7 +23,7 @@ export default function Home() {
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      init('test-api-key');
+      TinyCatch.init('test-api-key');
     }
   }, []);
 

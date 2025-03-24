@@ -1,6 +1,6 @@
 {
   "name": "@tinycatch/next",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "TinyCatch integration for Next.js applications",
   "keywords": [
     "error",

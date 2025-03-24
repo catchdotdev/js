@@ -8,7 +8,8 @@
     "test": "yarn workspaces foreach --all -pt run test",
     "install": "yarn workspaces foreach --all -pt run install --production=false",
     "lint": "eslint .",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "all": "yarn install && yarn build && yarn test"
   },
   "author": "",
   "license": "ISC",
