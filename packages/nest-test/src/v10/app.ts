@@ -15,7 +15,7 @@ import {
   NestFastifyApplication,
 } from '@nestjs/platform-fastify';
 import { FastifyRequest, FastifyReply } from 'fastify';
-import { TinyCatchGlobalExceptionFilter } from '@tinycatch/nest';
+import { CatchGlobalExceptionFilter } from '@catch.dev/nest';
 
 // ---------------------
 // Controller
@@ -100,7 +100,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter());
   app.useGlobalFilters(
-    new TinyCatchGlobalExceptionFilter(),
+    new CatchGlobalExceptionFilter(),
   );
   const PORT = process.env.PORT || 3000;
   await app.listen(PORT, '0.0.0.0');

@@ -1,4 +1,4 @@
-const mainUrl = "https://api.tinycatch.com";
+const mainUrl = "https://api.catch.dev";
 let baseUrl = process.env.TC_BASE_URL || mainUrl;
 let url = `${baseUrl}/api/v1/event`;
 let key = process.env.TC_API_KEY || "";

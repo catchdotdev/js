@@ -1,9 +1,9 @@
 {
-  "name": "@tinycatch/express",
+  "name": "@catch.dev/express",
   "version": "1.0.6",
   "description": "> TODO: description",
   "author": "",
-  "homepage": "https://github.com/tinycatch/js#readme",
+  "homepage": "https://github.com/catchdotdev/js#readme",
   "license": "ISC",
   "types": "dist/types/index.d.ts",
   "type": "module",
@@ -23,14 +23,14 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tinycatch/js.git"
+    "url": "git+https://github.com/catchdotdev/js.git"
   },
   "scripts": {
     "build": "tsc",
     "test": ""
   },
   "bugs": {
-    "url": "https://github.com/tinycatch/js/issues"
+    "url": "https://github.com/catchdotdev/js/issues"
   },
   "gitHead": "2c3b861317725b92183609406b50446b8ba4d824",
   "peerDependencies": {
@@ -38,8 +38,11 @@
     "express": ">=4.17.1 <6.0.0"
   },
   "dependencies": {
-    "@tinycatch/core": "*",
+    "@catch.dev/core": "*",
     "@types/node": "^22.10.7",
     "typescript": "^5.0.0"
+  },
+  "publishConfig": {
+    "access": "restricted"
   }
 }

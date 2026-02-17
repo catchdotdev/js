@@ -1,12 +1,12 @@
-import { fetch } from "@tinycatch/fetch";
+import { fetch } from "@catch.dev/fetch";
 import {
   getEnvironment,
   getKey,
   getVersion,
   getBaseUrl,
   getMeta,
-} from "@tinycatch/globals";
-import { getVisitorId, getUserId } from "@tinycatch/user";
+} from "@catch.dev/globals";
+import { getVisitorId, getUserId } from "@catch.dev/user";
 
 type Request = {
   url: string;

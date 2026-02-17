@@ -34,14 +34,14 @@ describe('NestJS App Integration Tests (fetch-mock v12)', () => {
   });
 
   it('should mock /api/v1/event when /fake-error is accessed', async () => {
-    fetchMock.post('https://api.tinycatch.com/api/v1/event', 200, {
+    fetchMock.post('https://api.catch.dev/api/v1/event', 200, {
       name: 'report',
     });
     const response = await request(app.getHttpServer()).get('/fake-error');
     expect(response.status).toBe(500);
     const callLog = fetchMock.callHistory.lastCall();
     expect((callLog as CallLog).url).toBe(
-      'https://api.tinycatch.com/api/v1/event',
+      'https://api.catch.dev/api/v1/event',
     );
   });
 });

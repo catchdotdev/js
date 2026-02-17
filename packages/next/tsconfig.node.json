@@ -5,10 +5,10 @@
     "types": ["node"], // Include Node.js types
     "outDir": "./dist/node", // Output directory for compiled files
     "paths": {
-      "@tinycatch/fetch": ["./lib/node/fetch.ts"],
-      "@tinycatch/init": ["./lib/node/init.ts"],
-      "@tinycatch/globals": ["./lib/node/globals.ts"],
-      "@tinycatch/user": ["./lib/node/user.ts"]
+      "@catch.dev/fetch": ["./lib/node/fetch.ts"],
+      "@catch.dev/init": ["./lib/node/init.ts"],
+      "@catch.dev/globals": ["./lib/node/globals.ts"],
+      "@catch.dev/user": ["./lib/node/user.ts"]
     }
   },
   "include": ["lib/*.ts", "lib/node/**/*.ts"]

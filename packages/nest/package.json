@@ -1,9 +1,9 @@
 {
-  "name": "@tinycatch/nest",
-  "version": "1.0.11",
+  "name": "@catch.dev/nest",
+  "version": "1.0.12",
   "description": "> TODO: description",
   "author": "",
-  "homepage": "https://github.com/tinycatch/js#readme",
+  "homepage": "https://github.com/catchdotdev/js#readme",
   "license": "ISC",
   "types": "dist/types/index.d.ts",
   "type": "module",
@@ -23,14 +23,14 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tinycatch/js.git"
+    "url": "git+https://github.com/catchdotdev/js.git"
   },
   "scripts": {
     "build": "tsc",
     "test": ""
   },
   "bugs": {
-    "url": "https://github.com/tinycatch/js/issues"
+    "url": "https://github.com/catchdotdev/js/issues"
   },
   "gitHead": "2c3b861317725b92183609406b50446b8ba4d824",
   "peerDependencies": {
@@ -38,9 +38,12 @@
     "@nestjs/core": "^10.4.15"
   },
   "dependencies": {
-    "@tinycatch/core": "*",
+    "@catch.dev/core": "*",
     "reflect-metadata": "^0.1.13",
     "rxjs": "^7.8.1",
     "typescript": "^5.0.0"
+  },
+  "publishConfig": {
+    "access": "restricted"
   }
 }

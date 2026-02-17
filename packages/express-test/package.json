@@ -1,9 +1,9 @@
 {
-  "name": "@tinycatch/express-test",
+  "name": "@catch.dev/express-test",
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@tinycatch/express": "*",
+    "@catch.dev/express": "*",
     "express": "^5.0.1"
   },
   "type": "module",

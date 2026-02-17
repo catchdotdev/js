@@ -1,9 +1,9 @@
 {
-  "name": "@tinycatch/core-node-test",
+  "name": "@catch.dev/core-node-test",
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@tinycatch/core": "*"
+    "@catch.dev/core": "*"
   },
   "type": "module",
   "devDependencies": {

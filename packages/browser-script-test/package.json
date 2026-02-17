@@ -1,5 +1,5 @@
 {
-  "name": "@tinycatch/browser-script-test",
+  "name": "@catch.dev/browser-script-test",
   "version": "1.0.20",
   "scripts": {
     "build": "",
@@ -32,11 +32,11 @@
     "typescript": "^5.7.3"
   },
   "dependencies": {
-    "@tinycatch/browser-script": "*"
+    "@catch.dev/browser-script": "*"
   },
   "description": "> TODO: description",
   "author": "mecatchdev <me@catch.dev>",
-  "homepage": "https://github.com/tinycatch/js#readme",
+  "homepage": "https://github.com/catchdotdev/js#readme",
   "license": "ISC",
   "directories": {
     "lib": "lib",
@@ -47,10 +47,10 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tinycatch/js.git"
+    "url": "git+https://github.com/catchdotdev/js.git"
   },
   "bugs": {
-    "url": "https://github.com/tinycatch/js/issues"
+    "url": "https://github.com/catchdotdev/js/issues"
   },
   "publishConfig": {
     "access": "public"

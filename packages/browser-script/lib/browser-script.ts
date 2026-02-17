@@ -1,4 +1,4 @@
-import { init, identify } from '@tinycatch/core/browser';
+import { init, identify } from '@catch.dev/core/browser';
 
 init();
 

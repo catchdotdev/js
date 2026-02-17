@@ -1,14 +1,14 @@
 import { test, expect, Page } from '@playwright/test';
 
-// Helper function to set up TinyCatch API route handling and verification
-async function setupTinyCatchApiCheck(page: Page) {
-  let tinyCatchApiCalled = false;
+// Helper function to set up Catch API route handling and verification
+async function setupCatchApiCheck(page: Page) {
+  let catchApiCalled = false;
 
   await page.route('**/api/v1/event', async (route) => {
-    tinyCatchApiCalled = true;
+    catchApiCalled = true;
 
     const req = route.request();
-    console.log('TinyCatch API call detected:', {
+    console.log('Catch API call detected:', {
       url: req.url(),
       method: req.method(),
     });
@@ -23,30 +23,30 @@ async function setupTinyCatchApiCheck(page: Page) {
   return {
     verifyApiCalled: async () => {
       await page.waitForTimeout(1000);
-      expect(tinyCatchApiCalled).toBe(true);
+      expect(catchApiCalled).toBe(true);
     },
     verifyApiNotCalled: async () => {
       await page.waitForTimeout(1000);
-      expect(tinyCatchApiCalled).toBe(false);
+      expect(catchApiCalled).toBe(false);
     },
   };
 }
 
-test.describe('Next.js App with TinyCatch Integration', () => {
-  test('should load the home page without triggering TinyCatch API', async ({
+test.describe('Next.js App with Catch Integration', () => {
+  test('should load the home page without triggering Catch API', async ({
     page,
   }) => {
-    const { verifyApiNotCalled } = await setupTinyCatchApiCheck(page);
+    const { verifyApiNotCalled } = await setupCatchApiCheck(page);
 
     await page.goto('/');
-    await expect(page.getByText('TinyCatch Next.js Test')).toBeVisible();
+    await expect(page.getByText('Catch Next.js Test')).toBeVisible();
 
     await verifyApiNotCalled();
   });
 
   test('should handle client-side errors', async ({ page }) => {
     await page.goto('/');
-    const { verifyApiCalled } = await setupTinyCatchApiCheck(page);
+    const { verifyApiCalled } = await setupCatchApiCheck(page);
 
     await page.getByText('Trigger Client Error').click();
     await expect(page.getByText('Error: Test client-side error')).toBeVisible();
@@ -55,7 +55,7 @@ test.describe('Next.js App with TinyCatch Integration', () => {
   });
 
   test('should handle API errors', async ({ page }) => {
-    const { verifyApiCalled } = await setupTinyCatchApiCheck(page);
+    const { verifyApiCalled } = await setupCatchApiCheck(page);
 
     await page.goto('/');
     await page.getByText('Trigger API Error').click();
@@ -67,7 +67,7 @@ test.describe('Next.js App with TinyCatch Integration', () => {
 
   test('should handle client-side uncaught errors', async ({ page }) => {
     await page.goto('/');
-    const { verifyApiCalled } = await setupTinyCatchApiCheck(page);
+    const { verifyApiCalled } = await setupCatchApiCheck(page);
 
     await page.getByText('Trigger Uncaught Error').click();
     await verifyApiCalled();

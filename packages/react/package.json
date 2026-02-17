@@ -1,9 +1,9 @@
 {
-  "name": "@tinycatch/react",
+  "name": "@catch.dev/react",
   "version": "0.0.5",
   "description": "> TODO: description",
   "author": "mecatchdev <me@catch.dev>",
-  "homepage": "https://github.com/tinycatch/js#readme",
+  "homepage": "https://github.com/catchdotdev/js#readme",
   "license": "ISC",
   "types": "dist/index.d.ts",
   "type": "module",
@@ -37,17 +37,20 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tinycatch/js.git"
+    "url": "git+https://github.com/catchdotdev/js.git"
   },
   "scripts": {
     "build": "tsc",
     "test": ""
   },
   "bugs": {
-    "url": "https://github.com/tinycatch/js/issues"
+    "url": "https://github.com/catchdotdev/js/issues"
   },
   "dependencies": {
-    "@tinycatch/core": "*"
+    "@catch.dev/core": "*"
   },
-  "gitHead": "110703f0b9225282dfe36bda1a6d0956266ff08d"
+  "gitHead": "110703f0b9225282dfe36bda1a6d0956266ff08d",
+  "publishConfig": {
+    "access": "restricted"
+  }
 }

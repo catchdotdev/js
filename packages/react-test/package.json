@@ -1,9 +1,9 @@
 {
-  "name": "@tinycatch/react-test",
+  "name": "@catch.dev/react-test",
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@tinycatch/react": "*",
+    "@catch.dev/react": "*",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

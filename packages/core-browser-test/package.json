@@ -1,9 +1,9 @@
 {
-  "name": "@tinycatch/core-browser-tests",
+  "name": "@catch.dev/core-browser-tests",
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@tinycatch/core": "*"
+    "@catch.dev/core": "*"
   },
   "type": "module",
   "devDependencies": {

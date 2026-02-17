@@ -4,10 +4,10 @@
     "lib": ["dom", "es2020"], // Include browser APIs
     "outDir": "./dist/browser", // Output directory for compiled files
     "paths": {
-      "@tinycatch/fetch": ["./lib/browser/fetch.ts"],
-      "@tinycatch/init": ["./lib/browser/init.ts"],
-      "@tinycatch/globals": ["./lib/browser/globals.ts"],
-      "@tinycatch/user": ["./lib/browser/user.ts"]
+      "@catch.dev/fetch": ["./lib/browser/fetch.ts"],
+      "@catch.dev/init": ["./lib/browser/init.ts"],
+      "@catch.dev/globals": ["./lib/browser/globals.ts"],
+      "@catch.dev/user": ["./lib/browser/user.ts"]
     }
   },
   "include": ["lib/*.ts", "lib/browser/**/*.ts"]

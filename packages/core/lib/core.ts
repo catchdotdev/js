@@ -1,12 +1,12 @@
-import { init as initForPlatform } from "@tinycatch/init";
+import { init as initForPlatform } from "@catch.dev/init";
 import { log, logActivity, manualSync } from "./log.js";
 import {
   setBaseUrl,
   setEnvironment,
   setKey,
   setVersion,
-} from "@tinycatch/globals";
-import { identify as identifyForPlatform } from "@tinycatch/user";
+} from "@catch.dev/globals";
+import { identify as identifyForPlatform } from "@catch.dev/user";
 
 const init = (
   givenKey?: string,
@@ -39,7 +39,7 @@ const init = (
     },
     5 * 60 * 1000
   );
-  console.log("TinyCatch initialized! ✅");
+  console.log("Catch initialized! ✅");
 };
 
 // On NodeJS environments identify acts as a "logActivity" function to count active users.

@@ -1,5 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
-import { log, identify, init } from '@tinycatch/core/browser';
+import { log, identify, init } from '@catch.dev/core/browser';
 
 interface ErrorBoundaryProps {
   children: ReactNode;

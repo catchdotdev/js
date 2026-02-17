@@ -29,8 +29,8 @@ describe('API Error Route', () => {
     expect(body).toEqual({ error: 'Test API error' });
   });
 
-  it('should send error data to TinyCatch API', async () => {
-    fetchMock.post('https://api.tinycatch.com/api/v1/event', 200, {
+  it('should send error data to Catch API', async () => {
+    fetchMock.post('https://api.catch.dev/api/v1/event', 200, {
       name: 'report',
     });
     const req = new NextRequest('http://localhost:3001/api/error');
@@ -38,7 +38,7 @@ describe('API Error Route', () => {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     const callLog = fetchMock.callHistory.lastCall();
     expect((callLog as CallLog).url).toBe(
-      'https://api.tinycatch.com/api/v1/event',
+      'https://api.catch.dev/api/v1/event',
     );
   });
 });

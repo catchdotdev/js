@@ -28,7 +28,7 @@ export default environments.map((env) => ({
     // Dynamically resolve files based on the build environment
     alias({
       entries: ["init", "fetch", "globals", "user"].map((name) => ({
-        find: `@tinycatch/${name}`,
+        find: `@catch.dev/${name}`,
         replacement: path.resolve(__dirname, `./lib/${env}/${name}.ts`),
       })),
     }),

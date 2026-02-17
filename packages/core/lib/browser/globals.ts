@@ -1,5 +1,5 @@
 const s = typeof document !== 'undefined' ? document.currentScript : null;
-const mainUrl = 'https://api.tinycatch.com';
+const mainUrl = 'https://api.catch.dev';
 let baseUrl = (s && s.getAttribute('data-url')) || mainUrl;
 let url = `${baseUrl}/api/v1/event`;
 let key = (s && s.getAttribute('data-key')) || '';

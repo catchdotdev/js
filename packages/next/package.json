@@ -1,15 +1,15 @@
 {
-  "name": "@tinycatch/next",
+  "name": "@catch.dev/next",
   "version": "1.0.8",
-  "description": "TinyCatch integration for Next.js applications",
+  "description": "Catch integration for Next.js applications",
   "keywords": [
     "error",
     "monitoring",
     "nextjs",
     "react",
-    "tinycatch"
+    "catch.dev"
   ],
-  "author": "TinyCatch Team",
+  "author": "Catch Team",
   "license": "ISC",
   "type": "module",
   "main": "./dist/browser/index.js",
@@ -29,7 +29,7 @@
       "types": "./dist/node/index.d.ts"
     }
   },
-  "homepage": "https://github.com/tinycatch/js#readme",
+  "homepage": "https://github.com/catchdotdev/js#readme",
   "directories": {
     "lib": "lib",
     "test": "__tests__"
@@ -40,10 +40,10 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tinycatch/js.git"
+    "url": "git+https://github.com/catchdotdev/js.git"
   },
   "bugs": {
-    "url": "https://github.com/tinycatch/js/issues"
+    "url": "https://github.com/catchdotdev/js/issues"
   },
   "scripts": {
     "build:node": "BUILD_ENV=node rollup -c --format esm",
@@ -65,8 +65,8 @@
     "typescript": "^5.0.0"
   },
   "dependencies": {
-    "@tinycatch/core": "*",
-    "@tinycatch/react": "*",
+    "@catch.dev/core": "*",
+    "@catch.dev/react": "*",
     "@types/node": "^18.0.0",
     "@types/react": "^18.0.0",
     "@types/react-dom": "^18",
@@ -79,5 +79,8 @@
     "next": ">=12.0.0",
     "react": ">=16.8.0"
   },
-  "gitHead": "2c3b861317725b92183609406b50446b8ba4d824"
+  "gitHead": "2c3b861317725b92183609406b50446b8ba4d824",
+  "publishConfig": {
+    "access": "restricted"
+  }
 }

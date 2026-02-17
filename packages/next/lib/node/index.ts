@@ -1,3 +1,3 @@
-import { init, log, identify } from '@tinycatch/core';
+import { init, log, identify } from '@catch.dev/core';
 
 export default { init, identify, log };

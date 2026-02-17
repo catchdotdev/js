@@ -2,7 +2,7 @@ import '@testing-library/jest-dom';
 import { describe, it, expect, afterEach, jest } from '@jest/globals';
 import React from 'react';
 import { render, screen } from '@testing-library/react';
-import { ErrorBoundary } from '@tinycatch/react';
+import { ErrorBoundary } from '@catch.dev/react';
 
 describe('ErrorBoundary', () => {
   afterEach(() => {

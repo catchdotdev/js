@@ -1,3 +1,3 @@
-import { ErrorBoundary, init, identify, log } from '@tinycatch/react';
+import { ErrorBoundary, init, identify, log } from '@catch.dev/react';
 
 export default { ErrorBoundary, init, identify, log };

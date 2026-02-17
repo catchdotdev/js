@@ -5,7 +5,7 @@ test.describe('Browser Bundle Script', () => {
     await page.route('**/api/v1/event', async (route) => {
       const request = route.request();
       expect(request.method()).toBe('POST');
-      expect(request.url()).toBe('https://api.tinycatch.com/api/v1/event');
+      expect(request.url()).toBe('https://api.catch.dev/api/v1/event');
       expect(await request.postData()).toContain('message');
       expect(await request.postData()).toContain('source');
       expect(await request.postData()).toContain('line');

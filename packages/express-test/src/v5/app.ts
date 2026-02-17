@@ -1,11 +1,11 @@
 import express from "express";
-import { TinyCatch } from "@tinycatch/express";
+import { Catch } from "@catch.dev/express";
 
 const app = express();
 
 app.use(express.json());
 
-TinyCatch.init("e676db2d187b99001f4a1a76c37cd38e");
+Catch.init("e676db2d187b99001f4a1a76c37cd38e");
 
 app.get("/fake-error", async (req, res, next) => {
   try {
@@ -15,6 +15,6 @@ app.get("/fake-error", async (req, res, next) => {
   }
 });
 
-app.use(TinyCatch.errorHandler);
+app.use(Catch.errorHandler);
 
 export default app;

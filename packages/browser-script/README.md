@@ -8,7 +8,7 @@ For folks that want to use the script tag to load the browser script.
     data-url={API_URL}
     data-version={GIT_COMMIT_SHA || "1.0.0"}
     data-environment={ENVIRONMENT}
-    src={'https://unpkg.com/@tinycatch/browser-script@1.0.12/dist/browser-script.js'}
+    src={'https://unpkg.com/@catch.dev/browser-script@1.0.12/dist/browser-script.js'}
   />
 ```
 
@@ -18,7 +18,7 @@ We use [unpkg](https://unpkg.com/) to serve the browser script.
 
 Example:
 
-https://unpkg.com/@tinycatch/browser-script@1.0.12/dist/browser-script.js
+https://unpkg.com/@catch.dev/browser-script@1.0.12/dist/browser-script.js
 
 ## Notes
 

@@ -1,4 +1,4 @@
-import { init, log } from '@tinycatch/core';
+import { init, log } from '@catch.dev/core';
 import fetchMock from 'fetch-mock';
 import { CallLog } from 'fetch-mock';
 

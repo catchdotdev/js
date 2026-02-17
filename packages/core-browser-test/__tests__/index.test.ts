@@ -1,4 +1,4 @@
-import { init, log } from '@tinycatch/core/browser';
+import { init, log } from '@catch.dev/core/browser';
 import { jest } from '@jest/globals';
 
 describe('Express v5 Unit Tests (jest.fn)', () => {

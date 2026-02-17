@@ -24,5 +24,5 @@ export default {
   },
   // Make sure Next.js specific modules are mocked
   modulePathIgnorePatterns: ['<rootDir>/node_modules/'],
-  transformIgnorePatterns: ['node_modules/(?!(next|@tinycatch)/)'],
+  transformIgnorePatterns: ['node_modules/(?!(next|@catchdev)/)'],
 };
