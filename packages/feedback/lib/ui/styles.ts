@@ -1,0 +1,131 @@
+// All CSS lives inside the widget's shadow roots, so it can't leak into or out of the
+// host page. `:host { all: initial }` resets inherited styles for predictability.
+
+export const LAUNCHER_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+
+export const LAUNCHER_STYLES = `
+:host { all: initial; }
+.cd-launcher {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  width: 48px;
+  height: 48px;
+  border-radius: 9999px;
+  border: none;
+  background: #18181b;
+  color: #fafafa;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  font-family: system-ui, -apple-system, sans-serif;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+.cd-launcher:hover { background: #27272a; transform: translateY(-1px); }
+.cd-launcher:active { transform: translateY(0); }
+.cd-launcher:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
+`;
+
+export const REPORTER_STYLES = `
+:host { all: initial; }
+* { box-sizing: border-box; }
+.cd-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  font-family: system-ui, -apple-system, sans-serif;
+  color: #18181b;
+}
+.cd-dialog {
+  background: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+  width: 100%;
+  max-width: 480px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.cd-header {
+  padding: 16px 20px;
+  font-size: 16px;
+  font-weight: 600;
+  border-bottom: 1px solid #e4e4e7;
+}
+.cd-body { padding: 16px 20px; overflow-y: auto; }
+.cd-preview {
+  position: relative;
+  border: 1px solid #e4e4e7;
+  border-radius: 8px;
+  overflow: hidden;
+  margin-bottom: 8px;
+  background: #f4f4f5;
+}
+.cd-shot { display: block; width: 100%; height: auto; }
+.cd-draw { position: absolute; top: 0; left: 0; touch-action: none; cursor: crosshair; }
+.cd-toolbar { display: flex; gap: 8px; margin-bottom: 12px; }
+.cd-tool {
+  font-size: 13px;
+  padding: 4px 10px;
+  border: 1px solid #d4d4d8;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #3f3f46;
+  cursor: pointer;
+}
+.cd-tool:hover { background: #f4f4f5; }
+.cd-hint { font-size: 13px; color: #71717a; margin-bottom: 12px; }
+.cd-textarea {
+  width: 100%;
+  min-height: 90px;
+  resize: vertical;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 14px;
+  border: 1px solid #d4d4d8;
+  border-radius: 8px;
+  color: #18181b;
+}
+.cd-textarea:focus { outline: 2px solid #3b82f6; outline-offset: -1px; border-color: #3b82f6; }
+.cd-textarea.cd-invalid { border-color: #ef4444; outline-color: #ef4444; }
+.cd-error {
+  display: none;
+  margin-top: 10px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+}
+.cd-error.cd-visible { display: block; }
+.cd-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid #e4e4e7;
+}
+.cd-btn {
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  padding: 8px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+.cd-btn:disabled { opacity: 0.6; cursor: default; }
+.cd-btn-secondary { background: #ffffff; border-color: #d4d4d8; color: #3f3f46; }
+.cd-btn-secondary:hover:not(:disabled) { background: #f4f4f5; }
+.cd-btn-primary { background: #18181b; color: #fafafa; }
+.cd-btn-primary:hover:not(:disabled) { background: #27272a; }
+.cd-btn:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
+`;

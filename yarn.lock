@@ -558,6 +558,39 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@catch.dev/feedback-test@workspace:packages/feedback-test":
+  version: 0.0.0-use.local
+  resolution: "@catch.dev/feedback-test@workspace:packages/feedback-test"
+  dependencies:
+    "@catch.dev/feedback": "npm:*"
+    "@playwright/test": "npm:^1.49.1"
+    "@types/jest": "npm:^29.5.14"
+    "@types/node": "npm:^22.10.7"
+    http-server: "npm:^14.1.1"
+    jest: "npm:^29.7.0"
+    jest-environment-jsdom: "npm:^29.7.0"
+    jsdom: "npm:^26.0.0"
+    playwright: "npm:^1.49.1"
+    ts-jest: "npm:^29.2.5"
+    typescript: "npm:^5.7.3"
+  languageName: unknown
+  linkType: soft
+
+"@catch.dev/feedback@npm:*, @catch.dev/feedback@workspace:packages/feedback":
+  version: 0.0.0-use.local
+  resolution: "@catch.dev/feedback@workspace:packages/feedback"
+  dependencies:
+    "@rollup/plugin-commonjs": "npm:^28.0.2"
+    "@rollup/plugin-node-resolve": "npm:^16.0.0"
+    "@rollup/plugin-terser": "npm:^0.4.4"
+    esbuild: "npm:^0.20.1"
+    rollup: "npm:^4.12.1"
+    rollup-plugin-dts: "npm:^6.1.0"
+    rollup-plugin-esbuild: "npm:^6.1.1"
+    typescript: "npm:^5.7.3"
+  languageName: unknown
+  linkType: soft
+
 "@catch.dev/js@workspace:.":
   version: 0.0.0-use.local
   resolution: "@catch.dev/js@workspace:."

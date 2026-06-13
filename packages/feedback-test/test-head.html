@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CatchDev Feedback — &lt;head&gt; auto-start harness</title>
+    <!-- Deliberately in <head> (no defer): the IIFE auto-starts while document.body is
+         still null. The launcher must defer its mount to DOMContentLoaded, not fail. -->
+    <script src="/feedback/dist/feedback.iife.js" data-key="test-key" data-url="/"></script>
+  </head>
+  <body>
+    <h1>Script-in-head harness</h1>
+    <p>The feedback launcher should still appear.</p>
+  </body>
+</html>

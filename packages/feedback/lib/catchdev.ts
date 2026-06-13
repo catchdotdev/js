@@ -1,0 +1,247 @@
+import {
+  DEFAULT_ENDPOINT,
+  Err,
+  type Configuration,
+  type FeedbackResult,
+  type FeedbackUser,
+} from './config';
+import { buildReport } from './feedback-report';
+import { sendReport, FeedbackError } from './feedback-client';
+import { makeLogger, type LogFn } from './logger';
+import { Launcher } from './ui/launcher';
+import { Reporter } from './ui/reporter';
+import { captureFrame } from './ui/screenshot-capturer';
+
+export interface StartOptions {
+  /** Ingest endpoint. Defaults to https://api.catch.dev. */
+  endpoint?: string;
+  environment?: string;
+  /** Your release version — there's no reliable web source, so supply it here. */
+  appVersion?: string;
+  appBuild?: string;
+  user?: FeedbackUser;
+  /** Show the floating launcher button. Default true. */
+  launcher?: boolean;
+  /** Open the reporter from a keyboard shortcut, e.g. 'ctrl+shift+f'. Default off. */
+  shortcut?: string | false;
+  debug?: boolean;
+  onFeedbackSent?: (result: FeedbackResult) => void;
+}
+
+type StartOptionsWithKey = StartOptions & { apiKey: string };
+
+/**
+ * The catch.dev web feedback SDK. A singleton, mirroring the native Apple/Android
+ * `CatchDev` facade. Import the shared instance:
+ *
+ * ```ts
+ * import { CatchDev } from '@catch.dev/feedback';
+ * CatchDev.start('ck_your_key');
+ * ```
+ */
+class CatchDevFacade {
+  private apiKey?: string;
+  private endpoint = DEFAULT_ENDPOINT;
+  private user?: FeedbackUser;
+  private metadata: Record<string, string> = {};
+  private environment?: string;
+  private appVersion?: string;
+  private appBuild?: string;
+  private launcherEnabled = true;
+  private shortcut: string | false = false;
+  private debugEnabled = false;
+  private feedbackSent?: (result: FeedbackResult) => void;
+
+  private installed = false;
+  private presenting = false;
+  private launcher?: Launcher;
+
+  private readonly log: LogFn = makeLogger(() => this.debugEnabled);
+
+  // MARK: - Public API
+
+  start(apiKey: string, options?: StartOptions): void;
+  start(options: StartOptionsWithKey): void;
+  start(
+    apiKeyOrOptions: string | StartOptionsWithKey,
+    options: StartOptions = {},
+  ): void {
+    const opts: StartOptionsWithKey =
+      typeof apiKeyOrOptions === 'string'
+        ? { apiKey: apiKeyOrOptions, ...options }
+        : apiKeyOrOptions;
+
+    this.apiKey = opts.apiKey;
+    if (opts.endpoint) this.endpoint = opts.endpoint;
+    if (opts.environment !== undefined) this.environment = opts.environment;
+    if (opts.appVersion !== undefined) this.appVersion = opts.appVersion;
+    if (opts.appBuild !== undefined) this.appBuild = opts.appBuild;
+    if (opts.user) this.user = opts.user;
+    if (opts.launcher !== undefined) this.launcherEnabled = opts.launcher;
+    if (opts.shortcut !== undefined) this.shortcut = opts.shortcut;
+    if (opts.debug !== undefined) this.debugEnabled = opts.debug;
+    if (opts.onFeedbackSent) this.feedbackSent = opts.onFeedbackSent;
+
+    // SSR: record config but never touch the DOM. The launcher mounts on the client.
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    this.installUi();
+  }
+
+  setUser(id?: string, email?: string): void {
+    this.user = { id, email };
+  }
+
+  setMetadata(metadata: Record<string, string>): void {
+    this.metadata = { ...metadata };
+  }
+
+  putMetadata(key: string, value: string): void {
+    this.metadata = { ...this.metadata, [key]: value };
+  }
+
+  setEnvironment(environment?: string): void {
+    this.environment = environment;
+  }
+
+  /** Open the reporter manually. Call from a click handler so screen capture is allowed. */
+  presentReporter(): void {
+    // Don't discard the promise: a rejection here would otherwise surface as a global
+    // unhandledrejection (which can trip the host app's own error reporting). The latch
+    // is also released defensively so a failure can't permanently lock the widget out.
+    this.openReporter().catch((e) => {
+      this.presenting = false;
+      this.log('reporter pipeline error', e);
+    });
+  }
+
+  get isLauncherEnabled(): boolean {
+    return this.launcherEnabled;
+  }
+  set isLauncherEnabled(enabled: boolean) {
+    this.launcherEnabled = enabled;
+    this.launcher?.setVisible(enabled);
+  }
+
+  get isDebugLoggingEnabled(): boolean {
+    return this.debugEnabled;
+  }
+  set isDebugLoggingEnabled(on: boolean) {
+    this.debugEnabled = on;
+  }
+
+  get onFeedbackSent(): ((result: FeedbackResult) => void) | undefined {
+    return this.feedbackSent;
+  }
+  set onFeedbackSent(cb: ((result: FeedbackResult) => void) | undefined) {
+    this.feedbackSent = cb;
+  }
+
+  // MARK: - Internal
+
+  private installUi(): void {
+    if (this.installed) {
+      this.launcher?.setVisible(this.launcherEnabled);
+      return;
+    }
+    this.installed = true;
+    this.launcher = new Launcher({
+      onActivate: () => this.presentReporter(),
+      shortcut: this.shortcut,
+      log: this.log,
+    });
+    this.launcher.mount();
+    this.launcher.setVisible(this.launcherEnabled);
+  }
+
+  /**
+   * The full reporter pipeline. The first awaited call MUST be the screen capture so
+   * `getDisplayMedia` runs inside the user gesture (transient activation).
+   */
+  private async openReporter(): Promise<void> {
+    if (!this.apiKey) {
+      this.log('presentReporter() called before start() — ignored.');
+      this.notify({ ok: false, error: Err.notStarted() });
+      return;
+    }
+    if (this.presenting) return;
+    this.presenting = true;
+
+    try {
+      // Capture BEFORE the reporter exists (so it's never in the shot); hide the launcher.
+      let screenshot: HTMLCanvasElement | null = null;
+      try {
+        this.launcher?.hideForCapture();
+        screenshot = await captureFrame(this.log);
+      } finally {
+        this.launcher?.show();
+      }
+
+      const config = this.snapshotConfig();
+      const reporter = new Reporter({
+        screenshot,
+        submit: (message, image, filename) =>
+          this.submit(config, message, image, filename),
+        onClose: () => {
+          this.presenting = false;
+        },
+        log: this.log,
+      });
+      // Once present() succeeds the Reporter owns the latch (released in onClose).
+      reporter.present();
+    } catch (e) {
+      // present()/construction failed before the Reporter took ownership of the latch —
+      // release it so a one-off DOM error can't permanently lock out the widget.
+      this.presenting = false;
+      this.log('failed to open the reporter', e);
+    }
+  }
+
+  private snapshotConfig(): Configuration {
+    return Object.freeze({
+      apiKey: this.apiKey as string,
+      endpoint: this.endpoint,
+      user: this.user ? { ...this.user } : undefined,
+      metadata: { ...this.metadata },
+      environment: this.environment,
+      appVersion: this.appVersion,
+      appBuild: this.appBuild,
+    });
+  }
+
+  private async submit(
+    config: Configuration,
+    message: string,
+    image?: Blob,
+    imageFilename?: string,
+  ): Promise<FeedbackResult> {
+    const report = buildReport(config, message, image, imageFilename);
+    try {
+      const outcome = await sendReport(report, config);
+      if (outcome.screenshot && outcome.screenshot !== 'stored') {
+        this.log(
+          `screenshot was not stored (${outcome.screenshot}) — the message was saved`,
+        );
+      }
+      const result: FeedbackResult = { ok: true, id: outcome.id };
+      this.notify(result);
+      return result;
+    } catch (e) {
+      const error = e instanceof FeedbackError ? e.detail : Err.transport(e);
+      const result: FeedbackResult = { ok: false, error };
+      this.notify(result);
+      return result;
+    }
+  }
+
+  private notify(result: FeedbackResult): void {
+    try {
+      this.feedbackSent?.(result);
+    } catch (e) {
+      this.log('onFeedbackSent handler threw', e);
+    }
+  }
+}
+
+export const CatchDev = new CatchDevFacade();
+export type { CatchDevFacade };
+export default CatchDev;

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CatchDev Feedback — e2e harness</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 40px; }
+    </style>
+  </head>
+  <body>
+    <h1>Feedback e2e harness</h1>
+    <p>Some page content to capture in the screenshot.</p>
+
+    <!-- The built widget bundle (served from packages/ root). -->
+    <script src="/feedback/dist/feedback.iife.js"></script>
+    <script>
+      // Point the SDK at this origin so the mocked /api/v1/feedback/report route matches.
+      window.CatchDev.start('test-key', { endpoint: location.origin });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,53 @@
+{
+  "name": "@catch.dev/feedback",
+  "version": "0.1.0",
+  "description": "In-app bug reporting for the web — a floating widget that captures a screenshot, lets users annotate it, and sends feedback to catch.dev.",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/"
+  ],
+  "scripts": {
+    "build": "NODE_ENV=production npx rollup -c",
+    "build:dev": "npx rollup -c --watch --watch.onEnd=\"cp dist/feedback.iife.js ../../../../frontend/public/catchdev-feedback.js\"",
+    "start": "npx rollup -c --watch --watch.onEnd=\"cp dist/feedback.iife.js ../../../../frontend/public/catchdev-feedback.js\"",
+    "prepublishOnly": "NODE_ENV=production npx rollup -c",
+    "lint": "eslint .",
+    "test": ""
+  },
+  "devDependencies": {
+    "@rollup/plugin-commonjs": "^28.0.2",
+    "@rollup/plugin-node-resolve": "^16.0.0",
+    "@rollup/plugin-terser": "^0.4.4",
+    "esbuild": "^0.20.1",
+    "rollup": "^4.12.1",
+    "rollup-plugin-dts": "^6.1.0",
+    "rollup-plugin-esbuild": "^6.1.1",
+    "typescript": "^5.7.3"
+  },
+  "author": "catch.dev",
+  "homepage": "https://github.com/catchdotdev/js#readme",
+  "license": "ISC",
+  "directories": {
+    "lib": "lib"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/catchdotdev/js.git"
+  },
+  "bugs": {
+    "url": "https://github.com/catchdotdev/js/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
