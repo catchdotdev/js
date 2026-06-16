@@ -2,7 +2,7 @@
   "name": "@catch.dev/react",
   "version": "0.0.5",
   "description": "> TODO: description",
-  "author": "mecatchdev <me@catch.dev>",
+  "author": "catch.dev",
   "homepage": "https://github.com/catchdotdev/js#readme",
   "license": "ISC",
   "types": "dist/index.d.ts",
@@ -49,7 +49,6 @@
   "dependencies": {
     "@catch.dev/core": "*"
   },
-  "gitHead": "110703f0b9225282dfe36bda1a6d0956266ff08d",
   "publishConfig": {
     "access": "restricted"
   }

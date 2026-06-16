@@ -79,7 +79,6 @@
     "next": ">=12.0.0",
     "react": ">=16.8.0"
   },
-  "gitHead": "2c3b861317725b92183609406b50446b8ba4d824",
   "publishConfig": {
     "access": "restricted"
   }

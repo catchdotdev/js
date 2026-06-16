@@ -32,7 +32,6 @@
   "bugs": {
     "url": "https://github.com/catchdotdev/js/issues"
   },
-  "gitHead": "2c3b861317725b92183609406b50446b8ba4d824",
   "peerDependencies": {
     "@types/express": ">=4.17.13 <6.0.0",
     "express": ">=4.17.1 <6.0.0"

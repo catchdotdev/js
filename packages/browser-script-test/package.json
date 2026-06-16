@@ -35,7 +35,7 @@
     "@catch.dev/browser-script": "*"
   },
   "description": "> TODO: description",
-  "author": "mecatchdev <me@catch.dev>",
+  "author": "catch.dev",
   "homepage": "https://github.com/catchdotdev/js#readme",
   "license": "ISC",
   "directories": {
@@ -54,6 +54,5 @@
   },
   "publishConfig": {
     "access": "public"
-  },
-  "gitHead": "110703f0b9225282dfe36bda1a6d0956266ff08d"
+  }
 }
