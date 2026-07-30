@@ -1,9 +1,9 @@
 const mainUrl = "https://api.catch.dev";
-let baseUrl = process.env.TC_BASE_URL || mainUrl;
+let baseUrl = process.env.CATCH_BASE_URL || mainUrl;
 let url = `${baseUrl}/api/v1/event`;
-let key = process.env.TC_API_KEY || "";
-let version = process.env.TC_VERSION || "";
-let environment = process.env.TC_ENVIRONMENT || "unset";
+let key = process.env.CATCH_API_KEY || "";
+let version = process.env.CATCH_VERSION || "";
+let environment = process.env.CATCH_ENVIRONMENT || "unset";
 
 export const setBaseUrl = (newUrl: string) => {
   baseUrl = newUrl;
