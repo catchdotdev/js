@@ -10,7 +10,7 @@
     "catch.dev"
   ],
   "author": "Catch Team",
-  "license": "ISC",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/browser/index.js",
   "node": "./dist/node/index.js",

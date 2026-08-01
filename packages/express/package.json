@@ -4,7 +4,7 @@
   "description": "> TODO: description",
   "author": "",
   "homepage": "https://github.com/catchdotdev/js#readme",
-  "license": "ISC",
+  "license": "Apache-2.0",
   "types": "dist/types/index.d.ts",
   "type": "module",
   "main": "./dist/index.js",

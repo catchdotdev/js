@@ -43,7 +43,7 @@
   "description": "> TODO: description",
   "author": "catch.dev",
   "homepage": "https://github.com/catchdotdev/js#readme",
-  "license": "ISC",
+  "license": "Apache-2.0",
   "directories": {
     "lib": "lib",
     "test": "__tests__"
