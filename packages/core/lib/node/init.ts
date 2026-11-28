@@ -44,9 +44,12 @@ function rejectionMode(): string {
   ];
   let mode = "throw";
   for (let i = 0; i < args.length; i++) {
-    const flag = "--unhandled-rejections";
-    if (args[i].startsWith(`${flag}=`)) mode = args[i].slice(flag.length + 1);
-    else if (args[i] === flag && args[i + 1]) mode = args[i + 1];
+    const equals = args[i].indexOf("=");
+    // Node takes underscores for dashes in the names of its options.
+    const name = (equals < 0 ? args[i] : args[i].slice(0, equals)).replace(/_/g, "-");
+    if (name !== "--unhandled-rejections") continue;
+    const value = equals < 0 ? args[i + 1] : args[i].slice(equals + 1);
+    if (value) mode = value;
   }
   return mode;
 }
@@ -113,9 +116,16 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     othersListening = process.listenerCount("uncaughtException") > 1;
   });
 
-  const onUncaughtException = (error: unknown): void => {
+  const onUncaughtException = (error: unknown, origin?: string): void => {
     const ours = !othersListening && !ending;
-    const sent = reportAll(error, ours);
+    // The one case that cannot be reported. In "strict" mode Node raises an
+    // unhandled rejection as an uncaught exception at once, and a fetch
+    // started in that process afterwards never leaves (Node 22.13 and 22.19;
+    // tried from the listener, from a timer and with fetch already used).
+    // Waiting for it would hold a crashed process up for nothing.
+    const unsendable =
+      origin === "unhandledRejection" && rejectionMode() === "strict";
+    const sent = unsendable ? Promise.resolve() : reportAll(error, ours);
     if (ours) handBack(error, sent);
   };
   process.on("uncaughtException", onUncaughtException);
@@ -132,7 +142,17 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     // have ended the process.
     const ours = !othersListening && mode === "throw" && !ending;
     const sent = reportAll(reason, ours);
-    if (ours) handBack(asUncaught(reason), sent);
+    if (ours) {
+      handBack(asUncaught(reason), sent);
+    } else if (!othersListening && mode === "warn-with-error-code") {
+      // In this mode Node warns and sets the exit code when nobody listens
+      // for unhandled rejections. This listener counts as somebody, so it
+      // does both in Node's place.
+      process.exitCode = 1;
+      const text =
+        reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
+      process.emitWarning(text, "UnhandledPromiseRejectionWarning");
+    }
   };
   if (typeof process.prependListener === "function") {
     process.prependListener("unhandledRejection", onUnhandledRejection);

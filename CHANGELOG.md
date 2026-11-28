@@ -33,8 +33,11 @@ Node.js
   parent. The SDK's listener used to be what kept a crashed process running. An app
   with its own `uncaughtException` listener decides for itself, as before.
 - **changed** The same for an unhandled promise rejection, in Node's default mode. With
-  `--unhandled-rejections=warn` (or `none`), or when the app has its own
-  `unhandledRejection` listener, the rejection is reported and the process carries on.
+  `--unhandled-rejections=warn`, `warn-with-error-code` or `none`, or when the app has
+  its own `unhandledRejection` listener, the rejection is reported and the process
+  carries on as Node has it, exit code included. With `strict` the process ends as
+  usual but the rejection is not reported: Node 22 never sends a request started at
+  that point.
 - **changed** `identify()` does nothing on a server. It used to send a `ping` event,
   which counted nobody: an event from a server has no visitor.
 - `CATCH_API_KEY`, `CATCH_VERSION`, `CATCH_ENVIRONMENT` and `CATCH_BASE_URL` are read

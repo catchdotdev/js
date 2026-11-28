@@ -181,6 +181,56 @@ describe('a crashing process (node)', () => {
     expect(messages()).toEqual(['only a warning']);
   });
 
+  it('carries on silently where Node was told to ignore rejections', async () => {
+    const result = await run(
+      setUp() +
+        `Promise.reject(new Error('ignored by Node'));\n` +
+        `setTimeout(() => { console.log('still here'); }, 400);\n`,
+      ['--unhandled-rejections=none'],
+    );
+
+    expect(result.stdout).toContain('still here');
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(messages()).toEqual(['ignored by Node']);
+  });
+
+  it("keeps Node's warning and exit code in warn-with-error-code mode", async () => {
+    // Node warns and sets the exit code only when nobody listens for unhandled
+    // rejections. With the SDK listening, a failing script exited with 0.
+    const result = await run(
+      setUp() +
+        `Promise.reject(new Error('fails the script'));\n` +
+        `setTimeout(() => { console.log('still here'); }, 400);\n`,
+      ['--unhandled_rejections=warn-with-error-code'],
+    );
+
+    expect(result.stdout).toContain('still here');
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('UnhandledPromiseRejectionWarning');
+    expect(result.stderr).toContain('fails the script');
+    expect(messages()).toEqual(['fails the script']);
+  });
+
+  it('ends at once in strict mode, where the rejection cannot be reported', async () => {
+    // In this mode Node raises the rejection as an uncaught exception straight
+    // away, and a fetch started in the process after that never leaves. The
+    // SDK used to wait its full two seconds for a report that could not go.
+    const result = await run(
+      setUp() +
+        `setInterval(() => {}, 60000);\n` +
+        `Promise.reject(new Error('strict mode'));\n`,
+      ['--unhandled-rejections=strict'],
+    );
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('Error: strict mode');
+    expect(result.ms).toBeLessThan(1500);
+    // The documented limit (see the core README). If this starts failing
+    // because the report arrived, Node has changed and the limit can go.
+    expect(messages()).toEqual([]);
+  });
+
   it("tells a worker thread's parent about the error, as Node does", async () => {
     const worker = path.join(dir, 'worker.mjs');
     writeFileSync(
