@@ -5,6 +5,9 @@
 **/node_modules
 **/.next
 
+# Yarn's record of the last install on this machine
+.yarn/install-state.gz
+
 # Logs
 logs
 *.log

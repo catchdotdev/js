@@ -2,43 +2,43 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Set up Node
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
-          node-version: '22.13.0'
+          node-version-file: .node-version
 
-      - name: Install Yarn 4.6.0
-        run: |
-          corepack enable
-          corepack prepare yarn@4.6.0 --activate
-
-      - name: Install Playwright dependencies
-        run: npx playwright install --with-deps
-
-      - name: Cache node_modules
-        uses: actions/cache@v3
-        with:
-          path: node_modules
-          key: ${{ runner.OS }}-node-${{ hashFiles('**/yarn.lock') }}
-          restore-keys: |
-            ${{ runner.OS }}-node-
+      - name: Enable Corepack (Yarn 4)
+        run: corepack enable
 
       - name: Install dependencies
-        run: yarn install
+        run: yarn install --immutable
+
+      # After the install, with the Playwright the tests use. Installing with a
+      # bare `npx playwright` first fetched the browser of whatever version was
+      # newest that day, and the tests then could not find theirs.
+      - name: Install the browser the tests drive
+        run: yarn workspace @catch.dev/browser-script-test exec playwright install --with-deps chromium
 
       - name: Build
         run: yarn build
 
       - name: Run tests
         run: yarn test
+
+      - name: Feedback widget in a real browser
+        run: yarn workspace @catch.dev/feedback-test run test:e2e --reporter=line
