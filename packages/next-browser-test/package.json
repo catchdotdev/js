@@ -10,7 +10,7 @@
   },
   "type": "module",
   "devDependencies": {
-    "@playwright/test": "^1.40.0",
+    "@playwright/test": "^1.49.1",
     "@types/jest": "^29.5.0",
     "@types/node": "^18.11.18",
     "@types/react": "^18.0.27",
@@ -21,10 +21,10 @@
     "typescript": "^5.7.3"
   },
   "scripts": {
-    "build": "next build",
-    "dev": "next dev -p 3001 ./src",
-    "start-test-app": "next start -p 3001 ./src",
-    "build-test-app": "next build ./src",
+    "build": "",
+    "dev": "NEXT_TELEMETRY_DISABLED=1 next dev -p 3001 ./src",
+    "start-test-app": "NEXT_TELEMETRY_DISABLED=1 next start -p 3001 ./src",
+    "build-test-app": "NEXT_TELEMETRY_DISABLED=1 next build ./src",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "test": "npm run test:e2e"

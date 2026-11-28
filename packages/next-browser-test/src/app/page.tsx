@@ -1,14 +1,22 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import Catch from '@catch.dev/next';
+
+// At the top of the module, as most apps write it. This file is also run on
+// the server, to render the page's first HTML, where there is no window.
+Catch.init('test-api-key');
+
+function Broken(): React.ReactElement {
+  throw new Error('Render failed');
+}
 
 export default function Home() {
   const [error, setError] = useState<string | null>(null);
+  const [broken, setBroken] = useState(false);
 
   const triggerClientError = () => {
     try {
-      // Intentionally cause an error
       throw new Error('Test client-side error');
     } catch (err) {
       if (err instanceof Error) {
@@ -21,72 +29,17 @@ export default function Home() {
     throw new Error('Test uncaught error');
   };
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      Catch.init('test-api-key');
-    }
-  }, []);
-
   return (
-    // <ErrorBoundary>
     <div style={{ padding: '20px' }}>
       <h1>Catch Next.js Test</h1>
-      <div style={{ marginTop: '20px' }}>
-        <button
-          onClick={triggerClientError}
-          style={{
-            padding: '10px 15px',
-            backgroundColor: '#f44336',
-            color: 'white',
-            border: 'none',
-            borderRadius: '4px',
-            cursor: 'pointer',
-          }}
-        >
-          Trigger Client Error
-        </button>
-        <button
-          onClick={triggerUncaughtError}
-          style={{
-            padding: '10px 15px',
-            backgroundColor: '#f44336',
-            color: 'white',
-            border: 'none',
-            borderRadius: '4px',
-            cursor: 'pointer',
-          }}
-        >
-          Trigger Uncaught Error
-        </button>
-      </div>
-      {error && (
-        <div
-          style={{
-            marginTop: '20px',
-            padding: '15px',
-            backgroundColor: '#ffebee',
-            borderRadius: '4px',
-          }}
-        >
-          <p>Error: {error}</p>
-        </div>
-      )}
-      <div style={{ marginTop: '20px' }}>
-        <a
-          href="/api/error"
-          style={{
-            padding: '10px 15px',
-            backgroundColor: '#2196f3',
-            color: 'white',
-            borderRadius: '4px',
-            textDecoration: 'none',
-            display: 'inline-block',
-          }}
-        >
-          Trigger API Error
-        </a>
-      </div>
+      <button onClick={triggerClientError}>Trigger Client Error</button>
+      <button onClick={triggerUncaughtError}>Trigger Uncaught Error</button>
+      <button onClick={() => setBroken(true)}>Trigger Render Error</button>
+      {error && <p>Error: {error}</p>}
+      <Catch.ErrorBoundary fallback={<p>That part of the page failed.</p>}>
+        {broken ? <Broken /> : <p>All good.</p>}
+      </Catch.ErrorBoundary>
+      <a href="/api/error">Trigger API Error</a>
     </div>
-    // </ErrorBoundary>
   );
 }

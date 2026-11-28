@@ -2,15 +2,8 @@ import { nodeResolve } from '@rollup/plugin-node-resolve';
 import commonjs from '@rollup/plugin-commonjs';
 import typescript from '@rollup/plugin-typescript';
 import replace from '@rollup/plugin-replace';
-import alias from '@rollup/plugin-alias';
 import terser from '@rollup/plugin-terser';
 import json from '@rollup/plugin-json';
-
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 const env = process.env.BUILD_ENV;
 const environments = ['browser', 'node'].filter((e) =>
@@ -25,13 +18,6 @@ export default environments.map((env) => ({
     sourcemap: true,
   },
   plugins: [
-    // Dynamically resolve files based on the build environment
-    alias({
-      entries: ['init', 'fetch', 'globals', 'user'].map((name) => ({
-        find: `@catch.dev/${name}`,
-        replacement: path.resolve(__dirname, `./lib/${env}/${name}.ts`),
-      })),
-    }),
     replace({
       'process.env.BUILD_ENV': JSON.stringify(env),
       preventAssignment: true,
@@ -46,5 +32,8 @@ export default environments.map((env) => ({
     commonjs(),
     terser(),
   ],
-  external: ['fs', 'path'], // Exclude Node.js built-ins
+  // The app's own copies are used. Bundling them put a second copy of React
+  // inside the SDK (the browser build was 37 kB), with the ErrorBoundary built
+  // on that copy and not on the app's.
+  external: [/^react($|\/)/, /^react-dom($|\/)/, /^next($|\/)/, /^@catch\.dev\//],
 }));

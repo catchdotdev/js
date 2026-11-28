@@ -1,25 +1,22 @@
 {
   "compilerOptions": {
-    "declaration": true, // Generate .d.ts files
-    "emitDeclarationOnly": true, // Generate only .d.ts files, not compiled .js
-    "target": "ES2020", // Target modern JavaScript features
-    "module": "esnext", // CommonJS module system (used by Node.js)
-    "lib": ["ES2020"], // Include necessary libraries
-    "moduleResolution": "node", // Resolve modules in Node.js style
-    "strict": true, // Enable all strict type-checking options
-    "esModuleInterop": true, // Allow default imports from CommonJS modules
-    "forceConsistentCasingInFileNames": true, // Enforce consistent casing in file names
-    "skipLibCheck": true, // Skip type checking for declaration files
-    "resolveJsonModule": true, // Allow importing JSON files
-    "noImplicitAny": true, // Disallow `any` unless explicitly typed
-    "useDefineForClassFields": true, // Align behavior with ECMAScript standards
-    "paths": {
-      "@catch.dev/fetch": ["./lib/node/fetch.ts"],
-      "@catch.dev/init": ["./lib/node/init.ts"],
-      "@catch.dev/globals": ["./lib/node/globals.ts"],
-      "@catch.dev/user": ["./lib/node/user.ts"]
-    }
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "target": "ES2020",
+    "module": "esnext",
+    "lib": ["ES2020"],
+    // Reads the "exports" of the packages this one re-exports, so their types
+    // come through instead of `any`.
+    "moduleResolution": "bundler",
+    "jsx": "react",
+    "strict": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "noImplicitAny": true,
+    "useDefineForClassFields": true
   },
-  "include": ["lib/index.ts"],
+  "include": ["lib"],
   "exclude": ["node_modules", "dist"]
 }

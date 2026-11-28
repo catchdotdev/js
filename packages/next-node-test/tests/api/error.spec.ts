@@ -15,6 +15,9 @@ type CallLog = CallLogDef;
 describe('API Error Route', () => {
   beforeEach(() => {
     fetchMock.mockGlobal();
+    // Answered for every test: a send that fails is queued for a retry, and
+    // that retry would go to the real host once the mock is gone.
+    fetchMock.post('https://api.catch.dev/api/v1/event', 200);
   });
 
   afterEach(() => {
@@ -30,9 +33,6 @@ describe('API Error Route', () => {
   });
 
   it('should send error data to Catch API', async () => {
-    fetchMock.post('https://api.catch.dev/api/v1/event', 200, {
-      name: 'report',
-    });
     const req = new NextRequest('http://localhost:3001/api/error');
     await apiRoute.GET(req);
     await new Promise((resolve) => setTimeout(resolve, 1000));

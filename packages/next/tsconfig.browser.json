@@ -1,14 +1,8 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "lib": ["dom", "es2020"], // Include browser APIs
-    "outDir": "./dist/browser", // Output directory for compiled files
-    "paths": {
-      "@catch.dev/fetch": ["./lib/browser/fetch.ts"],
-      "@catch.dev/init": ["./lib/browser/init.ts"],
-      "@catch.dev/globals": ["./lib/browser/globals.ts"],
-      "@catch.dev/user": ["./lib/browser/user.ts"]
-    }
+    "lib": ["dom", "es2020"],
+    "outDir": "./dist/browser"
   },
-  "include": ["lib/*.ts", "lib/browser/**/*.ts"]
+  "include": ["lib/browser/**/*.ts"]
 }

@@ -3,7 +3,11 @@ import { log, identify, init } from '@catch.dev/core/browser';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
+  /** Shown in place of the children once one of them has failed to render. */
+  fallback?: ReactNode;
+  /** Called with every error the boundary catches, after it is reported. */
   onError?: (error: Error, errorInfo: ErrorInfo) => void;
+  /** Replaces the reporting function. For tests; apps do not need it. */
   log?: (
     message: string | Event,
     source?: string,
@@ -11,7 +15,7 @@ interface ErrorBoundaryProps {
     column?: number,
     err?: Error,
     moreMeta?: Record<string, any>,
-  ) => Promise<Boolean>;
+  ) => Promise<boolean>;
 }
 
 interface ErrorBoundaryState {
@@ -20,34 +24,36 @@ interface ErrorBoundaryState {
 
 class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   static displayName = 'ErrorBoundary';
-  state = {
-    hasError: false,
-  };
-
-  constructor(props: ErrorBoundaryProps) {
-    const updatedProps = { ...props, log: props.log || log };
-    super(updatedProps);
-    this.state = { hasError: false };
-  }
+  state: ErrorBoundaryState = { hasError: false };
 
   static getDerivedStateFromError(): ErrorBoundaryState {
     return { hasError: true };
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
-    this.props.log &&
-      this.props.log(error.toString(), undefined, undefined, undefined, error);
-    if (this.props.onError) {
-      this.props.onError(error, errorInfo);
+    // The default is read here, when it is needed. It used to be added to a
+    // copy of the props in the constructor, which React discards, so a
+    // boundary without a `log` prop reported nothing.
+    const report = this.props.log ?? log;
+    try {
+      // String(), not error.toString(): a component can throw anything, null
+      // included.
+      void report(String(error), undefined, undefined, undefined, error);
+    } catch {
+      // Reporting an error must not become one.
     }
+    this.props.onError?.(error, errorInfo);
   }
 
-  render(): React.ReactNode {
+  render(): ReactNode {
     if (this.state.hasError) {
-      const fallbackUI: JSX.Element = <div>Something went wrong.</div>;
-      return fallbackUI;
+      return this.props.fallback !== undefined ? (
+        this.props.fallback
+      ) : (
+        <div>Something went wrong.</div>
+      );
     }
-    return <>{this.props.children}</>;
+    return this.props.children;
   }
 }
 

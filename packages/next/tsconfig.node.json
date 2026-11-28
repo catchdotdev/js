@@ -1,15 +1,8 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "target": "ES2020", // Target modern Node.js
-    "types": ["node"], // Include Node.js types
-    "outDir": "./dist/node", // Output directory for compiled files
-    "paths": {
-      "@catch.dev/fetch": ["./lib/node/fetch.ts"],
-      "@catch.dev/init": ["./lib/node/init.ts"],
-      "@catch.dev/globals": ["./lib/node/globals.ts"],
-      "@catch.dev/user": ["./lib/node/user.ts"]
-    }
+    "types": ["node"],
+    "outDir": "./dist/node"
   },
-  "include": ["lib/*.ts", "lib/node/**/*.ts"]
+  "include": ["lib/node/**/*.ts"]
 }

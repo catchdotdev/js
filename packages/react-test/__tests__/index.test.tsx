@@ -2,7 +2,7 @@ import '@testing-library/jest-dom';
 import { describe, it, expect, afterEach, jest } from '@jest/globals';
 import React from 'react';
 import { render, screen } from '@testing-library/react';
-import { ErrorBoundary } from '@catch.dev/react';
+import { ErrorBoundary, init } from '@catch.dev/react';
 
 describe('ErrorBoundary', () => {
   afterEach(() => {
@@ -52,5 +52,101 @@ describe('ErrorBoundary', () => {
       undefined,
       expect.any(Object),
     );
+  });
+  it('reports to catch.dev on its own, with no log prop', async () => {
+    // What every app does: wrap the tree and pass nothing. The boundary used
+    // to report only when handed a `log` prop, so it reported nothing.
+    const send = jest.fn(async () => ({
+      status: 200,
+      headers: { get: () => null },
+    }));
+    window.fetch = send as any;
+    init('test-key', '1.0.0', 'test', 'https://ingest.example');
+    const ThrowError = () => {
+      throw new Error('Render failed');
+    };
+    const quiet = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    render(
+      <ErrorBoundary>
+        <ThrowError />
+      </ErrorBoundary>,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    quiet.mockRestore();
+
+    const sent = send.mock.calls.map(
+      (call) => JSON.parse(((call as unknown[])[1] as RequestInit).body as string),
+    );
+    const fromBoundary = sent.filter(
+      (body) => body.message === 'Error: Render failed',
+    );
+    expect(fromBoundary).toHaveLength(1);
+    expect(fromBoundary[0].stack).toContain('Render failed');
+    expect(fromBoundary[0].key).toBe('test-key');
+  });
+
+  it("shows the app's fallback and tells onError", () => {
+    const testLog = jest.fn(async () => true);
+    const onError = jest.fn();
+    const ThrowError = () => {
+      throw new Error('Test Error');
+    };
+    const quiet = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    render(
+      <ErrorBoundary
+        log={testLog}
+        onError={onError}
+        fallback={<p data-testid="fallback">Try again later</p>}
+      >
+        <ThrowError />
+      </ErrorBoundary>,
+    );
+    quiet.mockRestore();
+
+    expect(screen.getByTestId('fallback')).toHaveTextContent('Try again later');
+    expect(screen.queryByText('Something went wrong.')).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0] as unknown[])[0]).toBeInstanceOf(Error);
+  });
+
+  it('reports a component that throws something that is not an Error', () => {
+    const testLog = jest.fn(async () => true);
+    const ThrowNull = () => {
+      throw null;
+    };
+    const quiet = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    render(
+      <ErrorBoundary log={testLog}>
+        <ThrowNull />
+      </ErrorBoundary>,
+    );
+    quiet.mockRestore();
+
+    // error.toString() on null threw inside the boundary, and nothing was reported.
+    expect(testLog).toHaveBeenCalledTimes(1);
+    expect((testLog.mock.calls[0] as unknown[])[0]).toBe('null');
+    expect(screen.getByText('Something went wrong.')).toBeInTheDocument();
+  });
+
+  it('still renders the fallback when reporting itself fails', () => {
+    const brokenLog = jest.fn(() => {
+      throw new Error('reporting is down');
+    });
+    const ThrowError = () => {
+      throw new Error('Test Error');
+    };
+    const quiet = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    render(
+      <ErrorBoundary log={brokenLog as any}>
+        <ThrowError />
+      </ErrorBoundary>,
+    );
+    quiet.mockRestore();
+
+    expect(screen.getByText('Something went wrong.')).toBeInTheDocument();
   });
 });

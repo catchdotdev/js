@@ -1,7 +1,7 @@
 {
   "name": "@catch.dev/next",
   "version": "1.0.8",
-  "description": "Catch integration for Next.js applications",
+  "description": "Error tracking for Next.js apps, in the browser and on the server, with catch.dev.",
   "keywords": [
     "error",
     "monitoring",
@@ -9,34 +9,28 @@
     "react",
     "catch.dev"
   ],
-  "author": "Catch Team",
+  "author": "catch.dev",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/browser/index.js",
-  "node": "./dist/node/index.js",
   "browser": "./dist/browser/index.js",
   "exports": {
     ".": {
-      "import": "./dist/browser/index.js",
-      "types": "./dist/browser/index.d.ts"
+      "types": "./dist/browser/index.d.ts",
+      "default": "./dist/browser/index.js"
     },
     "./browser": {
-      "import": "./dist/browser/index.js",
-      "types": "./dist/browser/index.d.ts"
+      "types": "./dist/browser/index.d.ts",
+      "default": "./dist/browser/index.js"
     },
     "./node": {
-      "import": "./dist/node/index.js",
-      "types": "./dist/node/index.d.ts"
+      "types": "./dist/node/index.d.ts",
+      "default": "./dist/node/index.js"
     }
   },
   "homepage": "https://github.com/catchdotdev/js#readme",
-  "directories": {
-    "lib": "lib",
-    "test": "__tests__"
-  },
   "files": [
-    "dist",
-    "lib"
+    "dist"
   ],
   "repository": {
     "type": "git",
@@ -61,25 +55,31 @@
     "@rollup/plugin-terser": "^0.4.4",
     "@rollup/plugin-typescript": "^12.1.2",
     "@types/node": "^22.10.7",
+    "@types/react": "^18.3.17",
+    "react": "^18.3.1",
     "rollup": "^4.30.1",
     "typescript": "^5.0.0"
   },
   "dependencies": {
-    "@catch.dev/core": "*",
-    "@catch.dev/react": "*",
-    "@types/node": "^18.0.0",
-    "@types/react": "^18.0.0",
-    "@types/react-dom": "^18",
-    "next": "^12.0.0",
-    "next-connect": "^1.0.0",
-    "react": "^18.0.0",
-    "react-dom": "^18"
+    "@catch.dev/core": "^1.0.5",
+    "@catch.dev/react": "^0.0.5"
   },
   "peerDependencies": {
     "next": ">=12.0.0",
-    "react": ">=16.8.0"
+    "react": ">=16.13.1"
   },
   "publishConfig": {
-    "access": "restricted"
+    "access": "public"
+  },
+  "types": "./dist/browser/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "browser": [
+        "./dist/browser/index.d.ts"
+      ],
+      "node": [
+        "./dist/node/index.d.ts"
+      ]
+    }
   }
 }

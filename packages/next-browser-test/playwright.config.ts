@@ -2,25 +2,23 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests/e2e',
-  fullyParallel: true,
+  // One worker: the server-side test listens on a fixed local port.
+  workers: 1,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 1 : undefined,
-  reporter: 'html',
+  retries: process.env.CI ? 1 : 0,
+  reporter: 'line',
   use: {
     baseURL: 'http://localhost:3001',
-    trace: 'on-first-retry',
-    // Record network activity
-    screenshot: 'only-on-failure',
+    trace: 'off',
   },
-  // Run local development server before starting the tests
+  // Build the test app and serve it before the tests start.
   webServer: {
     command: 'npm run build-test-app && npm run start-test-app',
     url: 'http://localhost:3001',
     reuseExistingServer: !process.env.CI,
     stdout: 'pipe',
     stderr: 'pipe',
-    timeout: 60000, // Increased timeout for Next.js 14 build
+    timeout: 180000,
   },
   projects: [
     {

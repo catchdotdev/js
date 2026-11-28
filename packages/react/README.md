@@ -1,11 +1,41 @@
-# `react`
+# @catch.dev/react
 
-> TODO: description
+[catch.dev](https://catch.dev) error tracking for React: the tracker itself, and an
+error boundary that reports what fails while rendering.
 
-## Usage
-
+```bash
+npm install @catch.dev/react
 ```
-const react = require('react');
 
-// TODO: DEMONSTRATE API
+```tsx
+import { ErrorBoundary, init } from '@catch.dev/react';
+
+init('YOUR_ACCESS_KEY', '1.4.2', 'production');
+
+export function App() {
+  return (
+    <ErrorBoundary fallback={<p>Something went wrong.</p>}>
+      <Routes />
+    </ErrorBoundary>
+  );
+}
 ```
+
+`init` reports uncaught errors and unhandled promise rejections. The boundary reports
+errors thrown while rendering its children and shows `fallback` in their place.
+
+| Prop | |
+|---|---|
+| `fallback` | what to show once a child has failed to render |
+| `onError(error, info)` | called for each error the boundary catches |
+
+`identify` and `log` are exported too. What is collected and stored, and how to turn
+parts of it off, is described in
+[`@catch.dev/core`](https://www.npmjs.com/package/@catch.dev/core).
+
+It is safe to import where there is no page: when a component is rendered on a server,
+`init` does nothing there.
+
+## License
+
+Apache-2.0

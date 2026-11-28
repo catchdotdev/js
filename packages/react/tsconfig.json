@@ -8,6 +8,9 @@
     "declaration": true, // Emit .d.ts files
     "declarationMap": true, // Emit .d.ts.map files
     "sourceMap": true, // Include source maps
+    // The map carries the source text. The package publishes dist only, and a map that
+    // points at a lib/ file that isn't there makes bundlers warn on every build.
+    "inlineSources": true,
     "resolveJsonModule": true, // Allow JSON imports
     "outDir": "dist", // Output directory
     "allowSyntheticDefaultImports": true, // Support synthetic default imports
