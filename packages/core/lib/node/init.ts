@@ -1,5 +1,6 @@
 import type { LogFunction, LogActivityFunction } from "../log";
 import { logAndWait } from "../log";
+import { rejectionMode } from "./rejections.js";
 
 // Hooks into the process.
 //
@@ -32,27 +33,6 @@ type Reporter = (thrown: unknown, last: boolean) => Promise<void>;
 // here; only the first installs the listeners. Two sets would each see the
 // other as "the app's own listener", report, and leave a crashed process up.
 const SHARED = Symbol.for("catch.dev/process-hooks");
-
-/**
- * The mode Node was started in for unhandled rejections. In all but the
- * default ("throw") and "strict", Node itself keeps the process running.
- */
-function rejectionMode(): string {
-  const args = [
-    ...(process.env.NODE_OPTIONS ?? "").split(/\s+/),
-    ...(process.execArgv ?? []),
-  ];
-  let mode = "throw";
-  for (let i = 0; i < args.length; i++) {
-    const equals = args[i].indexOf("=");
-    // Node takes underscores for dashes in the names of its options.
-    const name = (equals < 0 ? args[i] : args[i].slice(0, equals)).replace(/_/g, "-");
-    if (name !== "--unhandled-rejections") continue;
-    const value = equals < 0 ? args[i + 1] : args[i].slice(equals + 1);
-    if (value) mode = value;
-  }
-  return mode;
-}
 
 /** What Node throws for a promise rejected with something that is not an Error. */
 function asUncaught(reason: unknown): unknown {
@@ -116,16 +96,9 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     othersListening = process.listenerCount("uncaughtException") > 1;
   });
 
-  const onUncaughtException = (error: unknown, origin?: string): void => {
+  const onUncaughtException = (error: unknown): void => {
     const ours = !othersListening && !ending;
-    // The one case that cannot be reported. In "strict" mode Node raises an
-    // unhandled rejection as an uncaught exception at once, and a fetch
-    // started in that process afterwards never leaves (Node 22.13 and 22.19;
-    // tried from the listener, from a timer and with fetch already used).
-    // Waiting for it would hold a crashed process up for nothing.
-    const unsendable =
-      origin === "unhandledRejection" && rejectionMode() === "strict";
-    const sent = unsendable ? Promise.resolve() : reportAll(error, ours);
+    const sent = reportAll(error, ours);
     if (ours) handBack(error, sent);
   };
   process.on("uncaughtException", onUncaughtException);
@@ -135,7 +108,7 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   const onUnhandledRejection = (reason: unknown): void => {
     const mode = rejectionMode();
     // Node raises it as an uncaught exception before coming here, and that
-    // path has reported it.
+    // path has reported it (see lib/node/fetch.ts for how, in this mode).
     if (mode === "strict") return;
     const othersListening = process.listenerCount("unhandledRejection") > 1;
     // Without this listener, and in Node's default mode, the rejection would

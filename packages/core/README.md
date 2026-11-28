@@ -21,11 +21,10 @@ init('YOUR_ACCESS_KEY', '1.4.2', 'production');
   the process then does what it would have done without the SDK. With no listener of
   your own that means Node prints the error and exits with code 1, a moment later (once
   the report has left, 2 seconds at most). If your app has its own `uncaughtException`
-  or `unhandledRejection` listener, or Node was started with
-  `--unhandled-rejections=warn`, `warn-with-error-code` or `none`, the SDK reports and
-  leaves the rest as it is, exit code included. One limit: with
-  `--unhandled-rejections=strict` an unhandled rejection ends the process as usual but
-  is not reported, because Node (22) never sends a request started at that point.
+  or `unhandledRejection` listener, or Node was started with another
+  `--unhandled-rejections` mode (`warn`, `warn-with-error-code`, `none`, `strict`), the
+  SDK reports and leaves the rest as it is, exit code included. (`strict` needs
+  Node 20.16 or later to be reported.)
 
 Bundlers pick the browser build on their own. To name one, import
 `@catch.dev/core/browser` or `@catch.dev/core/node`.

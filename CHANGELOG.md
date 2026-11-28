@@ -36,8 +36,9 @@ Node.js
   `--unhandled-rejections=warn`, `warn-with-error-code` or `none`, or when the app has
   its own `unhandledRejection` listener, the rejection is reported and the process
   carries on as Node has it, exit code included. With `strict` the process ends as
-  usual but the rejection is not reported: Node 22 never sends a request started at
-  that point.
+  usual, and the report is sent with Node's own http client: in that mode `fetch`
+  stops working in a process once a rejection has been raised (this needs Node 20.16
+  or later).
 - **changed** `identify()` does nothing on a server. It used to send a `ping` event,
   which counted nobody: an event from a server has no visitor.
 - `CATCH_API_KEY`, `CATCH_VERSION`, `CATCH_ENVIRONMENT` and `CATCH_BASE_URL` are read

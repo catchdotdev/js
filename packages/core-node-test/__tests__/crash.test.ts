@@ -212,10 +212,11 @@ describe('a crashing process (node)', () => {
     expect(messages()).toEqual(['fails the script']);
   });
 
-  it('ends at once in strict mode, where the rejection cannot be reported', async () => {
+  it('reports and ends in strict mode, where fetch no longer works', async () => {
     // In this mode Node raises the rejection as an uncaught exception straight
-    // away, and a fetch started in the process after that never leaves. The
-    // SDK used to wait its full two seconds for a report that could not go.
+    // away, and after that no fetch in the process gets an answer. The report
+    // goes out with Node's own http client instead. (With fetch, the SDK
+    // waited its full two seconds and the report never left.)
     const result = await run(
       setUp() +
         `setInterval(() => {}, 60000);\n` +
@@ -225,10 +226,27 @@ describe('a crashing process (node)', () => {
 
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('Error: strict mode');
+    expect(messages()).toEqual(['strict mode']);
     expect(result.ms).toBeLessThan(1500);
-    // The documented limit (see the core README). If this starts failing
-    // because the report arrived, Node has changed and the limit can go.
-    expect(messages()).toEqual([]);
+  });
+
+  it('keeps reporting in strict mode in a process the app keeps alive', async () => {
+    // The app's own listener keeps the process going after a rejection. From
+    // then on fetch is dead in that process, for the SDK as for the app.
+    const result = await run(
+      `import { init, log } from ${JSON.stringify(core)};\n` +
+        `init('test-key', '1.0.0', 'test', 'http://127.0.0.1:${(sink.address() as AddressInfo).port}');\n` +
+        `process.on('uncaughtException', () => {});\n` +
+        `Promise.reject(new Error('the first rejection'));\n` +
+        `setTimeout(async () => {\n` +
+        `  await log('reported afterwards', 'app.js');\n` +
+        `  setTimeout(() => process.exit(0), 400);\n` +
+        `}, 300);\n`,
+      ['--unhandled-rejections=strict'],
+    );
+
+    expect(result.code).toBe(0);
+    expect(messages()).toEqual(['the first rejection', 'reported afterwards']);
   });
 
   it("tells a worker thread's parent about the error, as Node does", async () => {
