@@ -75,6 +75,8 @@ Browser
 - Exceptions with a status below 500 are not reported.
 - Reports carry the declared route, not the requested address.
 - In a GraphQL resolver it reports and leaves the answer to Nest.
+- Installs beside NestJS 11 and 12 as well as 10 (the peer range allowed 10 only), and
+  is tested against all three.
 
 ### @catch.dev/express
 
@@ -126,6 +128,8 @@ Browser
 - Published files, types and runtime dependencies corrected (build tools were listed as
   runtime dependencies; three packages published their sources instead of their build).
 - The packages name the versions of each other they need, in place of `*`.
+- The tests run against NestJS 10, 11 and 12, React 18 and 19, and Next.js 14, 15
+  and 16.
 - Every package loads with `import` and with `require()`, with types for both: each
   ships a CommonJS build beside its ES module one. A CommonJS project (what `nest new`
   sets up, most Express apps, Jest in its default mode) could not load them before

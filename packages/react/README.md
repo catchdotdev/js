@@ -37,7 +37,7 @@ It is safe to import where there is no page: when a component is rendered on a s
 `init` does nothing there. The package is marked `'use client'`, so with React Server
 Components (the Next.js app router) a server component can import and render
 `ErrorBoundary`; call `init` from a client component. It loads with `import` and with
-`require()`.
+`require()`, and is tested with React 18 and 19.
 
 ## License
 

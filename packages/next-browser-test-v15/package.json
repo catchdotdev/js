@@ -1,0 +1,27 @@
+{
+  "name": "@catch.dev/next-browser-test-v15",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The test app and tests of next-browser-test, built with Next.js 15 and React 19.",
+  "type": "module",
+  "dependencies": {
+    "@catch.dev/next": "*",
+    "next": "^15.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.1",
+    "@types/node": "^22.10.7",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.3"
+  },
+  "scripts": {
+    "build": "",
+    "prepare-app": "node ../next-browser-test/copy-app.mjs",
+    "build-test-app": "NEXT_TELEMETRY_DISABLED=1 next build ./src",
+    "start-test-app": "NEXT_TELEMETRY_DISABLED=1 next start -p 3001 ./src",
+    "test": "playwright test"
+  }
+}

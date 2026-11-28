@@ -34,8 +34,8 @@ In a GraphQL resolver the filter reports the error and leaves the answer to Nest
 has not been tried with microservice transports, and is not meant for WebSocket
 gateways, which `useGlobalFilters` does not reach.
 
-Tested with NestJS 10: against the same app without the filter on the Fastify adapter,
-and against an Express response in unit tests.
+Tested with NestJS 10, 11 and 12: against the same app without the filter on the
+Fastify adapter, and against an Express response in unit tests.
 
 It loads with `require()` (what `nest new` sets up) and with `import`, on Node 18 or
 later.

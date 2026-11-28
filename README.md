@@ -25,7 +25,15 @@ yarn test
 
 Each package has a test package next to it (`core-node-test`, `nest-test`, ...). The
 tests import the package as it was built, so build before testing. Nothing in them
-leaves the machine. Three of them drive a real browser; install it once with:
+leaves the machine.
+
+- A test package named for a version (`nest-test-v12`, `react-test-v19`,
+  `next-browser-test-v16`) runs its neighbour's tests against that version of the
+  framework. Each run checks that it loaded the version it names.
+- `packaging-test` loads the built packages the way an app does: `require()`, `import`,
+  TypeScript, Jest, and the files npm would publish.
+
+Five of them drive a real browser; install it once with:
 
 ```bash
 yarn workspace @catch.dev/browser-script-test exec playwright install chromium

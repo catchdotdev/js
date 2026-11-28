@@ -8,6 +8,7 @@ import {
   afterEach,
   jest,
 } from '@jest/globals';
+import { createRequire } from 'node:module';
 import { ArgumentsHost, Logger, NotFoundException } from '@nestjs/common';
 import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import fetchMock from 'fetch-mock';
@@ -22,6 +23,13 @@ function reported(): any[] {
     .calls()
     .map((call) => JSON.parse(String(call.options.body)));
 }
+
+// These files run against several NestJS versions: once from this package and
+// once from each nest-test-v* package beside it (see jest.config.mjs).
+it('runs against the NestJS version this run names', () => {
+  const { version } = createRequire(import.meta.url)('@nestjs/common/package.json');
+  expect(version.split('.')[0]).toBe(String((globalThis as any).nestMajor));
+});
 
 describe('CatchGlobalExceptionFilter in a Nest app (Fastify)', () => {
   let app: NestFastifyApplication;

@@ -1,5 +1,6 @@
 // A NestJS app as `nest new` sets one up: TypeScript compiled to CommonJS.
 import 'reflect-metadata';
+import { createRequire } from 'node:module';
 import { Controller, Get, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import {
@@ -34,8 +35,16 @@ async function main() {
   const response = await app.inject({ method: 'GET', url: '/boom' });
   // The report is sent without holding the response up: give it a moment.
   await new Promise((resolve) => setTimeout(resolve, 500));
+  // The filter's NestJS is the app's own: an installed package has no other.
+  const forTheFilter = createRequire(require.resolve('@catch.dev/nest'));
   console.log(
-    JSON.stringify({ status: response.statusCode, body: response.json() }),
+    JSON.stringify({
+      oneNest:
+        forTheFilter.resolve('@nestjs/common') ===
+        require.resolve('@nestjs/common'),
+      status: response.statusCode,
+      body: response.json(),
+    }),
   );
   await app.close();
   process.exit(0);

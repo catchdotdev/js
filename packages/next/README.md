@@ -52,7 +52,8 @@ that starts with `'use client'`), as above. The boundary can also be rendered st
 from a server component, imported by name:
 `import { ErrorBoundary } from '@catch.dev/next'`.
 
-`react` and `next` are your app's own copies: this package bundles neither. What is
+Tested with Next.js 14, 15 and 16, with React 18 and 19. `react` and `next` are your
+app's own copies: this package bundles neither. What is
 collected and stored is described in
 [`@catch.dev/core`](https://www.npmjs.com/package/@catch.dev/core).
 

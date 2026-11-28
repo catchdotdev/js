@@ -4,6 +4,12 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { ErrorBoundary, init } from '@catch.dev/react';
 
+// These files run against more than one React: once from this package and once
+// from react-test-v19 beside it (see jest.config.mjs).
+it('runs against the React version this run names', () => {
+  expect(React.version.split('.')[0]).toBe(String((globalThis as any).reactMajor));
+});
+
 describe('ErrorBoundary', () => {
   afterEach(() => {
     jest.clearAllMocks();
