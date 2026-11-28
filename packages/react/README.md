@@ -34,7 +34,10 @@ parts of it off, is described in
 [`@catch.dev/core`](https://www.npmjs.com/package/@catch.dev/core).
 
 It is safe to import where there is no page: when a component is rendered on a server,
-`init` does nothing there.
+`init` does nothing there. The package is marked `'use client'`, so with React Server
+Components (the Next.js app router) a server component can import and render
+`ErrorBoundary`; call `init` from a client component. It loads with `import` and with
+`require()`.
 
 ## License
 

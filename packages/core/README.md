@@ -30,8 +30,8 @@ init('YOUR_ACCESS_KEY', '1.4.2', 'production');
 Bundlers pick the browser build on their own. To name one, import
 `@catch.dev/core/browser` or `@catch.dev/core/node`.
 
-The package is an ES module and needs Node 18 or later. From a CommonJS project,
-`require('@catch.dev/core')` works on Node 22.12 or later.
+It loads with `import` and with `require()`, on Node 18 or later, and comes with its
+types.
 
 ## Reporting by hand
 

@@ -19,5 +19,17 @@ describe('@catch.dev/next, as built', () => {
   it('leaves the tracker itself to the core package, in both builds', () => {
     expect(built('node/index.js')).toMatch(/from\s*["']@catch\.dev\/core["']/);
     expect(built('node/index.js').length).toBeLessThan(2000);
+    expect(built('cjs/node/index.js')).toMatch(/require\(["']@catch\.dev\/core["']\)/);
+    expect(built('cjs/browser/index.js')).toMatch(/require\(["']@catch\.dev\/react["']\)/);
+  });
+
+  it("marks the browser entry as a client component, and only that one", () => {
+    // The error boundary is a class component. In the Next.js app router a file
+    // must say 'use client' before anything else for a server component to be
+    // able to import one from it. Bundlers and minifiers both drop the line.
+    expect(built('browser/index.js')).toMatch(/^'use client';/);
+    expect(built('cjs/browser/index.js')).toMatch(/^'use client';/);
+    expect(built('node/index.js')).not.toContain('use client');
+    expect(built('cjs/node/index.js')).not.toContain('use client');
   });
 });

@@ -6,22 +6,50 @@
   "homepage": "https://github.com/catchdotdev/js#readme",
   "license": "Apache-2.0",
   "type": "module",
-  "main": "./dist/node/index.js",
+  "main": "./dist/cjs/node/index.js",
+  "module": "./dist/node/index.js",
   "browser": "./dist/browser/index.js",
   "types": "./dist/node/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/node/index.d.ts",
-      "browser": "./dist/browser/index.js",
-      "default": "./dist/node/index.js"
+      "browser": {
+        "import": {
+          "types": "./dist/browser/index.d.ts",
+          "default": "./dist/browser/index.js"
+        },
+        "require": {
+          "types": "./dist/cjs/browser/index.d.ts",
+          "default": "./dist/cjs/browser/index.js"
+        }
+      },
+      "import": {
+        "types": "./dist/node/index.d.ts",
+        "default": "./dist/node/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/node/index.d.ts",
+        "default": "./dist/cjs/node/index.js"
+      }
     },
     "./browser": {
-      "types": "./dist/browser/index.d.ts",
-      "default": "./dist/browser/index.js"
+      "import": {
+        "types": "./dist/browser/index.d.ts",
+        "default": "./dist/browser/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/browser/index.d.ts",
+        "default": "./dist/cjs/browser/index.js"
+      }
     },
     "./node": {
-      "types": "./dist/node/index.d.ts",
-      "default": "./dist/node/index.js"
+      "import": {
+        "types": "./dist/node/index.d.ts",
+        "default": "./dist/node/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/node/index.d.ts",
+        "default": "./dist/cjs/node/index.js"
+      }
     }
   },
   "typesVersions": {
@@ -42,10 +70,7 @@
     "url": "git+https://github.com/catchdotdev/js.git"
   },
   "scripts": {
-    "build:node": "BUILD_ENV=node rollup -c --format esm",
-    "build:browser": "BUILD_ENV=browser rollup -c --format esm",
-    "build:all": "npm run build:node && npm run build:browser",
-    "build": "npm run build:all",
+    "build": "rm -rf dist && rollup -c && tsc -p tsconfig.node.json && tsc -p tsconfig.browser.json && node ../../scripts/finish-cjs.mjs --copy-types browser,node --wrap node",
     "prepublishOnly": "npm run build",
     "test:coverage:node": "jest --config jest.node.config.js --coverage",
     "test:coverage:browser": "jest --config jest.browser.config.js --coverage",

@@ -1,0 +1,10 @@
+{
+  // The same sources once more, as CommonJS, into dist/cjs (see "build" in
+  // package.json and scripts/finish-cjs.mjs).
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "outDir": "dist/cjs"
+  }
+}

@@ -47,8 +47,10 @@ export async function GET() {
 ```
 
 `init`, `log`, `identify` and (for the browser) `ErrorBoundary` are also named exports.
-Import the browser entry from a client component (a file that starts with
-`'use client'`), as above.
+`init` sets the tracker up in the browser, so it belongs in a client component (a file
+that starts with `'use client'`), as above. The boundary can also be rendered straight
+from a server component, imported by name:
+`import { ErrorBoundary } from '@catch.dev/next'`.
 
 `react` and `next` are your app's own copies: this package bundles neither. What is
 collected and stored is described in

@@ -87,6 +87,8 @@ Browser
 - The `ErrorBoundary` reports on its own. It used to report only when given a `log`
   prop.
 - New `fallback` prop.
+- The package is marked `'use client'`, so a server component (the Next.js app router)
+  can import and render the boundary directly.
 
 ### @catch.dev/next
 
@@ -123,5 +125,7 @@ Browser
 - Published files, types and runtime dependencies corrected (build tools were listed as
   runtime dependencies; three packages published their sources instead of their build).
 - The packages name the versions of each other they need, in place of `*`.
-- The packages are ES modules. A CommonJS project can `require()` them on Node 22.12 or
-  later; CommonJS builds are not included yet.
+- Every package loads with `import` and with `require()`, with types for both: each
+  ships a CommonJS build beside its ES module one. A CommonJS project (what `nest new`
+  sets up, most Express apps, Jest in its default mode) could not load them before
+  Node 22.12. Loaded both ways in one process, `@catch.dev/core` is still one copy.

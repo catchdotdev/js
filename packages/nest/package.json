@@ -5,13 +5,20 @@
   "author": "catch.dev",
   "homepage": "https://github.com/catchdotdev/js#readme",
   "license": "Apache-2.0",
-  "types": "./dist/index.d.ts",
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     }
   },
   "files": [
@@ -22,7 +29,7 @@
     "url": "git+https://github.com/catchdotdev/js.git"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "rm -rf dist && tsc && tsc -p tsconfig.cjs.json && node ../../scripts/finish-cjs.mjs",
     "prepublishOnly": "npm run build",
     "test": ""
   },

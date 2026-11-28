@@ -681,7 +681,6 @@ __metadata:
     "@rollup/plugin-json": "npm:^6.1.0"
     "@rollup/plugin-node-resolve": "npm:^16.0.0"
     "@rollup/plugin-replace": "npm:^6.0.2"
-    "@rollup/plugin-terser": "npm:^0.4.4"
     "@rollup/plugin-typescript": "npm:^12.1.2"
     "@types/node": "npm:^22.10.7"
     "@types/react": "npm:^18.3.17"
@@ -691,6 +690,34 @@ __metadata:
   peerDependencies:
     next: ">=12.0.0"
     react: ">=16.13.1"
+  languageName: unknown
+  linkType: soft
+
+"@catch.dev/packaging-test@workspace:packages/packaging-test":
+  version: 0.0.0-use.local
+  resolution: "@catch.dev/packaging-test@workspace:packages/packaging-test"
+  dependencies:
+    "@catch.dev/browser-script": "npm:*"
+    "@catch.dev/core": "npm:*"
+    "@catch.dev/express": "npm:*"
+    "@catch.dev/feedback": "npm:*"
+    "@catch.dev/nest": "npm:*"
+    "@catch.dev/next": "npm:*"
+    "@catch.dev/react": "npm:*"
+    "@nestjs/common": "npm:^10.3.3"
+    "@nestjs/core": "npm:^10.3.3"
+    "@nestjs/platform-fastify": "npm:^10.3.3"
+    "@types/express": "npm:^4.17.14"
+    "@types/node": "npm:^22.10.7"
+    "@types/react": "npm:18"
+    express: "npm:^5.0.1"
+    jest: "npm:^29.7.0"
+    jest-environment-jsdom: "npm:^29.7.0"
+    react: "npm:^18.3.1"
+    react-dom: "npm:^18.3.1"
+    reflect-metadata: "npm:^0.1.13"
+    rxjs: "npm:^7.8.1"
+    typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
 

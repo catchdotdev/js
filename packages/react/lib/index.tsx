@@ -1,3 +1,9 @@
+'use client';
+
+// The line above is for React Server Components (the Next.js app router): an
+// error boundary is a class component, which only exists on the client side of
+// that split. With it, a server component can import and render the boundary
+// directly. Everywhere else the line does nothing.
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { log, identify, init } from '@catch.dev/core/browser';
 

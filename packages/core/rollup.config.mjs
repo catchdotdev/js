@@ -19,11 +19,16 @@ const environments = ["browser", "node"].filter((e) =>
 
 export default environments.map((env) => ({
   input: "./lib/index.ts",
-  output: {
-    file: `dist/${env}/index.js`,
-    format: "esm", // ESM output for all environments
-    sourcemap: true,
-  },
+  // Each build as CommonJS, under dist/cjs, and the browser build as an ES
+  // module too. The Node build is not built twice: its ES module entry is a
+  // wrapper around the CommonJS one (scripts/finish-cjs.mjs writes it), so a
+  // process that loads the package both ways still has one copy of its state.
+  output: [
+    ...(env === "browser"
+      ? [{ file: "dist/browser/index.js", format: "esm", sourcemap: true }]
+      : []),
+    { file: `dist/cjs/${env}/index.js`, format: "cjs", sourcemap: true },
+  ],
   plugins: [
     // Dynamically resolve files based on the build environment
     alias({
@@ -38,6 +43,12 @@ export default environments.map((env) => ({
     }),
     typescript({
       tsconfig: `./tsconfig.${env}.json`,
+      // The declarations are written by tsc (see "build" in package.json):
+      // this plugin wants them inside the output's own folder, and there is
+      // more than one output.
+      declaration: false,
+      emitDeclarationOnly: false,
+      outDir: undefined,
     }),
     nodeResolve({
       preferBuiltins: true,

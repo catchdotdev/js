@@ -1,0 +1,11 @@
+{
+  "@catch.dev/core": ["identify", "init", "log"],
+  "@catch.dev/core/node": ["identify", "init", "log"],
+  "@catch.dev/core/browser": ["identify", "init", "log"],
+  "@catch.dev/express": ["Catch"],
+  "@catch.dev/nest": ["CatchGlobalExceptionFilter", "answerFor"],
+  "@catch.dev/react": ["ErrorBoundary", "identify", "init", "log"],
+  "@catch.dev/next": ["ErrorBoundary", "default", "identify", "init", "log"],
+  "@catch.dev/next/browser": ["ErrorBoundary", "default", "identify", "init", "log"],
+  "@catch.dev/next/node": ["default", "identify", "init", "log"]
+}

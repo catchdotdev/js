@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { packages, run } from './helpers.mjs';
+
+const published = [
+  'core',
+  'express',
+  'nest',
+  'react',
+  'next',
+  'browser-script',
+  'feedback',
+];
+
+/** Every file a package.json points at, through any of its entry fields. */
+function entryFiles(manifest) {
+  const files = new Set();
+  const collect = (value) => {
+    if (typeof value === 'string') files.add(path.normalize(value));
+    else if (value && typeof value === 'object') Object.values(value).forEach(collect);
+  };
+  for (const field of ['main', 'module', 'browser', 'types', 'unpkg', 'jsdelivr', 'exports']) {
+    collect(manifest[field]);
+  }
+  return [...files];
+}
+
+for (const name of published) {
+  test(`@catch.dev/${name}: what npm would publish has every file it promises`, async () => {
+    const dir = path.join(packages, name);
+    const manifest = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
+
+    // Lists the files without packing or publishing anything.
+    const result = await run('npm', ['pack', '--dry-run', '--json'], { cwd: dir });
+    assert.equal(result.code, 0, result.stderr);
+    const packed = JSON.parse(result.stdout)[0].files.map((file) => path.normalize(file.path));
+
+    // Three packages once published their sources and not their build, with
+    // "main" pointing at a file that was not in the tarball.
+    const promised = entryFiles(manifest);
+    assert.ok(promised.length > 0, 'no entry points');
+    for (const file of promised) {
+      assert.ok(packed.includes(file), `${file} is named in package.json and not published`);
+    }
+    for (const file of ['LICENSE', 'README.md', 'package.json']) {
+      assert.ok(packed.includes(file), `${file} is not published`);
+    }
+    // A CommonJS build is only CommonJS with the package.json that says so.
+    if (packed.some((file) => file.startsWith(path.join('dist', 'cjs') + path.sep))) {
+      assert.ok(packed.includes(path.join('dist', 'cjs', 'package.json')));
+    }
+    // Nothing but the build and its papers.
+    const extra = packed.filter(
+      (file) => !file.startsWith('dist' + path.sep) && !['LICENSE', 'README.md', 'package.json'].includes(file),
+    );
+    assert.deepEqual(extra, []);
+  });
+}

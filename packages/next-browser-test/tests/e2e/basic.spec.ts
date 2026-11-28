@@ -79,6 +79,25 @@ test.describe('a Next.js app using @catch.dev/next', () => {
     );
   });
 
+  test('a server component can render the ErrorBoundary directly', async ({
+    page,
+    request,
+  }) => {
+    // /server is a page with no 'use client' line of its own (see its source).
+    const html = await (await request.get('/server')).text();
+    expect(html).toContain('Rendered by a server component');
+    expect(html).toContain('Break this part');
+
+    const sent = await captureEvents(page);
+    await page.goto('/server');
+    await page.getByText('Break this part').click();
+
+    await expect(page.getByText('That part of the page failed.')).toBeVisible();
+    await expect
+      .poll(() => withMessage(sent, 'Render failed under a server component').length)
+      .toBe(1);
+  });
+
   test('reports an error from a route handler, from the server', async ({
     request,
   }) => {

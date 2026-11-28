@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -254,12 +254,19 @@ describe('a crashing process (node)', () => {
   it('still ends the process when two copies of the package are loaded', async () => {
     // Two versions in node_modules is enough. Each copy used to take the other
     // for the app's own listener, report, and leave the crashed process up.
+    // (Two files, because loading the same file twice gives one copy.)
+    const built = path.resolve(process.cwd(), '../core/dist/cjs/node/index.js');
+    const [first, second] = ['copy-one.cjs', 'copy-two.cjs'].map((name) => {
+      copyFileSync(built, path.join(dir, name));
+      return pathToFileURL(path.join(dir, name)).href;
+    });
     const result = await run(
-      `import { init } from ${JSON.stringify(core + '?copy=1')};\n` +
-        `import { init as initAgain } from ${JSON.stringify(core + '?copy=2')};\n` +
+      `import one from ${JSON.stringify(first)};\n` +
+        `import two from ${JSON.stringify(second)};\n` +
+        `if (one.init === two.init) throw new Error('one copy, not two');\n` +
         `const sink = 'http://127.0.0.1:${(sink.address() as AddressInfo).port}';\n` +
-        `init('test-key', '1.0.0', 'test', sink);\n` +
-        `initAgain('test-key', '1.0.0', 'test', sink);\n` +
+        `one.init('test-key', '1.0.0', 'test', sink);\n` +
+        `two.init('test-key', '1.0.0', 'test', sink);\n` +
         `setInterval(() => {}, 60000);\n` +
         `setTimeout(() => { throw new Error('two copies'); }, 10);\n`,
     );

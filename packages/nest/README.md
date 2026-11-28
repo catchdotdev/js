@@ -37,8 +37,8 @@ gateways, which `useGlobalFilters` does not reach.
 Tested with NestJS 10: against the same app without the filter on the Fastify adapter,
 and against an Express response in unit tests.
 
-The package is an ES module. A CommonJS project (the NestJS default) can `require()` it
-on Node 22.12 or later.
+It loads with `require()` (what `nest new` sets up) and with `import`, on Node 18 or
+later.
 
 ## License
 

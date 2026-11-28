@@ -43,8 +43,7 @@ An uncaught exception outside a request is reported too, and the process then en
 would have without the SDK. See
 [`@catch.dev/core`](https://www.npmjs.com/package/@catch.dev/core).
 
-The package is an ES module. A CommonJS project can `require()` it on Node 22.12 or
-later.
+It loads with `import` and with `require()`, on Node 18 or later.
 
 ## License
 

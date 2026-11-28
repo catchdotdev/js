@@ -12,20 +12,50 @@
   "author": "catch.dev",
   "license": "Apache-2.0",
   "type": "module",
-  "main": "./dist/browser/index.js",
+  "main": "./dist/cjs/browser/index.js",
+  "module": "./dist/browser/index.js",
   "browser": "./dist/browser/index.js",
+  "types": "./dist/browser/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/browser/index.d.ts",
-      "default": "./dist/browser/index.js"
+      "import": {
+        "types": "./dist/browser/index.d.ts",
+        "default": "./dist/browser/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/browser/index.d.ts",
+        "default": "./dist/cjs/browser/index.js"
+      }
     },
     "./browser": {
-      "types": "./dist/browser/index.d.ts",
-      "default": "./dist/browser/index.js"
+      "import": {
+        "types": "./dist/browser/index.d.ts",
+        "default": "./dist/browser/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/browser/index.d.ts",
+        "default": "./dist/cjs/browser/index.js"
+      }
     },
     "./node": {
-      "types": "./dist/node/index.d.ts",
-      "default": "./dist/node/index.js"
+      "import": {
+        "types": "./dist/node/index.d.ts",
+        "default": "./dist/node/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/node/index.d.ts",
+        "default": "./dist/cjs/node/index.js"
+      }
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "browser": [
+        "./dist/browser/index.d.ts"
+      ],
+      "node": [
+        "./dist/node/index.d.ts"
+      ]
     }
   },
   "homepage": "https://github.com/catchdotdev/js#readme",
@@ -40,10 +70,7 @@
     "url": "https://github.com/catchdotdev/js/issues"
   },
   "scripts": {
-    "build:node": "BUILD_ENV=node rollup -c --format esm",
-    "build:browser": "BUILD_ENV=browser rollup -c --format esm",
-    "build:all": "npm run build:node && npm run build:browser",
-    "build": "npm run build:all",
+    "build": "rm -rf dist && rollup -c && tsc -p tsconfig.node.json && tsc -p tsconfig.browser.json && node ../../scripts/finish-cjs.mjs --copy-types browser,node",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {
@@ -52,7 +79,6 @@
     "@rollup/plugin-json": "^6.1.0",
     "@rollup/plugin-node-resolve": "^16.0.0",
     "@rollup/plugin-replace": "^6.0.2",
-    "@rollup/plugin-terser": "^0.4.4",
     "@rollup/plugin-typescript": "^12.1.2",
     "@types/node": "^22.10.7",
     "@types/react": "^18.3.17",
@@ -70,16 +96,5 @@
   },
   "publishConfig": {
     "access": "public"
-  },
-  "types": "./dist/browser/index.d.ts",
-  "typesVersions": {
-    "*": {
-      "browser": [
-        "./dist/browser/index.d.ts"
-      ],
-      "node": [
-        "./dist/node/index.d.ts"
-      ]
-    }
   }
 }
