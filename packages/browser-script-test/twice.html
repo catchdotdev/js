@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+  <head>
+    <title>A page that includes the script twice</title>
+    <script
+      src="../browser-script/dist/browser-script.js"
+      data-key="test-key"
+    ></script>
+    <!-- A second copy: pasted in twice, or added again by a tag manager. -->
+    <script
+      src="../browser-script/dist/browser-script.js?again"
+      data-key="test-key"
+    ></script>
+  </head>
+  <body>
+    <button id="throw-error">Throw Error</button>
+    <script>
+      document.getElementById('throw-error').onclick = () => {
+        throw new Error('Test error');
+      };
+    </script>
+  </body>
+</html>

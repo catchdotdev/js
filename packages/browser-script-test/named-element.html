@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+  <head>
+    <title>A page with an element whose id is "identify"</title>
+  </head>
+  <body>
+    <!-- Browsers expose an element with an id as window.<id>. That is not a
+         function of the page's own, and must not be taken for one. -->
+    <form id="identify"></form>
+    <script
+      src="../browser-script/dist/browser-script.js"
+      data-key="test-key"
+    ></script>
+    <button id="throw-error">Throw Error</button>
+    <script>
+      window.identifyWorked = false;
+      try {
+        identify('user-42');
+        window.identifyWorked = true;
+      } catch (error) {
+        window.identifyFailure = String(error);
+      }
+      document.getElementById('throw-error').onclick = () => {
+        throw new Error('Test error');
+      };
+    </script>
+  </body>
+</html>

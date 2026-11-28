@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+  <head>
+    <title>A page that asked for no pings and no storage</title>
+    <script>
+      // Left behind by an earlier visit, before the page turned remembering off.
+      localStorage.setItem('catchdev.visitorId', 'left-by-an-earlier-visit');
+      localStorage.setItem('catchdev.userId', 'user-from-before');
+    </script>
+    <script
+      src="../browser-script/dist/browser-script.js"
+      data-key="test-key"
+      data-activity="off"
+      data-remember-visitor="off"
+    ></script>
+  </head>
+  <body>
+    <button id="plain">Just a button</button>
+    <button id="throw-error">Throw Error</button>
+    <script>
+      document.getElementById('throw-error').onclick = () => {
+        throw new Error('Test error');
+      };
+    </script>
+  </body>
+</html>

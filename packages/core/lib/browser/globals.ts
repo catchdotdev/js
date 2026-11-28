@@ -1,13 +1,40 @@
-const s = typeof document !== 'undefined' ? document.currentScript : null;
-const mainUrl = 'https://api.catch.dev';
-let baseUrl = (s && s.getAttribute('data-url')) || mainUrl;
+// Settings for the script-tag build come from the tag itself:
+//   <script src="…" data-key="…" data-url="…" data-activity="off">
+//
+// `document.currentScript` can be taken over by any element named
+// "currentScript" (an <img name="currentScript"> injected into the page is
+// enough), and its data-url would then send every event to someone else's
+// server. So the property is read with the browser's own getter, which no
+// element can stand in for, and only a real <script> element is accepted.
+function currentScript(): HTMLScriptElement | null {
+  if (typeof document === "undefined" || typeof Document === "undefined") {
+    return null;
+  }
+  try {
+    const getter = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "currentScript",
+    )?.get;
+    const current: unknown = getter ? getter.call(document) : null;
+    return current instanceof HTMLScriptElement ? current : null;
+  } catch {
+    return null;
+  }
+}
+const s = currentScript();
+const attribute = (name: string) => (s && s.getAttribute(name)) || "";
+
+const mainUrl = "https://api.catch.dev";
+let baseUrl = attribute("data-url").replace(/\/+$/, "") || mainUrl;
 let url = `${baseUrl}/api/v1/event`;
-let key = (s && s.getAttribute('data-key')) || '';
-let version = (s && s.getAttribute('data-version')) || '';
-let environment = (s && s.getAttribute('data-environment')) || 'unset';
+let key = attribute("data-key");
+let version = attribute("data-version");
+let environment = attribute("data-environment") || "unset";
+let trackActivity = attribute("data-activity") !== "off";
+let rememberVisitor = attribute("data-remember-visitor") !== "off";
 
 export const setBaseUrl = (newUrl: string) => {
-  baseUrl = newUrl;
+  baseUrl = newUrl.replace(/\/+$/, "");
   url = `${baseUrl}/api/v1/event`;
 };
 export const getBaseUrl = () => url;
@@ -27,8 +54,32 @@ export const setEnvironment = (newEnvironment: string) => {
 };
 export const getEnvironment = () => environment;
 
-export const getMeta = () => ({
-  userAgent: navigator.userAgent,
-  language: navigator.language,
-  runtime: 'browser',
-});
+export const setTrackActivity = (on: boolean) => {
+  trackActivity = on;
+};
+export const getTrackActivity = () => trackActivity;
+
+export const setRememberVisitor = (on: boolean) => {
+  rememberVisitor = on;
+};
+export const getRememberVisitor = () => rememberVisitor;
+
+// Set by init(). Until then nothing is written to the browser's storage: the
+// app has not yet said whether it wants anything remembered.
+let started = false;
+export const markStarted = () => {
+  started = true;
+};
+export const hasStarted = () => started;
+
+export const getMeta = () => {
+  // No page: this build is running on a server, rendering the app's first HTML.
+  if (typeof window === "undefined" || typeof navigator === "undefined") {
+    return { runtime: "server-render" };
+  }
+  return {
+    userAgent: navigator.userAgent,
+    language: navigator.language,
+    runtime: "browser",
+  };
+};

@@ -1,25 +1,47 @@
-# `browser-script`
+# @catch.dev/browser-script
 
-For folks that want to use the script tag to load the browser script.
+The [catch.dev](https://catch.dev) error tracker as one script tag, for pages without a
+build step.
 
+```html
+<script
+  src="https://unpkg.com/@catch.dev/browser-script@VERSION/dist/browser-script.js"
+  data-key="YOUR_ACCESS_KEY"
+  data-version="1.4.2"
+  data-environment="production"
+></script>
 ```
-  <script
-    data-key={API_TOKEN}
-    data-url={API_URL}
-    data-version={GIT_COMMIT_SHA || "1.0.0"}
-    data-environment={ENVIRONMENT}
-    src={'https://unpkg.com/@catch.dev/browser-script@1.0.12/dist/browser-script.js'}
-  />
+
+Put a real version in place of `VERSION`. A tag without one runs whatever is published
+next. For the same reason, add an
+[`integrity`](https://developer.mozilla.org/docs/Web/Security/Subresource_Integrity)
+attribute together with `crossorigin="anonymous"` (without it the browser refuses a
+script checked this way), or copy the file and serve it from your own site.
+
+It starts on its own and reports uncaught errors and unhandled promise rejections.
+
+| Attribute | |
+|---|---|
+| `data-key` | your access key (required) |
+| `data-version` | your release, shown with each error |
+| `data-environment` | for example `production` |
+| `data-url` | another ingest address, for a self-hosted backend |
+| `data-activity="off"` | do not send activity pings |
+| `data-remember-visitor="off"` | store nothing in the browser |
+
+## From your own code
+
+```js
+window.CatchDevErrors.identify(user.id); // after sign-in; '' after sign-out
+window.CatchDevErrors.log('Could not load the cart');
 ```
 
-## CDN
+`window.identify` is also set, for pages written against earlier versions, unless the
+page's own code has already defined one.
 
-We use [unpkg](https://unpkg.com/) to serve the browser script.
+What is collected and stored, and how sending works, is described in
+[`@catch.dev/core`](https://www.npmjs.com/package/@catch.dev/core).
 
-Example:
+## License
 
-https://unpkg.com/@catch.dev/browser-script@1.0.12/dist/browser-script.js
-
-## Notes
-
-This doesn't change much, the core logic is within ../shared-browser.
+Apache-2.0

@@ -2,7 +2,22 @@
 <html>
   <head>
     <title>Test Page</title>
-    <script src="./dist/browser-script.js"></script>
+    <script>
+      // The page's own code, in place before the SDK loads.
+      window.pageOnErrorCalls = 0;
+      window.onerror = () => {
+        window.pageOnErrorCalls += 1;
+      };
+      window.identify = function pagesOwnIdentify() {
+        return 'the page’s own identify';
+      };
+    </script>
+    <script
+      src="../browser-script/dist/browser-script.js"
+      data-key="test-key"
+      data-version="1.2.3"
+      data-environment="test"
+    ></script>
   </head>
   <body>
     <button id="throw-error">Throw Error</button>

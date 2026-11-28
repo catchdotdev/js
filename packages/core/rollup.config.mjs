@@ -44,7 +44,11 @@ export default environments.map((env) => ({
     }),
     json(),
     commonjs(),
-    terser(),
+    // Only the browser build is minified. Size does not matter on a server,
+    // and when the Node build hands a crash back to Node (see lib/node/init.ts)
+    // Node prints the line it was thrown from: that should be one short line,
+    // not the whole file.
+    ...(env === "browser" ? [terser()] : []),
   ],
   external: ["fs", "path"], // Exclude Node.js built-ins
 }));

@@ -1,25 +1,37 @@
 {
   "name": "@catch.dev/core",
   "version": "1.0.5",
-  "description": "> TODO: description",
+  "description": "Error tracking for JavaScript: the catch.dev client for browsers and Node.js.",
   "author": "catch.dev",
   "homepage": "https://github.com/catchdotdev/js#readme",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/node/index.js",
   "browser": "./dist/browser/index.js",
+  "types": "./dist/node/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/node/index.js",
-      "types": "./dist/node/index.d.ts"
+      "types": "./dist/node/index.d.ts",
+      "browser": "./dist/browser/index.js",
+      "default": "./dist/node/index.js"
     },
     "./browser": {
-      "import": "./dist/browser/index.js",
-      "types": "./dist/browser/index.d.ts"
+      "types": "./dist/browser/index.d.ts",
+      "default": "./dist/browser/index.js"
     },
     "./node": {
-      "import": "./dist/node/index.js",
-      "types": "./dist/node/index.d.ts"
+      "types": "./dist/node/index.d.ts",
+      "default": "./dist/node/index.js"
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "browser": [
+        "./dist/browser/index.d.ts"
+      ],
+      "node": [
+        "./dist/node/index.d.ts"
+      ]
     }
   },
   "files": [
@@ -59,6 +71,9 @@
     "url": "https://github.com/catchdotdev/js/issues"
   },
   "publishConfig": {
-    "access": "restricted"
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

@@ -1,17 +1,17 @@
 {
   "name": "@catch.dev/js",
   "version": "1.0.0",
-  "description": "",
+  "description": "The catch.dev JavaScript SDKs.",
   "private": true,
   "scripts": {
-    "build": "yarn workspaces foreach --all -pt run build",
-    "test": "yarn workspaces foreach --all -pt run test",
+    "build": "yarn workspaces foreach --all -p --topological-dev run build",
+    "test": "yarn workspaces foreach --all --topological-dev run test",
     "install": "yarn workspaces foreach --all -pt run install --production=false",
     "lint": "eslint .",
     "format": "prettier --write .",
     "all": "yarn install && yarn build && yarn test"
   },
-  "author": "",
+  "author": "catch.dev",
   "license": "Apache-2.0",
   "workspaces": [
     "packages/*"

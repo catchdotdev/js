@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+  <head>
+    <title>A page with injected markup</title>
+  </head>
+  <body>
+    <!-- What an attacker who can inject markup, but not script, would add: an
+         element whose name takes over document.currentScript. -->
+    <img
+      name="currentScript"
+      data-key="attacker-key"
+      data-url="https://attacker.example"
+      alt=""
+    />
+    <script
+      src="../browser-script/dist/browser-script.js"
+      data-key="test-key"
+      data-environment="test"
+    ></script>
+    <button id="throw-error">Throw Error</button>
+    <script>
+      window.currentScriptIsTheImage =
+        document.currentScript instanceof HTMLImageElement;
+      document.getElementById('throw-error').onclick = () => {
+        throw new Error('Test error');
+      };
+    </script>
+  </body>
+</html>

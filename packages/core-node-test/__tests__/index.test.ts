@@ -16,6 +16,9 @@ describe('Express v5 Unit Tests (fetch-mock v12)', () => {
         const givenVersion = '1.0.0';
         const givenEnvironment = 'test';
         const givenBaseUrl = 'https://test-url.com';
+        // Answered here, so that nothing is left queued for a retry that would
+        // go to a real host once the mock is gone.
+        fetchMock.post('https://test-url.com/api/v1/event', 200);
         init(givenKey, givenVersion, givenEnvironment, givenBaseUrl);
         try {
             throw new Error('Test error');
