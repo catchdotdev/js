@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CatchDev Feedback — screenshots off</title>
+  </head>
+  <body>
+    <h1>An app that does not want pictures of its screens</h1>
+    <script src="/feedback/dist/feedback.iife.js"></script>
+    <script>
+      window.feedbackResults = [];
+      window.CatchDev.start('test-key', {
+        endpoint: location.origin,
+        screenshot: false,
+        onFeedbackSent: (result) => window.feedbackResults.push(result),
+      });
+    </script>
+  </body>
+</html>

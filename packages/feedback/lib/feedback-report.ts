@@ -64,17 +64,24 @@ export function generateReportId(): string {
   });
 }
 
-/** Assemble a report from a config snapshot, the message, and an optional screenshot. */
+/**
+ * Assemble a report from a config snapshot, the message, and an optional screenshot.
+ *
+ * `reportId` is the reporter's id for this report, the same for every Send click in one
+ * reporter session. A send that timed out here may have arrived all the same; sent again
+ * under a new id it became a second report.
+ */
 export function buildReport(
   config: Configuration,
   message: string,
   image?: Blob,
   imageFilename?: string,
+  reportId: string = generateReportId(),
 ): FeedbackReport {
   const ctx = gatherDeviceContext();
   return {
     message,
-    reportId: generateReportId(),
+    reportId,
     email: config.user?.email,
     userId: config.user?.id,
     appVersion: config.appVersion,

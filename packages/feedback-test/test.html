@@ -16,7 +16,11 @@
     <script src="/feedback/dist/feedback.iife.js"></script>
     <script>
       // Point the SDK at this origin so the mocked /api/v1/feedback/report route matches.
-      window.CatchDev.start('test-key', { endpoint: location.origin });
+      window.feedbackResults = [];
+      window.CatchDev.start('test-key', {
+        endpoint: location.origin,
+        onFeedbackSent: (result) => window.feedbackResults.push(result),
+      });
     </script>
   </body>
 </html>

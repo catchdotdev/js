@@ -1,7 +1,8 @@
 // All CSS lives inside the widget's shadow roots, so it can't leak into or out of the
 // host page. `:host { all: initial }` resets inherited styles for predictability.
 
-export const LAUNCHER_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+export const LAUNCHER_ICON_PATH =
+  'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z';
 
 export const LAUNCHER_STYLES = `
 :host { all: initial; }
@@ -80,7 +81,9 @@ export const REPORTER_STYLES = `
   color: #3f3f46;
   cursor: pointer;
 }
-.cd-tool:hover { background: #f4f4f5; }
+.cd-tool:hover:not(:disabled) { background: #f4f4f5; }
+.cd-tool:disabled { opacity: 0.6; cursor: default; }
+.cd-tool-end { margin-left: auto; }
 .cd-hint { font-size: 13px; color: #71717a; margin-bottom: 12px; }
 .cd-textarea {
   width: 100%;

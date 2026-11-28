@@ -6,6 +6,7 @@ const SEL = {
   message: '[data-catchdev="catchdev.reporter.message"]',
   send: '[data-catchdev="catchdev.reporter.send"]',
   cancel: '[data-catchdev="catchdev.reporter.cancel"]',
+  removeScreenshot: '[data-catchdev="catchdev.reporter.removeScreenshot"]',
 };
 
 // Playwright can't click the OS "share screen" picker, so stub getDisplayMedia with a
@@ -21,7 +22,11 @@ async function stubScreenCapture(page: Page): Promise<void> {
     const stream = (canvas as HTMLCanvasElement & {
       captureStream(fps?: number): MediaStream;
     }).captureStream(10);
-    const getDisplayMedia = async (): Promise<MediaStream> => stream;
+    (window as any).captureRequests = 0;
+    const getDisplayMedia = async (): Promise<MediaStream> => {
+      (window as any).captureRequests += 1;
+      return stream;
+    };
     if (navigator.mediaDevices) {
       (navigator.mediaDevices as MediaDevices).getDisplayMedia = getDisplayMedia;
     } else {
@@ -125,3 +130,200 @@ test('cancel dismisses the reporter', async ({ page }) => {
   await page.click(SEL.cancel);
   await expect(page.locator(SEL.send)).toHaveCount(0);
 });
+
+test('cancel stops a send that is taking too long, and the app is not told it failed', async ({
+  page,
+}) => {
+  // A server that takes the request and never answers.
+  let arrived = false;
+  await page.route('**/api/v1/feedback/report', () => {
+    arrived = true;
+  });
+  const stopped: string[] = [];
+  page.on('requestfailed', (request) => stopped.push(request.url()));
+
+  await page.goto('/feedback-test/test.html');
+  await page.click(SEL.launcher);
+  await page.fill(SEL.message, 'This one will not get through');
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.send)).toHaveText('Sending…');
+  await expect.poll(() => arrived).toBe(true);
+
+  // Cancel used to be disabled here and Escape ignored: the dialog stayed over
+  // the page for as long as the network said nothing.
+  await expect(page.locator(SEL.cancel)).toBeEnabled();
+  await page.click(SEL.cancel);
+
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+  await expect
+    .poll(() => stopped.some((url) => url.includes('/api/v1/feedback/report')))
+    .toBe(true);
+  // The user changed their mind. That is not a failed report.
+  expect(await page.evaluate(() => (window as any).feedbackResults)).toEqual([]);
+  // And the widget is usable again straight away.
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.send)).toBeVisible();
+});
+
+test('Escape closes the reporter while it is sending', async ({ page }) => {
+  await page.route('**/api/v1/feedback/report', () => {});
+  await page.goto('/feedback-test/test.html');
+  await page.click(SEL.launcher);
+  await page.fill(SEL.message, 'Stuck');
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.send)).toHaveText('Sending…');
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+});
+
+test('the user can remove the screenshot before sending', async ({ page }) => {
+  let body = '';
+  await page.route('**/api/v1/feedback/report', async (route) => {
+    body = route.request().postData() ?? '';
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'fb_text_only' }),
+    });
+  });
+
+  await page.goto('/feedback-test/test.html');
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.screenshot)).toBeVisible();
+
+  await page.click(SEL.removeScreenshot);
+  await expect(page.locator(SEL.screenshot)).toHaveCount(0);
+  await expect(page.getByText('Screenshot removed.')).toBeVisible();
+
+  await page.fill(SEL.message, 'Just the words, please');
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+
+  expect(body).toContain('Just the words, please');
+  expect(body).not.toContain('name="screenshot"');
+  expect(await page.evaluate(() => (window as any).feedbackResults)).toEqual([
+    { ok: true, id: 'fb_text_only' },
+  ]);
+});
+
+test('with screenshots turned off, the screen is never asked for', async ({ page }) => {
+  let body = '';
+  await page.route('**/api/v1/feedback/report', async (route) => {
+    body = route.request().postData() ?? '';
+    await route.fulfill({ status: 200, body: '{"id":"fb_off"}' });
+  });
+
+  await page.goto('/feedback-test/test-options.html');
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.send)).toBeVisible();
+
+  expect(await page.evaluate(() => (window as any).captureRequests)).toBe(0);
+  await expect(page.locator(SEL.screenshot)).toHaveCount(0);
+  // Nothing was attempted, so nothing is reported as missing.
+  await expect(page.getByText("Couldn't capture a screenshot")).toHaveCount(0);
+
+  await page.fill(SEL.message, 'No picture needed');
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+  expect(body).not.toContain('name="screenshot"');
+});
+
+test('mounts and works on a page that requires Trusted Types', async ({ page }) => {
+  const violations: string[] = [];
+  page.on('console', (message) => {
+    if (/Trusted|Content Security Policy/i.test(message.text())) {
+      violations.push(message.text());
+    }
+  });
+  page.on('pageerror', (error) => violations.push(String(error)));
+
+  await page.goto('/feedback-test/test-strict-csp.html');
+
+  // The launcher used to set its icon as an HTML string, which such a page
+  // refuses: the button never appeared.
+  const launcher = page.locator(SEL.launcher);
+  await expect(launcher).toBeVisible();
+  await expect(launcher.locator('svg path')).toHaveCount(1);
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.send)).toBeVisible();
+  // Its styles are applied too (they do not go through a <style> element).
+  await expect(page.locator(SEL.send)).toHaveCSS('border-radius', '8px');
+  expect(violations).toEqual([]);
+});
+
+test('is not redirected by markup injected into the page', async ({ page }) => {
+  const destinations: { url: string; token: string | null }[] = [];
+  await page.route('**/api/v1/feedback/report', async (route) => {
+    destinations.push({
+      url: route.request().url(),
+      token: route.request().headers()['x-access-token'] ?? null,
+    });
+    await route.fulfill({ status: 200, body: '{"id":"fb_safe"}' });
+  });
+
+  await page.goto('/feedback-test/test-clobbered.html');
+  // The page really is in the state the attack needs.
+  expect(await page.evaluate(() => (window as any).currentScriptIsTheImage)).toBe(true);
+
+  await page.click(SEL.launcher);
+  await page.fill(SEL.message, 'Where does this go?');
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+
+  expect(destinations).toEqual([
+    { url: 'http://localhost:3031/api/v1/feedback/report', token: 'test-key' },
+  ]);
+});
+
+test('sending again from the same reporter is the same report, not a second one', async ({
+  page,
+}) => {
+  const ids: string[] = [];
+  await page.route('**/api/v1/feedback/report', async (route) => {
+    const body = route.request().postData() ?? '';
+    ids.push(/name="reportId"\r\n\r\n([^\r\n]+)/.exec(body)?.[1] ?? '');
+    // The first try fails on the server; the second gets through.
+    await route.fulfill(
+      ids.length === 1
+        ? { status: 503, body: '' }
+        : { status: 200, contentType: 'application/json', body: '{"id":"fb_same"}' },
+    );
+  });
+
+  await page.goto('/feedback-test/test.html');
+  await page.click(SEL.launcher);
+  await page.fill(SEL.message, 'Please arrive once');
+  await page.click(SEL.send);
+  await expect(page.locator('[data-catchdev="catchdev.reporter.error"]')).toBeVisible();
+
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/);
+  // A new id on every click made a report that had arrived, but whose answer was
+  // lost, arrive a second time.
+  expect(ids[1]).toBe(ids[0]);
+});
+
+test('closing the reporter gives focus back to the button that opened it', async ({
+  page,
+}) => {
+  await page.goto('/feedback-test/test.html');
+  await page.locator(SEL.launcher).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator(SEL.send)).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+
+  // The launcher sits in a shadow root; focus used to fall back to <body>.
+  const focused = await page.evaluate(() => {
+    let active: Element | null = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return active?.getAttribute('data-catchdev');
+  });
+  expect(focused).toBe('catchdev.launcher');
+});
+

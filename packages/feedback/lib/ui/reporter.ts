@@ -1,17 +1,27 @@
 import type { CatchDevError, FeedbackResult } from '../config';
 import type { LogFn } from '../logger';
 import { A11Y } from './accessibility';
-import { h, injectStyles } from './dom';
+import { deepActiveElement, h, injectStyles } from './dom';
 import { REPORTER_STYLES } from './styles';
 import { DrawingCanvas } from './drawing-canvas';
 import { composeAndEncode } from './image';
 
 export interface ReporterOptions {
   screenshot: HTMLCanvasElement | null;
+  /** The app turned screenshots off: none was attempted, so none is missing. */
+  screenshotOff?: boolean;
+  /**
+   * What had focus when the reporter was asked for, to give it back on close. Taken
+   * by the caller, at the click: by the time the reporter is built the launcher has
+   * been hidden for the screenshot, and hiding a focused button drops its focus.
+   */
+  returnFocusTo?: HTMLElement | null;
+  /** `cancelled` is aborted when the user closes the reporter while it is sending. */
   submit: (
     message: string,
     image?: Blob,
     filename?: string,
+    cancelled?: AbortSignal,
   ) => Promise<FeedbackResult>;
   onClose: () => void;
   log: LogFn;
@@ -30,14 +40,18 @@ export class Reporter {
   private drawing: DrawingCanvas | null = null;
   private resizeObserver?: ResizeObserver;
 
+  private previewWrap?: HTMLElement;
+  private toolButtons: HTMLButtonElement[] = [];
+
   private textarea?: HTMLTextAreaElement;
   private sendBtn?: HTMLButtonElement;
-  private cancelBtn?: HTMLButtonElement;
   private errorEl?: HTMLElement;
 
   private previousFocus: HTMLElement | null = null;
   private busy = false;
   private dismissed = false;
+  /** Set while a report is on its way, so closing the reporter can stop it. */
+  private sending?: AbortController;
 
   constructor(opts: ReporterOptions) {
     this.opts = opts;
@@ -45,7 +59,7 @@ export class Reporter {
 
   present(): void {
     if (typeof document === 'undefined' || this.host) return;
-    this.previousFocus = document.activeElement as HTMLElement | null;
+    this.previousFocus = this.opts.returnFocusTo ?? deepActiveElement();
 
     const host = document.createElement('div');
     host.setAttribute('data-catchdev-host', 'reporter');
@@ -66,6 +80,8 @@ export class Reporter {
   dismiss(): void {
     if (this.dismissed) return;
     this.dismissed = true;
+    this.sending?.abort();
+    this.sending = undefined;
     document.removeEventListener('keydown', this.onKeydown, true);
     this.resizeObserver?.disconnect();
     this.drawing?.destroy();
@@ -96,7 +112,7 @@ export class Reporter {
     const body = h('div', { class: 'cd-body' });
     if (this.opts.screenshot) {
       body.appendChild(this.buildPreview(this.opts.screenshot));
-    } else {
+    } else if (!this.opts.screenshotOff) {
       body.appendChild(
         h('div', { class: 'cd-hint' }, [
           "Couldn't capture a screenshot — your note will still be sent.",
@@ -145,6 +161,7 @@ export class Reporter {
     const wrap = h('div');
     wrap.appendChild(preview);
     wrap.appendChild(this.buildToolbar());
+    this.previewWrap = wrap;
     return wrap;
   }
 
@@ -169,9 +186,39 @@ export class Reporter {
     clear.textContent = 'Clear';
     clear.addEventListener('click', () => this.drawing?.clear());
 
+    const remove = h('button', {
+      class: 'cd-tool cd-tool-end',
+      type: 'button',
+      'data-catchdev': A11Y.removeScreenshot,
+      'aria-label': 'Remove the screenshot from this report',
+    }) as HTMLButtonElement;
+    remove.textContent = 'Remove screenshot';
+    remove.addEventListener('click', () => this.removeScreenshot());
+
     toolbar.appendChild(undo);
     toolbar.appendChild(clear);
+    toolbar.appendChild(remove);
+    this.toolButtons = [undo, clear, remove];
     return toolbar;
+  }
+
+  /** The user's choice: send the note without the picture of their screen. */
+  private removeScreenshot(): void {
+    if (this.busy || !this.previewWrap) return;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = undefined;
+    this.drawing?.destroy();
+    this.drawing = null;
+    this.drawingEl = undefined;
+    this.screenshotEl = undefined;
+    this.toolButtons = [];
+    this.previewWrap.replaceWith(
+      h('div', { class: 'cd-hint' }, [
+        'Screenshot removed. Only your note will be sent.',
+      ]),
+    );
+    this.previewWrap = undefined;
+    this.textarea?.focus();
   }
 
   private buildFooter(): HTMLElement {
@@ -183,10 +230,10 @@ export class Reporter {
       'data-catchdev': A11Y.cancel,
     }) as HTMLButtonElement;
     cancel.textContent = 'Cancel';
-    cancel.addEventListener('click', () => {
-      if (!this.busy) this.dismiss();
-    });
-    this.cancelBtn = cancel;
+    // Works while sending too: it stops the send. It used to be disabled along
+    // with everything else, and Escape was ignored as well, so a send that never
+    // finished left a dialog over the page that could not be closed.
+    cancel.addEventListener('click', () => this.dismiss());
 
     const send = h('button', {
       class: 'cd-btn cd-btn-primary',
@@ -242,6 +289,8 @@ export class Reporter {
 
     this.setBusy(true);
     this.hideError();
+    const sending = new AbortController();
+    this.sending = sending;
 
     let image: Blob | undefined;
     let filename: string | undefined;
@@ -261,7 +310,12 @@ export class Reporter {
       }
     }
 
-    const result = await this.opts.submit(message, image, filename);
+    // Closed while the image was being prepared: nothing is sent.
+    if (this.dismissed) return;
+    const result = await this.opts.submit(message, image, filename, sending.signal);
+    // Closed while it was on its way: the outcome has nowhere to be shown.
+    if (this.dismissed) return;
+    this.sending = undefined;
     if (result.ok) {
       this.dismiss();
     } else {
@@ -273,7 +327,7 @@ export class Reporter {
   private setBusy(busy: boolean): void {
     this.busy = busy;
     if (this.textarea) this.textarea.disabled = busy;
-    if (this.cancelBtn) this.cancelBtn.disabled = busy;
+    for (const tool of this.toolButtons) tool.disabled = busy;
     if (this.sendBtn) {
       this.sendBtn.disabled = busy;
       this.sendBtn.textContent = busy ? 'Sending…' : 'Send';
@@ -301,7 +355,7 @@ export class Reporter {
   }
 
   private onKeydown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && !this.busy) {
+    if (e.key === 'Escape') {
       e.preventDefault();
       this.dismiss();
       return;

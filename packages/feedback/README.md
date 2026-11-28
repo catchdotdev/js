@@ -28,12 +28,20 @@ CatchDev.start('ck_your_access_key');
 
 ```html
 <script
-  src="https://unpkg.com/@catch.dev/feedback/dist/feedback.iife.js"
+  src="https://unpkg.com/@catch.dev/feedback@VERSION/dist/feedback.iife.js"
   data-key="ck_your_access_key"
 ></script>
 ```
 
-The script auto-starts from `data-key` and exposes `window.CatchDev`.
+Put a real version in place of `VERSION`: a tag without one runs whatever is published
+next. For the same reason, add an
+[`integrity`](https://developer.mozilla.org/docs/Web/Security/Subresource_Integrity)
+attribute together with `crossorigin="anonymous"` (without it the browser refuses a
+script checked this way), or copy the file and serve it from your own site.
+
+The script auto-starts from `data-key` and exposes `window.CatchDev`. It also reads
+`data-url` (endpoint), `data-environment` and `data-screenshot="off"`. Loaded as a
+module (`type="module"`) it does not auto-start; call `CatchDev.start()` yourself.
 
 ## API
 
@@ -53,11 +61,12 @@ CatchDev.onFeedbackSent = (r) => console.log(r);
 
 | option | default | notes |
 | --- | --- | --- |
-| `endpoint` | `https://api.catch.dev` | override for self-hosted / local |
+| `endpoint` | `https://api.catch.dev` | override for self-hosted / local, or a path on your own site (`/feedback-proxy`). Must resolve to `https`; plain `http` is accepted for `localhost` only |
 | `environment` | — | tag reports with an environment name |
 | `appVersion` / `appBuild` | — | your release version (no reliable web source) |
 | `user` | — | `{ id?, email? }` |
 | `launcher` | `true` | show the floating button |
+| `screenshot` | `true` | capture the page when the reporter opens; `false` never asks for the screen |
 | `shortcut` | `false` | e.g. `'ctrl+shift+f'` to open the reporter |
 | `debug` | `false` | console diagnostics, prefixed `[CatchDev]` |
 | `onFeedbackSent` | — | `(result) => void` delivery callback |
@@ -69,3 +78,20 @@ dependencies, and the captured canvas is not tainted, so cross-origin content is
 It requires a secure context (HTTPS or `localhost`), a user gesture, and a one-time
 "share this tab" permission prompt. Where capture is unavailable (denied, insecure context,
 or mobile browsers), the reporter still sends a text-only report.
+
+The user sees the picture before anything is sent and can remove it with **Remove
+screenshot**. If your app shows data that must not leave it in a picture, turn capture off
+for everyone with `screenshot: false`.
+
+## Sending
+
+A report goes to the endpoint over https, with your access key in a header and without
+the page's cookies. A redirect is treated as a failure, not followed. An attempt is given
+up on, and tried once more, when it takes longer than a minute plus the time a slow
+connection needs to upload the screenshot. The user can close the reporter at any point
+(Cancel or Escape), which stops the send. Sending again from the same reporter does not
+create a second report. `onFeedbackSent` is called with the outcome of every send,
+except one the user cancelled.
+
+The widget works on pages with a strict Content-Security-Policy, including one that
+requires Trusted Types. Allow the endpoint in `connect-src`.

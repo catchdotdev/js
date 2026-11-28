@@ -1,7 +1,7 @@
 import type { LogFn } from '../logger';
 import { A11Y } from './accessibility';
 import { h, injectStyles } from './dom';
-import { LAUNCHER_ICON, LAUNCHER_STYLES } from './styles';
+import { LAUNCHER_ICON_PATH, LAUNCHER_STYLES } from './styles';
 
 export interface LauncherOptions {
   /** Called from a user gesture (click or shortcut) — kicks off the reporter pipeline. */
@@ -49,7 +49,7 @@ export class Launcher {
       'data-catchdev': A11Y.launcher,
       'aria-label': 'Send feedback',
     });
-    button.innerHTML = LAUNCHER_ICON;
+    button.appendChild(launcherIcon());
     button.addEventListener('click', () => this.opts.onActivate());
     shadow.appendChild(button);
 
@@ -99,6 +99,33 @@ export class Launcher {
       }
     });
   }
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * The speech-bubble icon, built as elements. Setting it as an HTML string
+ * (`innerHTML`) is refused on pages whose Content-Security-Policy requires Trusted
+ * Types, and the launcher never appeared there.
+ */
+function launcherIcon(): SVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  const attrs: Record<string, string> = {
+    viewBox: '0 0 24 24',
+    width: '20',
+    height: '20',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '2',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  };
+  for (const name of Object.keys(attrs)) svg.setAttribute(name, attrs[name]);
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', LAUNCHER_ICON_PATH);
+  svg.appendChild(path);
+  return svg;
 }
 
 interface Combo {

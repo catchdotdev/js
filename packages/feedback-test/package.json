@@ -21,7 +21,6 @@
   "scripts": {
     "build": "",
     "test": "node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --config jest.config.mjs --forceExit",
-    "pretest:e2e": "cd ../feedback && NODE_ENV=production npx rollup -c",
-    "test:e2e": "npx playwright test"
+    "test:e2e": "yarn workspace @catch.dev/feedback run build && playwright test"
   }
 }

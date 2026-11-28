@@ -2,6 +2,33 @@
 // or local backends (e.g. http://localhost:4000).
 export const DEFAULT_ENDPOINT = 'https://api.catch.dev';
 
+/**
+ * A report carries the access key and a picture of the user's screen, so it goes
+ * over https. Plain http is accepted for this machine only (a backend under
+ * development on localhost).
+ */
+export function isAllowedEndpoint(endpoint: string): boolean {
+  let url: URL;
+  try {
+    // An endpoint may be a path on the page's own site ("/feedback-proxy"): it is
+    // judged as the address it resolves to.
+    const page =
+      typeof window !== 'undefined' && window.location ? window.location.href : undefined;
+    url = new URL(endpoint, page);
+  } catch {
+    return false;
+  }
+  if (url.protocol === 'https:') return true;
+  if (url.protocol !== 'http:') return false;
+  const host = url.hostname;
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '[::1]' ||
+    /^127(\.\d{1,3}){3}$/.test(host)
+  );
+}
+
 export interface FeedbackUser {
   id?: string;
   email?: string;

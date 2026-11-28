@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- A page that only lets HTML strings through a policy it wrote itself. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="require-trusted-types-for 'script'; style-src 'none'"
+    />
+    <title>CatchDev Feedback — strict Content-Security-Policy</title>
+  </head>
+  <body>
+    <h1>A page with Trusted Types required and inline styles refused</h1>
+    <script src="/feedback/dist/feedback.iife.js"></script>
+    <script>
+      window.CatchDev.start('test-key', { endpoint: location.origin });
+    </script>
+  </body>
+</html>

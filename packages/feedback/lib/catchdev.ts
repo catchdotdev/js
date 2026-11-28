@@ -1,14 +1,16 @@
 import {
   DEFAULT_ENDPOINT,
   Err,
+  isAllowedEndpoint,
   type Configuration,
   type FeedbackResult,
   type FeedbackUser,
 } from './config';
-import { buildReport } from './feedback-report';
-import { sendReport, FeedbackError } from './feedback-client';
+import { buildReport, generateReportId } from './feedback-report';
+import { sendReport, FeedbackCancelled, FeedbackError } from './feedback-client';
 import { makeLogger, type LogFn } from './logger';
 import { Launcher } from './ui/launcher';
+import { deepActiveElement } from './ui/dom';
 import { Reporter } from './ui/reporter';
 import { captureFrame } from './ui/screenshot-capturer';
 
@@ -22,6 +24,12 @@ export interface StartOptions {
   user?: FeedbackUser;
   /** Show the floating launcher button. Default true. */
   launcher?: boolean;
+  /**
+   * Capture a picture of the page when the reporter opens. Default true. When false
+   * the browser's screen-sharing prompt never appears and a report carries the note
+   * only. Either way the user sees the picture before sending and can remove it.
+   */
+  screenshot?: boolean;
   /** Open the reporter from a keyboard shortcut, e.g. 'ctrl+shift+f'. Default off. */
   shortcut?: string | false;
   debug?: boolean;
@@ -48,6 +56,7 @@ class CatchDevFacade {
   private appVersion?: string;
   private appBuild?: string;
   private launcherEnabled = true;
+  private screenshotEnabled = true;
   private shortcut: string | false = false;
   private debugEnabled = false;
   private feedbackSent?: (result: FeedbackResult) => void;
@@ -78,9 +87,18 @@ class CatchDevFacade {
     if (opts.appBuild !== undefined) this.appBuild = opts.appBuild;
     if (opts.user) this.user = opts.user;
     if (opts.launcher !== undefined) this.launcherEnabled = opts.launcher;
+    if (opts.screenshot !== undefined) this.screenshotEnabled = opts.screenshot;
     if (opts.shortcut !== undefined) this.shortcut = opts.shortcut;
     if (opts.debug !== undefined) this.debugEnabled = opts.debug;
     if (opts.onFeedbackSent) this.feedbackSent = opts.onFeedbackSent;
+
+    if (!isAllowedEndpoint(this.endpoint) && typeof console !== 'undefined') {
+      // A mistake in the app's setup, said once and out loud: every send would fail.
+      // eslint-disable-next-line no-console
+      console.warn(
+        '[CatchDev] The endpoint must use https (http is accepted for localhost only). Reports will not be sent.',
+      );
+    }
 
     // SSR: record config but never touch the DOM. The launcher mounts on the client.
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -165,22 +183,31 @@ class CatchDevFacade {
     }
     if (this.presenting) return;
     this.presenting = true;
+    // Before anything is hidden for the screenshot: what to give focus back to.
+    const opener = deepActiveElement();
 
     try {
       // Capture BEFORE the reporter exists (so it's never in the shot); hide the launcher.
       let screenshot: HTMLCanvasElement | null = null;
-      try {
-        this.launcher?.hideForCapture();
-        screenshot = await captureFrame(this.log);
-      } finally {
-        this.launcher?.show();
+      if (this.screenshotEnabled) {
+        try {
+          this.launcher?.hideForCapture();
+          screenshot = await captureFrame(this.log);
+        } finally {
+          this.launcher?.show();
+        }
       }
 
       const config = this.snapshotConfig();
+      // One id for this reporter session, however often Send is clicked: the server
+      // keeps one report per id.
+      const reportId = generateReportId();
       const reporter = new Reporter({
         screenshot,
-        submit: (message, image, filename) =>
-          this.submit(config, message, image, filename),
+        screenshotOff: !this.screenshotEnabled,
+        returnFocusTo: opener,
+        submit: (message, image, filename, cancelled) =>
+          this.submit(config, message, image, filename, cancelled, reportId),
         onClose: () => {
           this.presenting = false;
         },
@@ -213,10 +240,12 @@ class CatchDevFacade {
     message: string,
     image?: Blob,
     imageFilename?: string,
+    cancelled?: AbortSignal,
+    reportId?: string,
   ): Promise<FeedbackResult> {
-    const report = buildReport(config, message, image, imageFilename);
+    const report = buildReport(config, message, image, imageFilename, reportId);
     try {
-      const outcome = await sendReport(report, config);
+      const outcome = await sendReport(report, config, cancelled);
       if (outcome.screenshot && outcome.screenshot !== 'stored') {
         this.log(
           `screenshot was not stored (${outcome.screenshot}) — the message was saved`,
@@ -226,6 +255,12 @@ class CatchDevFacade {
       this.notify(result);
       return result;
     } catch (e) {
+      if (e instanceof FeedbackCancelled) {
+        // The user closed the reporter. Neither a success nor a failure, so the
+        // app's onFeedbackSent is not called.
+        this.log('sending was cancelled by the user');
+        return { ok: false, error: Err.transport(e) };
+      }
       const error = e instanceof FeedbackError ? e.detail : Err.transport(e);
       const result: FeedbackResult = { ok: false, error };
       this.notify(result);

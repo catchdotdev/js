@@ -1,5 +1,12 @@
 import { jest } from '@jest/globals';
-import { sendReport, FeedbackError } from '../../feedback/lib/feedback-client';
+import {
+  sendReport,
+  attemptTimeoutMs,
+  FeedbackCancelled,
+  FeedbackError,
+  ATTEMPT_TIMEOUT_MS,
+} from '../../feedback/lib/feedback-client';
+import { isAllowedEndpoint } from '../../feedback/lib/config';
 import { buildReport } from '../../feedback/lib/feedback-report';
 import type { Configuration } from '../../feedback/lib/config';
 
@@ -81,5 +88,117 @@ describe('sendReport', () => {
       detail: { kind: 'Server', status: 401 },
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it('never follows a redirect and never sends the cookies of the page', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(ok('fb_3'));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await sendReport(report(), config);
+
+    const init = fetchMock.mock.calls[0][1];
+    // A redirect followed would carry the access key and the screenshot with it.
+    expect(init.redirect).toBe('error');
+    expect(init.credentials).toBe('omit');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('refuses to send over plain http, except to this machine', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(ok('fb_4'));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    for (const endpoint of [
+      'http://api.example.com',
+      'http://192.168.1.20:4000',
+      'ftp://api.example.com',
+      'http://',
+    ]) {
+      await expect(
+        sendReport(report(), { ...config, endpoint }),
+      ).rejects.toMatchObject({ detail: { kind: 'Transport' } });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    expect(isAllowedEndpoint('https://api.catch.dev')).toBe(true);
+    expect(isAllowedEndpoint('http://localhost:4000')).toBe(true);
+    expect(isAllowedEndpoint('http://127.0.0.1:4000')).toBe(true);
+    expect(isAllowedEndpoint('http://[::1]:4000')).toBe(true);
+    expect(isAllowedEndpoint('http://app.localhost:4000')).toBe(true);
+    // Names that only look local.
+    expect(isAllowedEndpoint('http://localhost.example.com')).toBe(false);
+    expect(isAllowedEndpoint('http://127.0.0.1.example.com')).toBe(false);
+    // A path on the page's own site is judged as the address it resolves to
+    // (this test page is http://localhost).
+    expect(isAllowedEndpoint('/feedback-proxy')).toBe(true);
+  });
+
+  it('sends to a path on the page\'s own site', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(ok('fb_proxy'));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await sendReport(report(), { ...config, endpoint: '/feedback-proxy/' });
+
+    expect(fetchMock.mock.calls[0][0]).toBe('/feedback-proxy/api/v1/feedback/report');
+  });
+
+  it('allows a slow connection the time to upload a large screenshot', () => {
+    const text = buildReport(config, 'no picture');
+    expect(attemptTimeoutMs(text)).toBe(ATTEMPT_TIMEOUT_MS);
+
+    // 4 MB at 16 kB a second is over four minutes. A flat minute made such a
+    // report impossible to send.
+    const picture = { size: 4 * 1024 * 1024 } as Blob;
+    const withPicture = buildReport(config, 'with picture', picture, 'screenshot.png');
+    expect(attemptTimeoutMs(withPicture)).toBe(ATTEMPT_TIMEOUT_MS + 256 * 1000);
+  });
+
+  it('keeps the id it is given, so a second Send is the same report', () => {
+    const first = buildReport(config, 'first try', undefined, undefined, 'report-1');
+    const second = buildReport(config, 'second try', undefined, undefined, 'report-1');
+    expect(first.reportId).toBe('report-1');
+    expect(second.reportId).toBe('report-1');
+    expect(buildReport(config, 'another reporter').reportId).not.toBe('report-1');
+  });
+
+  // A fetch that never answers, and gives up only when its signal is aborted.
+  const hangs = () =>
+    jest.fn((_url: string, init: RequestInit) => {
+      return new Promise((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () =>
+          reject(new DOMException('Aborted', 'AbortError')),
+        );
+      });
+    });
+
+  it('stops when the user cancels, without retrying', async () => {
+    const fetchMock = hangs();
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const cancelled = new AbortController();
+
+    const sending = sendReport(report(), config, cancelled.signal);
+    cancelled.abort();
+
+    await expect(sending).rejects.toBeInstanceOf(FeedbackCancelled);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up on an attempt that gets no answer, retries once, then fails', async () => {
+    jest.useFakeTimers();
+    try {
+      const fetchMock = hangs();
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const sending = sendReport(report(), config);
+      const outcome = expect(sending).rejects.toMatchObject({
+        detail: { kind: 'Transport' },
+      });
+      // It used to wait for as long as the network said nothing: for good.
+      await jest.advanceTimersByTimeAsync(ATTEMPT_TIMEOUT_MS);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(ATTEMPT_TIMEOUT_MS);
+      await outcome;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

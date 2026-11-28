@@ -19,6 +19,18 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+/**
+ * The element that has focus, looked for inside shadow roots too: from outside, a
+ * focused element in a shadow root shows only as its host, which cannot take focus
+ * back.
+ */
+export function deepActiveElement(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  let active: Element | null = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active as HTMLElement | null;
+}
+
 /** Inject scoped CSS into a shadow root (constructable stylesheet, with a <style> fallback). */
 export function injectStyles(root: ShadowRoot, css: string): void {
   try {
