@@ -148,7 +148,8 @@ Which rejections are reported follows from that:
 | `--unhandled-rejections=none` | only when something listens: Node tells nobody else |
 
 The mode is read from the command line and from `NODE_OPTIONS`, as they were when the
-process started. It decides what is reported and nothing else. (A worker thread reads
+process started (not from a `node.config.json`). It decides what is reported, and how
+a program that failed as it started is handed back to Node. (A worker thread reads
 `NODE_OPTIONS` as its parent has it at that moment, which Node itself does not always
 apply to the worker.)
 
