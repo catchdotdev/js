@@ -39,3 +39,28 @@ test('loaded both ways in one process, it is one copy', async () => {
     await sink.close();
   }
 });
+
+test('the feedback widget, set up on a server, says nothing about an endpoint only a browser can judge', async () => {
+  // A path on the page's own site means nothing where there is no page. The
+  // widget used to warn that reports would not be sent, on every start of a
+  // server that renders the app, for a set-up that works.
+  const result = await node([...withoutRequireOfEsModules, 'fixtures/feedback-on-a-server.cjs']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { warnings: [] });
+});
+
+test("for server code, the main entry of @catch.dev/next leads to the tracker's server build", async () => {
+  // Next.js resolves packages for server components and route handlers with
+  // the "react-server" condition. Without an entry for it they got the browser
+  // build, a client module, whose `log` Next.js refuses to call from a server.
+  const result = await node(['--conditions=react-server', 'fixtures/next-for-server-code.mjs']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    module: 'dist/server/index.js',
+    commonJs: 'dist/cjs/server/index.js',
+    functions: true,
+    boundary: true,
+    commonJsFunctions: true,
+    commonJsBoundary: true,
+  });
+});

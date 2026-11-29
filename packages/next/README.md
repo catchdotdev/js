@@ -52,6 +52,11 @@ that starts with `'use client'`), as above. The boundary can also be rendered st
 from a server component, imported by name:
 `import { ErrorBoundary } from '@catch.dev/next'`.
 
+In the app router, server code that imports `@catch.dev/next` gets the same functions
+as from `@catch.dev/next/node`, so `log` can be called from a route handler either
+way. Elsewhere on a server (the pages router's API routes, `instrumentation.ts`), import
+`@catch.dev/next/node`.
+
 Tested with Next.js 14, 15 and 16, with React 18 and 19. `react` and `next` are your
 app's own copies: this package bundles neither. What is
 collected and stored is described in

@@ -18,6 +18,16 @@
   "types": "./dist/browser/index.d.ts",
   "exports": {
     ".": {
+      "react-server": {
+        "import": {
+          "types": "./dist/server/index.d.ts",
+          "default": "./dist/server/index.js"
+        },
+        "require": {
+          "types": "./dist/cjs/server/index.d.ts",
+          "default": "./dist/cjs/server/index.js"
+        }
+      },
       "import": {
         "types": "./dist/browser/index.d.ts",
         "default": "./dist/browser/index.js"
@@ -70,7 +80,7 @@
     "url": "https://github.com/catchdotdev/js/issues"
   },
   "scripts": {
-    "build": "rm -rf dist && rollup -c && tsc -p tsconfig.node.json && tsc -p tsconfig.browser.json && node ../../scripts/finish-cjs.mjs --copy-types browser,node",
+    "build": "rm -rf dist && rollup -c && tsc -p tsconfig.node.json && tsc -p tsconfig.browser.json && node ../../scripts/finish-cjs.mjs --copy-types browser,node && node ./server-entry.mjs",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {

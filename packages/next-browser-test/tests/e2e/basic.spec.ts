@@ -140,4 +140,38 @@ test.describe('a Next.js app using @catch.dev/next', () => {
       await new Promise((resolve) => sink.close(resolve));
     }
   });
+
+  test('reports from a route handler that imports the main entry, as browser code does', async ({
+    request,
+  }) => {
+    // The main entry is a client module. Next.js lets server code render what
+    // a client module exports, and throws when server code calls it: a route
+    // handler that reported with `log` from '@catch.dev/next' answered 500
+    // from inside its own error handling.
+    const received: any[] = [];
+    const sink = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        received.push({ path: req.url, body: JSON.parse(raw) });
+        res.writeHead(200).end();
+      });
+    });
+    await new Promise<void>((resolve) => sink.listen(3998, '127.0.0.1', resolve));
+    try {
+      const response = await request.get('/api/main-entry');
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toEqual({ reported: true });
+
+      await expect.poll(() => received.length).toBe(1);
+      expect(received[0].body).toMatchObject({
+        message: 'Reported through the main entry',
+        key: 'test-api-key',
+      });
+      // The server's build of the tracker, not the browser's.
+      expect(received[0].body.meta.runtime).toBe('node');
+    } finally {
+      await new Promise((resolve) => sink.close(resolve));
+    }
+  });
 });
