@@ -54,7 +54,9 @@ Node.js
   Q, zone.js) finds the listeners it finds without the SDK, and prints or keeps quiet
   as it does by itself. Its rejections are reported when something listens for them
   (zone.js from 0.14 on does not say what was rejected, so there is nothing to report).
-  The same goes for a test runner that passes a rejection on by hand (Mocha).
+  The same goes for a test runner that passes a rejection on by hand (Mocha). Where
+  the global `Promise` is such a library's (zone.js, or Bluebird set as the global
+  one), a process still ends over a rejection of one of Node's own promises.
 - With `--unhandled-rejections=strict` a rejection ends the process, or goes to the
   app's own `uncaughtException` listener, as it does without the SDK. Reports are sent
   with Node's own http client where there is one to be had (Node 20.16 and 22.3
@@ -77,7 +79,9 @@ Node.js
   that code emits by hand (`process.emit`) is left alone.
 - On Bun, which ends a process over an unhandled rejection without raising an
   exception first, the SDK holds the rejection until its report has left, then steps
-  aside and gives it back to Bun.
+  aside and gives it back to Bun. Started with `--unhandled-rejections`, Bun does
+  what Node does in that mode, and so does the SDK; where Bun only warns, a rejection
+  is reported when something listens for it.
 - **changed** `identify()` does nothing on a server. It used to send a `ping` event,
   which counted nobody: an event from a server has no visitor.
 - `CATCH_API_KEY`, `CATCH_VERSION`, `CATCH_ENVIRONMENT` and `CATCH_BASE_URL` are read
@@ -128,7 +132,9 @@ Browser
 - It takes a microservice as it takes an app
   (`new CatchGlobalExceptionFilter(microservice)`), and outside HTTP does not report
   what an app throws to answer its client (`RpcException`, `WsException`), nor what a
-  filter of the app's own answers there.
+  filter that the app has for that kind of exception answers there. A microservice
+  connected to an HTTP app is asked when it shares the app's filters
+  (`inheritAppConfig`), as Nest has it.
 - What is answered with a status below 500 is not reported. The report is made once
   the response has finished, by the status the client got. Work that fails after the
   client has gone is reported too. A request that comes to the filter twice (the
