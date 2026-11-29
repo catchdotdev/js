@@ -263,10 +263,14 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // exception is then the same event as the rejection. It is not reported a
   // second time, and the report already on its way is the one that is waited
   // for.
+  //
+  // Remembered by what it is, whatever it is: a string or a number thrown
+  // again is taken for the one just reported. (Two unrelated crashes with the
+  // same text in the same turn then count as one, which is the cheaper
+  // mistake: remembered by object only, every such reason was reported twice.)
   type Expected = { sent: Promise<unknown> };
-  const comingRound = new Map<object, Expected[]>();
+  const comingRound = new Map<unknown, Expected[]>();
   const expectAgain = (error: unknown, sent: Promise<unknown>): void => {
-    if (!isObject(error)) return;
     const expected: Expected = { sent };
     const list = comingRound.get(error);
     if (list) list.push(expected);
@@ -285,7 +289,6 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     );
   };
   const cameRound = (error: unknown): Promise<unknown> | undefined => {
-    if (!isObject(error)) return undefined;
     const list = comingRound.get(error);
     if (!list) return undefined;
     const expected = list.shift();

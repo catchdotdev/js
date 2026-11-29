@@ -350,6 +350,9 @@ describe('a crashing process (node)', () => {
     expect(result.code).toBe(1);
     expect(result.stdout).not.toContain('listener ran');
     expect(result.stderr).toContain('Error: strict, with a listener');
+    // Not reported, and the README says so: the process ends in the turn the
+    // rejection is raised in, and a report cannot start from in there.
+    expect(messages()).toEqual([]);
   });
 
   it('reports and ends in strict mode, where fetch no longer works', async () => {
@@ -517,6 +520,27 @@ describe('a crashing process (node)', () => {
     expect(messages()).toEqual(['thrown again by the app']);
     // The process did not go before the report was answered.
     expect(result.ms).toBeGreaterThanOrEqual(600);
+  });
+
+  it("reports once a reason that is no error when the app's own listener throws it again", async () => {
+    // Rejections that may come round as exceptions were remembered by the
+    // object they are. A string, a number or nothing at all thrown again was
+    // not known for the rejection just reported, and was reported twice.
+    const script =
+      setUp() +
+      `process.on('unhandledRejection', (reason) => { throw reason; });\n` +
+      `process.on('uncaughtException', (error) => console.log('app saw: ' + String(error)));\n` +
+      `Promise.reject('timeout');\n` +
+      `setTimeout(() => Promise.reject(503), 100);\n` +
+      `setTimeout(() => Promise.reject(), 200);\n` +
+      `setTimeout(() => process.exit(0), 600);\n`;
+    const result = await run(script);
+    const plain = await run(without(script));
+
+    expect(plain.stdout).toBe('app saw: timeout\napp saw: 503\napp saw: undefined\n');
+    expect(result.stdout).toBe(plain.stdout);
+    expect(received).toHaveLength(3);
+    expect(messages().slice(0, 2)).toEqual(['timeout', '503']);
   });
 
   it('leaves a rejection to a listener the app added with once(), before init()', async () => {

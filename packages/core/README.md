@@ -181,8 +181,9 @@ What does differ from a process without the SDK:
   when it happened, and when the SDK hands it back.
 - With `--unhandled-rejections=strict`, Node also prints its warning about the
   rejection before the process ends. If your app listens for `unhandledRejection` in
-  that mode, the process ends at once, as it does without the SDK, and the report may
-  not have left.
+  that mode (and not for `uncaughtException`), the process ends at once, as it does
+  without the SDK, and the rejection is not reported: there is no moment for a report
+  to leave in.
 - Two crashes are left to Node and not reported. A process started with
   `--abort-on-uncaught-exception` aborts before any JavaScript is told. And an error
   thrown while the process is already exiting (in an `exit` listener) ends it at once:
