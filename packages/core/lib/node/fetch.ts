@@ -1,3 +1,4 @@
+import { builtin } from "./builtin.js";
 import { rejectionMode } from "./rejections.js";
 
 /** What the server said: its status, and how long it asked us to wait, if it did. */
@@ -51,20 +52,12 @@ export async function post(url: string, body: unknown): Promise<Answer> {
 type HttpClient = typeof import("node:http");
 
 /**
- * Node's http or https module, when it can be had without importing it.
- *
- * Not imported at the top of the file: this build is also bundled for
- * runtimes that have no such module (edge functions), and an import would
- * break their builds for the sake of a case they cannot be in.
- * `process.getBuiltinModule` is there from Node 20.16; before that, fetch is
- * used and the case above stays unsolved.
+ * Node's http or https module, when it can be had without importing it (see
+ * builtin.ts). Where it cannot, fetch is used and the case above stays
+ * unsolved.
  */
 function httpClient(url: string): HttpClient | undefined {
-  const builtin = (process as { getBuiltinModule?: (id: string) => unknown })
-    .getBuiltinModule;
-  if (typeof builtin !== "function") return undefined;
-  const name = url.startsWith("http:") ? "node:http" : "node:https";
-  return builtin.call(process, name) as HttpClient | undefined;
+  return builtin<HttpClient>(url.startsWith("http:") ? "node:http" : "node:https");
 }
 
 function postWith(client: HttpClient, url: string, body: unknown): Promise<Answer> {
