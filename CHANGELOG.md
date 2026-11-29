@@ -44,13 +44,16 @@ Node.js
   does with a rejection what it does by itself. In its default mode that is to raise
   it as an uncaught exception: reported and handed back like any other crash, and
   printed by Node as it prints a rejection. An app that listens for
-  `uncaughtException` gets each rejection there, with the origin Node gives it.
+  `uncaughtException` gets each rejection there, with the origin Node gives it. A
+  program that fails as it starts (an ES module that throws, or awaits a promise that
+  rejects) ends with the error printed and exit code 1, in every mode.
 - With `--unhandled-rejections=warn` or `warn-with-error-code`, Node's warnings and its
   exit code are Node's own, and the report is made from the warning. With `none`, Node
   tells only the listeners: a rejection is reported when the app has one.
 - A promise library that raises `unhandledRejection` for its own promises (Bluebird,
   Q, zone.js) finds the listeners it finds without the SDK, and prints or keeps quiet
-  as it does by itself. Its rejections are reported when something listens for them.
+  as it does by itself. Its rejections are reported when something listens for them
+  (zone.js from 0.14 on does not say what was rejected, so there is nothing to report).
   The same goes for a test runner that passes a rejection on by hand (Mocha).
 - With `--unhandled-rejections=strict` a rejection ends the process, or goes to the
   app's own `uncaughtException` listener, as it does without the SDK. Reports are sent
@@ -59,6 +62,9 @@ Node.js
   once a rejection has been raised.
 - Next.js keeps its server running through an unhandled rejection and prints it. Both
   stay as they are; the rejection is reported.
+- A listener of the app's that ends the process at once (`process.exit(1)` inside an
+  `uncaughtException` listener) leaves the report no time: nothing is sent. The README
+  said such errors are reported; it now says what to do about it.
 - If a program ends by itself while the report of its crash is on its way (a shutdown
   handler that calls `process.exit(0)`), the error is printed and the exit code is 1,
   as the crash would have had it.
@@ -119,6 +125,10 @@ Browser
 - New `reportException(exception, host)`, to call from an exception filter of your
   own: for what a filter bound with `@UseFilters()` answers, which no global filter
   sees.
+- It takes a microservice as it takes an app
+  (`new CatchGlobalExceptionFilter(microservice)`), and outside HTTP does not report
+  what an app throws to answer its client (`RpcException`, `WsException`), nor what a
+  filter of the app's own answers there.
 - What is answered with a status below 500 is not reported. The report is made once
   the response has finished, by the status the client got. Work that fails after the
   client has gone is reported too. A request that comes to the filter twice (the
