@@ -28,25 +28,32 @@ Delivery
 Node.js
 
 - **changed** A process that hits an uncaught exception ends as it would without the
-  SDK. Once the report has left (2 seconds at most) the SDK takes its listener away and
-  throws the error again, so Node prints it and exits with code 1, or tells a worker's
-  parent. The SDK's listener used to be what kept a crashed process running. An app
-  with its own `uncaughtException` listener decides for itself, as before.
+  SDK. The SDK is no longer a listener for `uncaughtException`, which is what used to
+  keep a crashed process running. It watches, and for a crash that nobody else listens
+  for it holds the process back until the report has left (2 seconds at most), then
+  throws the error again: Node prints it and exits with code 1, or tells a worker's
+  parent. An app with its own `uncaughtException` listener decides for itself, as
+  before.
+- A process manager or another crash reporter that ends a crashed process only when
+  it finds no listener but its own (PM2 in cluster mode, Sentry) finds none of the
+  SDK's, and goes on as it does without it. Where such a listener ends the process at
+  once, as PM2's does, the SDK's report may not have left.
 - **changed** The same for an unhandled promise rejection, in Node's default mode. An
   app that listens for `uncaughtException` gets each rejection there, as it does
   without the SDK. With `--unhandled-rejections=warn`, `warn-with-error-code` or
   `none`, or when the app has its own `unhandledRejection` listener, the rejection is
-  reported and the process carries on as Node has it, exit code included.
+  reported and the process carries on as Node has it, exit code and warnings included.
+- A promise library that raises `unhandledRejection` for its own promises (Bluebird,
+  Q) carries on as it does without the SDK, and the rejection is reported.
 - With `--unhandled-rejections=strict` a rejection ends the process, or goes to the
   app's own `uncaughtException` listener, as it does without the SDK. Reports are sent
   with Node's own http client where there is one to be had (Node 20.16 and 22.3
-  onwards): in that mode, on Node 22, `fetch` stops working in a process once a
-  rejection has been raised.
-- Next.js keeps its server running through an unhandled rejection, and from 16 on
-  prints it. Both stay as they are; the rejection is reported.
-- Beside another crash reporter the process still ends. Two reporters that each ask
-  "is mine the only listener?" would both stand back; the SDK's listener carries the
-  mark Sentry's Node SDK leaves out of that count.
+  onwards): in that mode, on Node 22.13 and later, `fetch` stops working in a process
+  once a rejection has been raised.
+- Next.js keeps its server running through an unhandled rejection and prints it. Both
+  stay as they are; the rejection is reported.
+- **changed** Only what Node itself raises is reported. An `uncaughtException` event
+  that code emits by hand (`process.emit`) is left alone.
 - **changed** `identify()` does nothing on a server. It used to send a `ping` event,
   which counted nobody: an event from a server has no visitor.
 - `CATCH_API_KEY`, `CATCH_VERSION`, `CATCH_ENVIRONMENT` and `CATCH_BASE_URL` are read
@@ -76,18 +83,24 @@ Browser
 
 ### @catch.dev/nest
 
-- **changed** Requests are answered as Nest answers them without the filter: the same
-  status, body, headers and log line. On NestJS 11.2 and later that is Nest's own doing
-  (the filter hands each exception back to it); on earlier versions the filter answers
-  as NestJS 10's built-in filter does. It used to answer every error with the
-  exception's own message (database errors, file paths) in a body of its own shape,
-  and failed on the Fastify adapter.
-- What is answered with a status below 500 is not reported.
+- **changed** Requests are answered as Nest answers them without the filter, because
+  the filter now is Nest's own: it extends the built-in filter of the NestJS you have
+  installed, and that answers, through your app's HTTP adapter. It used to answer
+  every error with the exception's own message (database errors, file paths) in a
+  body of its own shape, and failed on the Fastify adapter.
+- **changed** Give the filter the adapter:
+  `new CatchGlobalExceptionFilter(app.getHttpAdapter())`, or register it as an
+  `APP_FILTER` provider and Nest supplies it. `new CatchGlobalExceptionFilter(key)`
+  still works: Nest's filter still decides what to answer, the package writes it, and
+  says so once in the log.
+- What is answered with a status below 500 is not reported. The report is made once
+  the response has finished, by the status the client got.
 - Reports carry the declared route, not the requested address.
 - In a GraphQL resolver it reports and leaves the answer to Nest.
-- Installs beside NestJS 11 and 12 as well as 10 (the peer range allowed 10 only). It
-  is tested against all three, on the Fastify and on the Express adapter, by asking
-  each route of the same app with and without the filter.
+- Installs beside NestJS 11 and 12 as well as 10 (the peer range allowed 10 only), and
+  names `@nestjs/core` as a peer beside `@nestjs/common`. It is tested against all
+  three, on the Fastify and on the Express adapter, by asking each route of the same
+  app with and without the filter.
 
 ### @catch.dev/express
 
@@ -111,6 +124,9 @@ Browser
   `next`, `@catch.dev/react` and `@catch.dev/core` are the app's own.
 - `next@^12` is no longer a hard dependency.
 - Named exports alongside the default one, with their types.
+- In the app router, server code that imports the main entry gets the tracker's server
+  build (a `react-server` entry). The main entry is a client module, and Next.js does
+  not let a route handler call what a client module exports.
 
 ### @catch.dev/browser-script
 
@@ -126,7 +142,8 @@ Browser
   connection needs to upload the screenshot.
 - Sending again from the same reporter is the same report: the server keeps one.
 - Reports are sent over https only (plain http for localhost), never follow a redirect,
-  and never carry cookies. The endpoint can be a path on your own site.
+  and never carry cookies. The endpoint can be a path on your own site; it is sent to
+  as that site's full address, whatever a `<base>` element on the page says.
 - The user can remove the screenshot before sending. `screenshot: false`
   (`data-screenshot="off"`) turns screenshots off for the whole app.
 - The launcher appears on pages whose Content-Security-Policy requires Trusted Types.
@@ -141,7 +158,8 @@ Browser
 - The packages name the versions of each other they need, in place of `*`.
 - The tests run against NestJS 10, 11 and 12, React 18 and 19, and Next.js 14, 15
   and 16.
-- Every package loads with `import` and with `require()`, with types for both: each
-  ships a CommonJS build beside its ES module one. A CommonJS project (what `nest new`
-  sets up, most Express apps, Jest in its default mode) could not load them before
-  Node 22.12. Loaded both ways in one Node process, `@catch.dev/core` is still one copy.
+- Every package but the script tag one loads with `import` and with `require()`, with
+  types for both: each ships a CommonJS build beside its ES module one. A CommonJS
+  project (what `nest new` sets up, most Express apps, Jest in its default mode) could
+  not load them before Node 22.12. Loaded both ways in one Node process, the server
+  build of `@catch.dev/core` is still one copy.
