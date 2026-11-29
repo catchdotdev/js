@@ -323,6 +323,20 @@ describe('in the page (browser)', () => {
     pending.splice(0).forEach((finish) => finish());
   });
 
+  it('does not double the slash of an address given with one', async () => {
+    init(undefined, undefined, undefined, 'https://slash.example/');
+    try {
+      await log('to an address with a slash', 'a.js');
+      await jest.advanceTimersByTimeAsync(0);
+      const call = send.mock.calls.find((sent) =>
+        String((sent[1] as RequestInit).body).includes('to an address with a slash'),
+      )!;
+      expect(call[0]).toBe('https://slash.example/api/v1/event');
+    } finally {
+      init(undefined, undefined, undefined, 'https://ingest.example');
+    }
+  });
+
   it('sends the access key in the body only, and never the cookies of the page', async () => {
     await log('how it is sent', 'a.js');
     await jest.advanceTimersByTimeAsync(0);

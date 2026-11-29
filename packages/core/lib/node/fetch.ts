@@ -29,8 +29,8 @@ export async function post(url: string, body: unknown): Promise<Answer> {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  // A request still waiting for its answer must not be what keeps a finished
-  // program open.
+  // The timer itself does not keep a finished program open. The request does,
+  // until it is answered or given up on here: ten seconds at most.
   (timer as { unref?: () => void }).unref?.();
   try {
     const response = await fetch(url, {

@@ -41,7 +41,8 @@ describe('settings from the environment (node)', () => {
     });
 
     // What init() is given wins over the environment.
-    init('key-from-code', undefined, undefined, 'https://other.example');
+    // (With a slash at the end, which is not doubled.)
+    init('key-from-code', undefined, undefined, 'https://other.example/');
     await log('configured in code', 'a.js');
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(send.mock.calls[1][0]).toBe('https://other.example/api/v1/event');

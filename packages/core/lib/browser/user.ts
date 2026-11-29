@@ -44,8 +44,18 @@ function read(key: string): string {
     try {
       const stored = window.localStorage.getItem(key);
       if (stored !== null) {
-        // Storage wins. If it differs from what this page set, another tab has
-        // changed it since, and the page's copy is out of date.
+        if (key === USER_KEY && unsaved.has(key) && page[key]) {
+          // The app named the user on this page before the id could be stored
+          // (before init(), or while remembering was off). That is newer than
+          // what an earlier visit left behind: a different person may have
+          // signed in since.
+          const held = page[key];
+          if (store(key, held)) unsaved.delete(key);
+          return held;
+        }
+        // Otherwise storage wins. If it differs from what this page holds,
+        // another tab has changed it since (or, for the visitor, this browser
+        // was already known), and the page's copy is out of date.
         if (page[key] !== stored) delete page[key];
         unsaved.delete(key);
         return stored;

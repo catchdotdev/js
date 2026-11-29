@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -25,6 +26,8 @@ describe('a crashing process (node)', () => {
   let received: any[] = [];
   /** How the sink answers: at once, or never. */
   let answers = true;
+  /** How long the sink takes over its first answer. */
+  let firstAnswerAfterMs = 0;
 
   beforeAll(async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'catchdev-crash-'));
@@ -32,8 +35,11 @@ describe('a crashing process (node)', () => {
       let raw = '';
       req.on('data', (chunk) => (raw += chunk));
       req.on('end', () => {
+        const first = received.length === 0;
         received.push({ at: Date.now(), body: JSON.parse(raw) });
-        if (answers) res.writeHead(200).end();
+        if (answers) {
+          setTimeout(() => res.writeHead(200).end(), first ? firstAnswerAfterMs : 0);
+        }
       });
     });
     await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', resolve));
@@ -48,16 +54,21 @@ describe('a crashing process (node)', () => {
   beforeEach(() => {
     received = [];
     answers = true;
+    firstAnswerAfterMs = 0;
   });
 
+  const sinkUrl = () => `http://127.0.0.1:${(sink.address() as AddressInfo).port}`;
   const setUp = () =>
-    `import { init } from ${JSON.stringify(core)};\n` +
-    `init('test-key', '1.0.0', 'test', 'http://127.0.0.1:${(sink.address() as AddressInfo).port}');\n`;
+    `import { init, log } from ${JSON.stringify(core)};\n` +
+    `init('test-key', '1.0.0', 'test', '${sinkUrl()}');\n`;
+  /** A listener that says what it was given and lets the process carry on. */
+  const saw = `(error) => console.log('app saw: ' + error.message)`;
 
   /** Run a script in its own process and say how it ended. */
   function run(
     script: string,
     flags: string[] = [],
+    env: Record<string, string> = {},
   ): Promise<{ code: number | null; stderr: string; stdout: string; ms: number; endedAt: number }> {
     const file = path.join(dir, `case-${Math.random().toString(36).slice(2)}.mjs`);
     writeFileSync(file, script);
@@ -65,7 +76,7 @@ describe('a crashing process (node)', () => {
     return new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [...flags, file], {
         // Not this process's own options: Jest runs with flags of its own.
-        env: { ...process.env, NODE_OPTIONS: '' },
+        env: { ...process.env, NODE_OPTIONS: '', ...env },
       });
       let stderr = '';
       let stdout = '';
@@ -230,24 +241,279 @@ describe('a crashing process (node)', () => {
     expect(result.ms).toBeLessThan(1500);
   });
 
-  it('keeps reporting in strict mode in a process the app keeps alive', async () => {
-    // The app's own listener keeps the process going after a rejection. From
-    // then on fetch is dead in that process, for the SDK as for the app.
+  it('reports each rejection in strict mode in a process the app keeps alive', async () => {
+    // Node calls the listener from inside its handling of rejections here, and
+    // a request started from in there made the second rejection end the
+    // process with a failed assertion. The report starts a turn later.
     const result = await run(
-      `import { init, log } from ${JSON.stringify(core)};\n` +
-        `init('test-key', '1.0.0', 'test', 'http://127.0.0.1:${(sink.address() as AddressInfo).port}');\n` +
-        `process.on('uncaughtException', () => {});\n` +
-        `Promise.reject(new Error('the first rejection'));\n` +
-        `setTimeout(async () => {\n` +
-        `  await log('reported afterwards', 'app.js');\n` +
-        `  setTimeout(() => process.exit(0), 400);\n` +
-        `}, 300);\n`,
+      setUp() +
+        `process.on('uncaughtException', ${saw});\n` +
+        `Promise.reject(new Error('first'));\n` +
+        `setTimeout(() => Promise.reject(new Error('second')), 200);\n` +
+        `setTimeout(() => process.exit(0), 900);\n`,
       ['--unhandled-rejections=strict'],
     );
 
+    expect(result.stderr).not.toContain('Assertion failed');
     expect(result.code).toBe(0);
-    expect(messages()).toEqual(['the first rejection', 'reported afterwards']);
+    expect(result.stdout).toContain('app saw: first');
+    expect(result.stdout).toContain('app saw: second');
+    expect(messages()).toEqual(['first', 'second']);
+    // Node's own warning is still printed: nothing here listens in its place.
+    expect(result.stderr).toContain('UnhandledPromiseRejectionWarning');
   });
+
+  it('takes the mode from NODE_OPTIONS as Node does: quoted or not, and at startup only', async () => {
+    const keepsRunning =
+      setUp() +
+      `Promise.reject(new Error('only a warning'));\n` +
+      `setTimeout(() => { console.log('still here'); }, 400);\n`;
+
+    const quoted = await run(keepsRunning, [], {
+      NODE_OPTIONS: '"--unhandled-rejections=warn"',
+    });
+    expect(quoted.stdout).toContain('still here');
+    expect(quoted.code).toBe(0);
+
+    // The app changes the variable for the processes it starts. That does not
+    // change the mode this process was started in.
+    const changedLater = await run(
+      `process.env.NODE_OPTIONS = '--max-old-space-size=256';\n` + keepsRunning,
+      [],
+      { NODE_OPTIONS: '--unhandled-rejections=warn' },
+    );
+    expect(changedLater.stdout).toContain('still here');
+    expect(changedLater.code).toBe(0);
+
+    const setLater = await run(
+      `process.env.NODE_OPTIONS = '--unhandled-rejections=none';\n` +
+        setUp() +
+        `setInterval(() => {}, 60000);\n` +
+        `Promise.reject(new Error('default mode'));\n`,
+    );
+    expect(setLater.code).toBe(1);
+  });
+
+  it('understands the mode given as two arguments', async () => {
+    const result = await run(
+      setUp() +
+        `Promise.reject(new Error('two arguments'));\n` +
+        `setTimeout(() => { console.log('still here'); }, 400);\n`,
+      ['--unhandled-rejections', 'warn'],
+    );
+
+    expect(result.stdout).toContain('still here');
+    expect(result.code).toBe(0);
+    expect(messages()).toEqual(['two arguments']);
+  });
+
+  it('hands every rejection to an app that listens for uncaught exceptions, and goes on reporting', async () => {
+    // Without this package Node raises each rejection as an uncaught exception
+    // and the app's listener gets it. Handing the first one back used to take
+    // this package's own listener away for good: later rejections never
+    // reached the app, and later exceptions were not reported.
+    const result = await run(
+      setUp() +
+        `process.on('uncaughtException', ${saw});\n` +
+        `Promise.reject(new Error('first'));\n` +
+        `setTimeout(() => Promise.reject(new Error('second')), 300);\n` +
+        `setTimeout(() => { throw new Error('third'); }, 600);\n` +
+        `setTimeout(() => process.exit(0), 1200);\n`,
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.stdout.trim().split('\n')).toEqual([
+      'app saw: first',
+      'app saw: second',
+      'app saw: third',
+    ]);
+    expect(messages()).toEqual(['first', 'second', 'third']);
+  });
+
+  it('passes every one of many rejections on, and still keeps to the limit', async () => {
+    const result = await run(
+      setUp() +
+        `let seen = 0;\n` +
+        `process.on('uncaughtException', () => { seen += 1; });\n` +
+        `let made = 0;\n` +
+        `const timer = setInterval(() => {\n` +
+        `  if (++made > 300) { clearInterval(timer); setTimeout(() => { console.log('app saw ' + seen); process.exit(0); }, 400); return; }\n` +
+        `  Promise.reject(new Error('again'));\n` +
+        `}, 1);\n`,
+    );
+
+    expect(result.stdout).toContain('app saw 300');
+    expect(received.length).toBe(120);
+  });
+
+  it('goes on listening when something else starts to while the report is on its way', async () => {
+    firstAnswerAfterMs = 1000;
+    const result = await run(
+      setUp() +
+        `setTimeout(() => { throw new Error('first'); }, 10);\n` +
+        // Added while this package waits for its report: the error it throws
+        // again lands here, and the process lives on.
+        `setTimeout(() => process.on('uncaughtException', ${saw}), 300);\n` +
+        `setTimeout(() => { throw new Error('later'); }, 1600);\n` +
+        `setTimeout(() => process.exit(0), 2400);\n`,
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('app saw: first');
+    expect(result.stdout).toContain('app saw: later');
+    expect(messages()).toEqual(['first', 'later']);
+  });
+
+  it("reports once a rejection that the app's own listener throws again, and waits for that report", async () => {
+    firstAnswerAfterMs = 600;
+    const result = await run(
+      setUp() +
+        `setInterval(() => {}, 60000);\n` +
+        `process.on('unhandledRejection', (error) => { throw error; });\n` +
+        `Promise.reject(new Error('thrown again by the app'));\n`,
+    );
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('Error: thrown again by the app');
+    expect(messages()).toEqual(['thrown again by the app']);
+    // The process did not go before the report was answered.
+    expect(result.ms).toBeGreaterThanOrEqual(600);
+  });
+
+  it('leaves a rejection to a listener the app added with once(), before init()', async () => {
+    // A listener added with once() has removed itself by the time a later
+    // listener runs. Counted then, this package was the only one left, and it
+    // ended a process the app had just handled the rejection for.
+    const result = await run(
+      `process.once('unhandledRejection', ${saw});\n` +
+        setUp() +
+        `Promise.reject(new Error('handled once'));\n` +
+        `setTimeout(() => { console.log('still here'); process.exit(0); }, 400);\n`,
+    );
+
+    expect(result.stdout).toContain('app saw: handled once');
+    expect(result.stdout).toContain('still here');
+    expect(result.code).toBe(0);
+    expect(messages()).toEqual(['handled once']);
+  });
+
+  it('says what kind of thing a promise was rejected with, not what was in it', async () => {
+    const result = await run(
+      setUp() +
+        `setInterval(() => {}, 60000);\n` +
+        `Promise.reject({ password: 'hunter2' });\n`,
+    );
+
+    expect(result.code).toBe(1);
+    // What Node says for a rejection that is not an Error...
+    expect(result.stderr).toContain('ERR_UNHANDLED_REJECTION');
+    expect(result.stderr).toContain('The promise rejected with the reason');
+    // ...without the object's contents, in the app's log or in the report.
+    expect(result.stderr).not.toContain('hunter2');
+    expect(JSON.stringify(received)).not.toContain('hunter2');
+    expect(received).toHaveLength(1);
+  });
+
+  it("reports a crash even when the minute's allowance is spent", async () => {
+    const result = await run(
+      setUp() +
+        `setInterval(() => {}, 60000);\n` +
+        `for (let i = 0; i < 200; i++) await log('burst ' + i, 'app.js');\n` +
+        `setTimeout(() => { throw new Error('the crash after the burst'); }, 300);\n`,
+    );
+
+    expect(result.code).toBe(1);
+    expect(messages().filter((message) => message.startsWith('burst'))).toHaveLength(120);
+    expect(messages()).toContain('the crash after the burst');
+  });
+
+  it('ends the process with the domain module loaded', async () => {
+    // Once that module is loaded, Node puts a listener of its own in front of
+    // any other. Taken for the app's, it would keep a crashed process up.
+    const result = await run(
+      `import 'node:domain';\n` +
+        setUp() +
+        `setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => { throw new Error('with domain loaded'); }, 10);\n`,
+    );
+
+    expect(result.code).toBe(1);
+    expect(messages()).toEqual(['with domain loaded']);
+  });
+
+  it('leaves the ending to another crash reporter that asks the same question', async () => {
+    // A stand-in for Sentry's Node SDK, by its own rule: it ends the process
+    // when no listener is registered other than marked ones, and marks its
+    // own. Two reporters that counted each other both stood back, and the
+    // crashed process stayed up.
+    const otherReporter =
+      `process.on('uncaughtException', Object.assign(() => {\n` +
+      `  const app = process.listeners('uncaughtException').filter((listener) => listener._errorHandler !== true);\n` +
+      `  if (app.length === 0) setTimeout(() => process.exit(1), 300);\n` +
+      `}, { _errorHandler: true }));\n`;
+    for (const script of [otherReporter + setUp(), setUp() + otherReporter]) {
+      received = [];
+      const result = await run(
+        script +
+          `setInterval(() => {}, 60000);\n` +
+          `setTimeout(() => { throw new Error('beside another reporter'); }, 10);\n`,
+      );
+
+      expect(result.code).toBe(1);
+      expect(messages()).toEqual(['beside another reporter']);
+    }
+  });
+
+  it('does not act twice on an event the app emits by hand', async () => {
+    const result = await run(
+      setUp() +
+        `process.on('uncaughtException', ${saw});\n` +
+        `process.emit('uncaughtException', new Error('emitted by hand'));\n` +
+        `setTimeout(() => { throw new Error('thrown later'); }, 200);\n` +
+        `setTimeout(() => process.exit(0), 700);\n`,
+    );
+
+    expect(result.stdout.trim().split('\n')).toEqual([
+      'app saw: emitted by hand',
+      'app saw: thrown later',
+    ]);
+    expect(messages()).toEqual(['emitted by hand', 'thrown later']);
+  });
+
+  // Next.js 16 puts a handler of its own in front of every listener for
+  // unhandled rejections, and keeps the server running when one happens.
+  const nextSixteen = (() => {
+    try {
+      return createRequire(
+        path.resolve(process.cwd(), '../next-browser-test-v16/package.json'),
+      ).resolve('next/dist/server/node-environment-extensions/unhandled-rejection.external.js');
+    } catch {
+      return undefined;
+    }
+  })();
+  (nextSixteen && existsSync(nextSixteen) ? it : it.skip)(
+    "reports under Next.js 16's own handling of rejections, and leaves the server running",
+    async () => {
+      // Next answers listeners() for the listeners it holds, but not
+      // listenerCount(): counted that way, this package took itself for the
+      // only one, threw the rejection again, and stopped reporting.
+      const result = await run(
+        `import { createRequire } from 'node:module';\n` +
+          `createRequire(import.meta.url)(${JSON.stringify(nextSixteen)});\n` +
+          setUp() +
+          `Promise.reject(new Error('first in a route'));\n` +
+          `setTimeout(() => Promise.reject(new Error('second in a route')), 200);\n` +
+          `setTimeout(() => { console.log('still serving'); process.exit(0); }, 700);\n`,
+      );
+
+      expect(result.stdout).toContain('still serving');
+      expect(result.code).toBe(0);
+      expect(messages()).toEqual(['first in a route', 'second in a route']);
+      // Next prints a rejection nobody else listens for. It still gets printed.
+      expect(result.stderr).toContain('Unhandled Rejection:');
+      expect(result.stderr).toContain('first in a route');
+    },
+  );
 
   it("tells a worker thread's parent about the error, as Node does", async () => {
     const worker = path.join(dir, 'worker.mjs');
@@ -269,7 +535,7 @@ describe('a crashing process (node)', () => {
     expect(messages()).toEqual(['failed in the worker']);
   });
 
-  it('still ends the process when two copies of the package are loaded', async () => {
+  it('ends the process, and reports once per destination, when two copies of the package are loaded', async () => {
     // Two versions in node_modules is enough. Each copy used to take the other
     // for the app's own listener, report, and leave the crashed process up.
     // (Two files, because loading the same file twice gives one copy.)
@@ -278,21 +544,30 @@ describe('a crashing process (node)', () => {
       copyFileSync(built, path.join(dir, name));
       return pathToFileURL(path.join(dir, name)).href;
     });
-    const result = await run(
+    const twoCopies = (secondKey: string) =>
       `import one from ${JSON.stringify(first)};\n` +
-        `import two from ${JSON.stringify(second)};\n` +
-        `if (one.init === two.init) throw new Error('one copy, not two');\n` +
-        `const sink = 'http://127.0.0.1:${(sink.address() as AddressInfo).port}';\n` +
-        `one.init('test-key', '1.0.0', 'test', sink);\n` +
-        `two.init('test-key', '1.0.0', 'test', sink);\n` +
-        `setInterval(() => {}, 60000);\n` +
-        `setTimeout(() => { throw new Error('two copies'); }, 10);\n`,
-    );
+      `import two from ${JSON.stringify(second)};\n` +
+      `if (one.init === two.init) throw new Error('one copy, not two');\n` +
+      `one.init('test-key', '1.0.0', 'test', '${sinkUrl()}');\n` +
+      `two.init('${secondKey}', '1.0.0', 'test', '${sinkUrl()}');\n` +
+      `setInterval(() => {}, 60000);\n` +
+      `setTimeout(() => { throw new Error('two copies'); }, 10);\n`;
 
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain('Error: two copies');
-    expect(messages().every((message) => message === 'two copies')).toBe(true);
-    expect(messages().length).toBeGreaterThanOrEqual(1);
+    // Set up alike (the app and one of its dependencies both call init): the
+    // crash is one event, not one per copy.
+    const alike = await run(twoCopies('test-key'));
+    expect(alike.code).toBe(1);
+    expect(alike.stderr).toContain('Error: two copies');
+    expect(received.map((event) => event.body.key)).toEqual(['test-key']);
+
+    // Set up for two apps: each gets its report.
+    received = [];
+    const apart = await run(twoCopies('another-key'));
+    expect(apart.code).toBe(1);
+    expect(received.map((event) => event.body.key).sort()).toEqual([
+      'another-key',
+      'test-key',
+    ]);
   });
 
   it('keeps to the per-minute limit in a process that something else keeps alive', async () => {

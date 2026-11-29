@@ -22,9 +22,15 @@ init('YOUR_ACCESS_KEY', '1.4.2', 'production');
   your own that means Node prints the error and exits with code 1, a moment later (once
   the report has left, 2 seconds at most). If your app has its own `uncaughtException`
   or `unhandledRejection` listener, or Node was started with another
-  `--unhandled-rejections` mode (`warn`, `warn-with-error-code`, `none`, `strict`), the
-  SDK reports and leaves the rest as it is, exit code included. (`strict` needs
-  Node 20.16 or later to be reported.)
+  `--unhandled-rejections` mode, the SDK reports and leaves the rest as it is, exit
+  code included. The same goes for a framework that keeps its server running through
+  such errors, as Next.js does.
+
+  If you also run another crash reporter: this SDK's listener carries the mark that
+  Sentry's Node SDK leaves out when it counts your app's listeners, so Sentry still
+  ends a crashed process as it does on its own. A reporter that waits for every other
+  listener to be gone would wait for this one too, so check that a crash still stops
+  the process.
 
 Bundlers pick the browser build on their own. To name one, import
 `@catch.dev/core/browser` or `@catch.dev/core/node`.

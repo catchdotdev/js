@@ -207,8 +207,18 @@ describe('sending and retrying events (node)', () => {
     await jest.advanceTimersByTimeAsync(MINUTE + 1000);
     expect(sentWith('before the clock changed')).toBe(2);
 
-    // The minute's allowance starts over as well, instead of refusing
-    // everything until the old minute comes round again.
+  });
+
+  it("starts the minute's allowance over when the clock is set back", async () => {
+    send.mockResolvedValue(answer(200));
+    // A fresh minute, spent to the last event.
+    await jest.advanceTimersByTimeAsync(2 * MINUTE);
+    for (let i = 0; i < 120; i++) expect(await log(`spending ${i}`, 'a.js')).toBe(true);
+    expect(await log('one too many', 'a.js')).toBe(false);
+
+    // An hour back. The minute that was being counted is now in the future:
+    // nothing was accepted until the clock had passed it again.
+    jest.setSystemTime(Date.now() - 60 * MINUTE);
     expect(await log('after the clock changed', 'a.js')).toBe(true);
   });
 

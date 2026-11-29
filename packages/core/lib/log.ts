@@ -192,10 +192,21 @@ export const log: LogFunction = async (
  * the minute's allowance is spent. Otherwise the allowance applies, as it does
  * to every other event: a timer that throws on each tick, in a process that
  * something else keeps alive, sent one event per tick.
+ *
+ * `seen` is shared by every copy of this package in the process, for one
+ * error: a copy set up with a key and an address that another copy has already
+ * reported to does not send it again.
  */
-export async function logAndWait(thrown: unknown, last = false): Promise<void> {
+export async function logAndWait(
+  thrown: unknown,
+  last = false,
+  seen?: Set<string>,
+): Promise<void> {
   try {
     if (!getKey()) return;
+    const destination = `${getKey()}\n${getBaseUrl()}`;
+    if (seen?.has(destination)) return;
+    seen?.add(destination);
     if (!last && !underLimit()) return;
     // Anything can be thrown, not only an Error.
     const err = thrown instanceof Error ? thrown : undefined;
@@ -247,6 +258,9 @@ export const logActivity: LogActivityFunction = () => {
   if (now - lastPing < PING_EVERY_MS && now >= lastPing) return;
   // A ping counts a visitor as active. A server has no visitor to count.
   if (!getVisitorId()) return;
+  // Before init() there is no key to send it with. Counting it as sent would
+  // hold back the first real ping for five minutes.
+  if (!getKey()) return;
   lastPing = now;
   void log("ping", "");
 };
