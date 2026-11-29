@@ -19,6 +19,7 @@ import { CatchGlobalExceptionFilter } from '@catch.dev/nest';
 import { ErrorBoundary } from '@catch.dev/react';
 import CatchNext, { ErrorBoundary as BoundaryFromNext } from '@catch.dev/next';
 import CatchNextServer from '@catch.dev/next/node';
+import { CatchDev as FeedbackWidget } from '@catch.dev/feedback';
 import { createElement } from 'react';
 
 init('key', '1.0.0', 'production', undefined, { trackActivity: false });
@@ -32,6 +33,7 @@ createElement(ErrorBoundary, { fallback: null, children: null });
 createElement(BoundaryFromNext, { children: null });
 CatchNext.init('key');
 CatchNextServer.init('key');
+FeedbackWidget.start('key', { endpoint: '/feedback-proxy' });
 
 // @ts-expect-error the key is a string
 init(42);
@@ -49,6 +51,8 @@ createElement(ErrorBoundary, { children: null, onError: 42 });
 CatchNext.init(42);
 // @ts-expect-error
 CatchNextServer.init(42);
+// @ts-expect-error the key is a string
+FeedbackWidget.start(42);
 `;
 
 // The ways a TypeScript project can be set up to find a package's types. The

@@ -28,8 +28,9 @@ tests import the package as it was built, so build before testing. Nothing in th
 leaves the machine.
 
 - A test package named for a version (`nest-test-v12`, `react-test-v19`,
-  `next-browser-test-v16`) runs its neighbour's tests against that version of the
-  framework. Each run checks that it loaded the version it names.
+  `next-browser-test-v16`) copies its neighbour's tests and runs them against that
+  version of the framework. Each run checks that it loaded the version it names, and
+  the versions of what that framework itself depends on.
 - `packaging-test` loads the built packages the way an app does: `require()`, `import`,
   TypeScript, Jest, and the files npm would publish.
 
@@ -49,9 +50,11 @@ yarn workspace @catch.dev/feedback-test run test:e2e
 
 See [CHANGELOG.md](CHANGELOG.md) for what has changed since the last release.
 
-1. Bump the version in the package's `package.json`. If the new version is outside the
-   range the other packages ask for (`"@catch.dev/core": "^1.0.5"` in theirs), update
-   those ranges too, and run `yarn install`.
+1. Bump the version in the package's `package.json`, and set the range the other
+   packages ask for to the version you are publishing (`"@catch.dev/core": "^1.1.0"`
+   in theirs), then run `yarn install`. The packages are built to work with each
+   other as they are in this repository: a range that still admits an older release
+   lets an app end up with a pair that does not load.
 2. Publish in dependency order: `@catch.dev/core` first, then `@catch.dev/react`, then
    the rest. In each package's directory:
 

@@ -10,11 +10,16 @@ export const DEFAULT_ENDPOINT = 'https://api.catch.dev';
 export function isAllowedEndpoint(endpoint: string): boolean {
   let url: URL;
   try {
-    // An endpoint may be a path on the page's own site ("/feedback-proxy"): it is
-    // judged as the address it resolves to.
-    const page =
-      typeof window !== 'undefined' && window.location ? window.location.href : undefined;
-    url = new URL(endpoint, page);
+    if (/^\/(?!\/)/.test(endpoint)) {
+      // A path on the page's own site ("/feedback-proxy"): judged as the address
+      // it resolves to. Only what starts with one slash counts as a path:
+      // "api.example.com" is a host someone left the scheme off, and taken as a
+      // path it would send reports to a folder beside the page.
+      if (typeof window === 'undefined' || !window.location) return false;
+      url = new URL(endpoint, window.location.origin);
+    } else {
+      url = new URL(endpoint);
+    }
   } catch {
     return false;
   }

@@ -10,7 +10,11 @@ export default [
   // ESM bundle for npm / bundler consumers: `import { CatchDev } from '@catch.dev/feedback'`
   {
     input: 'lib/index.ts',
-    output: { file: 'dist/index.js', format: 'es', sourcemap: true },
+    output: [
+      { file: 'dist/index.js', format: 'es', sourcemap: true },
+      // For projects that load packages with require() (see scripts/finish-cjs.mjs).
+      { file: 'dist/cjs/index.js', format: 'cjs', exports: 'named', sourcemap: true },
+    ],
     plugins: [nodeResolve(), commonjs(), esbuild({ target })],
   },
   // Single minified IIFE for a CDN <script>. `lib/iife.ts` assigns window.CatchDev

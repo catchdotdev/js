@@ -6,7 +6,9 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './e2e',
   webServer: {
-    command: 'npx http-server ../ -p 3031 -c-1 --silent',
+    // On this machine's own address only: the default is every network
+    // interface, which would serve this folder to the local network.
+    command: 'npx http-server ../ -a 127.0.0.1 -p 3031 -c-1 --silent',
     url: 'http://localhost:3031/feedback-test/test.html',
     reuseExistingServer: !process.env.CI,
   },

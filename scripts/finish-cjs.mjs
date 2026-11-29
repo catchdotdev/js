@@ -3,6 +3,8 @@
 //
 //   node ../../scripts/finish-cjs.mjs [--copy-types browser,node] [--wrap node]
 //
+// (`--copy-types .` is for a package whose declarations sit at the top of dist.)
+//
 // Every package here is an ES module ("type": "module") that also ships a
 // CommonJS build under dist/cjs, for projects that load packages with
 // require(): a default NestJS or Express app, and Jest in its default mode.
@@ -36,6 +38,7 @@ writeFileSync(path.join(cjs, 'package.json'), '{\n  "type": "commonjs"\n}\n');
 function copyDeclarations(from, to) {
   for (const name of readdirSync(from)) {
     const source = path.join(from, name);
+    if (source === cjs) continue; // not into itself
     if (statSync(source).isDirectory()) {
       copyDeclarations(source, path.join(to, name));
     } else if (name.endsWith('.d.ts')) {

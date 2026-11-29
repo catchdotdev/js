@@ -111,6 +111,12 @@ describe('sendReport', () => {
       'http://192.168.1.20:4000',
       'ftp://api.example.com',
       'http://',
+      // Not a path and not an address: a host without its scheme, a relative
+      // folder, an address without a scheme, nothing at all.
+      'api.example.com',
+      'feedback-proxy',
+      '//other.example/feedback',
+      '',
     ]) {
       await expect(
         sendReport(report(), { ...config, endpoint }),
@@ -179,6 +185,33 @@ describe('sendReport', () => {
 
     await expect(sending).rejects.toBeInstanceOf(FeedbackCancelled);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits longer than a minute for an attempt that has a large screenshot to upload', async () => {
+    jest.useFakeTimers();
+    try {
+      const fetchMock = hangs();
+      global.fetch = fetchMock as unknown as typeof fetch;
+      // 4 MB: 256 seconds of upload at the slowest speed that is waited for.
+      const picture = new Blob([new Uint8Array(4 * 1024 * 1024)], { type: 'image/png' });
+      const large = buildReport(config, 'with a large picture', picture, 'screenshot.png');
+
+      const sending = sendReport(large, config);
+      const outcome = expect(sending).rejects.toMatchObject({
+        detail: { kind: 'Transport' },
+      });
+      // A flat minute gave up here, and such a report could never be sent.
+      await jest.advanceTimersByTimeAsync(ATTEMPT_TIMEOUT_MS + 1000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      // The first attempt ends at a minute plus the upload time...
+      await jest.advanceTimersByTimeAsync(256 * 1000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      // ...and so does the second.
+      await jest.advanceTimersByTimeAsync(ATTEMPT_TIMEOUT_MS + 256 * 1000);
+      await outcome;
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('gives up on an attempt that gets no answer, retries once, then fails', async () => {

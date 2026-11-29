@@ -32,13 +32,21 @@ Node.js
   throws the error again, so Node prints it and exits with code 1, or tells a worker's
   parent. The SDK's listener used to be what kept a crashed process running. An app
   with its own `uncaughtException` listener decides for itself, as before.
-- **changed** The same for an unhandled promise rejection, in Node's default mode. With
-  `--unhandled-rejections=warn`, `warn-with-error-code` or `none`, or when the app has
-  its own `unhandledRejection` listener, the rejection is reported and the process
-  carries on as Node has it, exit code included. With `strict` the process ends as
-  usual, and the report is sent with Node's own http client: in that mode `fetch`
-  stops working in a process once a rejection has been raised (this needs Node 20.16
-  or later).
+- **changed** The same for an unhandled promise rejection, in Node's default mode. An
+  app that listens for `uncaughtException` gets each rejection there, as it does
+  without the SDK. With `--unhandled-rejections=warn`, `warn-with-error-code` or
+  `none`, or when the app has its own `unhandledRejection` listener, the rejection is
+  reported and the process carries on as Node has it, exit code included.
+- With `--unhandled-rejections=strict` a rejection ends the process, or goes to the
+  app's own `uncaughtException` listener, as it does without the SDK. Reports are sent
+  with Node's own http client where there is one to be had (Node 20.16 and 22.3
+  onwards): in that mode, on Node 22, `fetch` stops working in a process once a
+  rejection has been raised.
+- Next.js keeps its server running through an unhandled rejection, and from 16 on
+  prints it. Both stay as they are; the rejection is reported.
+- Beside another crash reporter the process still ends. Two reporters that each ask
+  "is mine the only listener?" would both stand back; the SDK's listener carries the
+  mark Sentry's Node SDK leaves out of that count.
 - **changed** `identify()` does nothing on a server. It used to send a `ping` event,
   which counted nobody: an event from a server has no visitor.
 - `CATCH_API_KEY`, `CATCH_VERSION`, `CATCH_ENVIRONMENT` and `CATCH_BASE_URL` are read
@@ -68,15 +76,18 @@ Browser
 
 ### @catch.dev/nest
 
-- **changed** The filter answers as Nest itself does: the same status, body and
-  `Content-Type` as the same app without the filter. It used to answer every error with
-  the exception's own message (database errors, file paths) in a body of its own shape,
+- **changed** Requests are answered as Nest answers them without the filter: the same
+  status, body, headers and log line. On NestJS 11.2 and later that is Nest's own doing
+  (the filter hands each exception back to it); on earlier versions the filter answers
+  as NestJS 10's built-in filter does. It used to answer every error with the
+  exception's own message (database errors, file paths) in a body of its own shape,
   and failed on the Fastify adapter.
-- Exceptions with a status below 500 are not reported.
+- What is answered with a status below 500 is not reported.
 - Reports carry the declared route, not the requested address.
 - In a GraphQL resolver it reports and leaves the answer to Nest.
-- Installs beside NestJS 11 and 12 as well as 10 (the peer range allowed 10 only), and
-  is tested against all three.
+- Installs beside NestJS 11 and 12 as well as 10 (the peer range allowed 10 only). It
+  is tested against all three, on the Fastify and on the Express adapter, by asking
+  each route of the same app with and without the filter.
 
 ### @catch.dev/express
 
@@ -133,4 +144,4 @@ Browser
 - Every package loads with `import` and with `require()`, with types for both: each
   ships a CommonJS build beside its ES module one. A CommonJS project (what `nest new`
   sets up, most Express apps, Jest in its default mode) could not load them before
-  Node 22.12. Loaded both ways in one process, `@catch.dev/core` is still one copy.
+  Node 22.12. Loaded both ways in one Node process, `@catch.dev/core` is still one copy.

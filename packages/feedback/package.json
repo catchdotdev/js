@@ -4,23 +4,29 @@
   "description": "In-app bug reporting for the web — a floating widget that captures a screenshot, lets users annotate it, and sends feedback to catch.dev.",
   "type": "module",
   "sideEffects": false,
-  "main": "./dist/index.js",
+  "main": "./dist/cjs/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     }
   },
   "files": [
     "dist/"
   ],
   "scripts": {
-    "build": "NODE_ENV=production npx rollup -c",
+    "build": "rm -rf dist && NODE_ENV=production npx rollup -c && node ../../scripts/finish-cjs.mjs --copy-types .",
     "build:dev": "npx rollup -c --watch --watch.onEnd=\"cp dist/feedback.iife.js ../../../../frontend/public/catchdev-feedback.js\"",
     "start": "npx rollup -c --watch --watch.onEnd=\"cp dist/feedback.iife.js ../../../../frontend/public/catchdev-feedback.js\"",
-    "prepublishOnly": "NODE_ENV=production npx rollup -c",
+    "prepublishOnly": "npm run build",
     "lint": "eslint .",
     "test": ""
   },

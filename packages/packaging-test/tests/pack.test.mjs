@@ -27,6 +27,25 @@ function entryFiles(manifest) {
   return [...files];
 }
 
+test("the React packages say 'use client' before anything else, in both builds", () => {
+  // The error boundary is a class component. In the Next.js app router a file
+  // must open with that line for a server component to be able to import one
+  // from it, and compilers, bundlers and minifiers each have a way of losing it.
+  const opening = /^(?:\s*["']use strict["'];?\s*)?["']use client["'];?/;
+  for (const file of [
+    'react/dist/index.js',
+    'react/dist/cjs/index.js',
+    'next/dist/browser/index.js',
+    'next/dist/cjs/browser/index.js',
+  ]) {
+    assert.match(readFileSync(path.join(packages, file), 'utf8'), opening, file);
+  }
+  // And not the server entry: it is for code that never runs in a browser.
+  for (const file of ['next/dist/node/index.js', 'next/dist/cjs/node/index.js']) {
+    assert.doesNotMatch(readFileSync(path.join(packages, file), 'utf8'), /use client/, file);
+  }
+});
+
 for (const name of published) {
   test(`@catch.dev/${name}: what npm would publish has every file it promises`, async () => {
     const dir = path.join(packages, name);
