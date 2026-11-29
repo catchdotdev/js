@@ -218,9 +218,45 @@ describe('a crashing process (node)', () => {
 
     expect(result.stdout).toContain('still here');
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain('UnhandledPromiseRejectionWarning');
-    expect(result.stderr).toContain('fails the script');
+    // Both of Node's warnings: the rejection, and what to do about it.
+    expect(result.stderr.match(/UnhandledPromiseRejectionWarning: /g)).toHaveLength(2);
+    expect(result.stderr).toContain('UnhandledPromiseRejectionWarning: Error: fails the script');
+    expect(result.stderr).toContain('(rejection id: 1)');
     expect(messages()).toEqual(['fails the script']);
+  });
+
+  it('warns in that mode about a reason that cannot be made into text', async () => {
+    // `String()` of an object with no prototype throws. Thrown from this
+    // package's listener, that ended a process Node only warns in.
+    const result = await run(
+      setUp() +
+        `Promise.reject(Object.create(null));\n` +
+        `setTimeout(() => { console.log('still here'); }, 400);\n`,
+      ['--unhandled-rejections=warn-with-error-code'],
+    );
+
+    expect(result.stdout).toContain('still here');
+    expect(result.code).toBe(1);
+    expect(result.stderr.match(/UnhandledPromiseRejectionWarning: /g)).toHaveLength(2);
+    expect(result.stderr).not.toContain('TypeError');
+  });
+
+  it('ends at once in strict mode when the app listens for rejections, as Node does', async () => {
+    // In this mode Node raises a rejection as an exception first and tells the
+    // listeners for rejections only if the process is still there. Held back
+    // for the report, it was: the app's listener ran, which it never does
+    // without this package, and here it changed the exit code.
+    const result = await run(
+      setUp() +
+        `setInterval(() => {}, 60000);\n` +
+        `process.on('unhandledRejection', () => { console.log('listener ran'); process.exit(2); });\n` +
+        `Promise.reject(new Error('strict, with a listener'));\n`,
+      ['--unhandled-rejections=strict'],
+    );
+
+    expect(result.code).toBe(1);
+    expect(result.stdout).not.toContain('listener ran');
+    expect(result.stderr).toContain('Error: strict, with a listener');
   });
 
   it('reports and ends in strict mode, where fetch no longer works', async () => {
@@ -441,16 +477,28 @@ describe('a crashing process (node)', () => {
     expect(messages()).toEqual(['with domain loaded']);
   });
 
+  it('is not a listener for uncaught exceptions while nothing has crashed', async () => {
+    // Others decide what to do by counting the listeners (see the two tests
+    // below). One of this package's that is always there is counted too.
+    const result = await run(
+      setUp() +
+        `console.log('listeners: ' + process.listeners('uncaughtException').length);\n`,
+    );
+
+    expect(result.stdout).toContain('listeners: 0');
+    expect(result.code).toBe(0);
+  });
+
   it('leaves the ending to another crash reporter that asks the same question', async () => {
-    // A stand-in for Sentry's Node SDK, by its own rule: it ends the process
-    // when no listener is registered other than marked ones, and marks its
-    // own. Two reporters that counted each other both stood back, and the
-    // crashed process stayed up.
+    // What Sentry's Node SDK does: it sends its own report and then ends the
+    // process, unless a listener other than its own is registered, which it
+    // takes for the app handling its own errors. Two reporters that counted
+    // each other both stood back, and the crashed process stayed up.
     const otherReporter =
-      `process.on('uncaughtException', Object.assign(() => {\n` +
-      `  const app = process.listeners('uncaughtException').filter((listener) => listener._errorHandler !== true);\n` +
-      `  if (app.length === 0) setTimeout(() => process.exit(1), 300);\n` +
-      `}, { _errorHandler: true }));\n`;
+      `process.on('uncaughtException', function reporter() {\n` +
+      `  const others = process.listeners('uncaughtException').filter((listener) => listener !== reporter);\n` +
+      `  if (others.length === 0) setTimeout(() => process.exit(1), 300);\n` +
+      `});\n`;
     for (const script of [otherReporter + setUp(), setUp() + otherReporter]) {
       received = [];
       const result = await run(
@@ -464,7 +512,31 @@ describe('a crashing process (node)', () => {
     }
   });
 
-  it('does not act twice on an event the app emits by hand', async () => {
+  it('lets a process manager end a crashed process and start it again', async () => {
+    // What PM2 does in cluster mode: its listener logs the error and exits at
+    // once, unless another listener is registered. Counted as that other
+    // listener, this package left the crashed process up, with nothing to
+    // restart it.
+    const manager =
+      `process.on('uncaughtException', function managed(error) {\n` +
+      `  console.error('manager saw: ' + error.message);\n` +
+      `  const others = process.listeners('uncaughtException').filter((listener) => listener !== managed);\n` +
+      `  if (others.length === 0) process.exit(1);\n` +
+      `});\n`;
+    for (const script of [manager + setUp(), setUp() + manager]) {
+      const result = await run(
+        script +
+          `setInterval(() => {}, 60000);\n` +
+          `setTimeout(() => { throw new Error('under a process manager'); }, 10);\n`,
+      );
+
+      expect(result.code).toBe(1);
+      expect(result.stderr.match(/manager saw: under a process manager/g)).toHaveLength(1);
+      expect(result.ms).toBeLessThan(1500);
+    }
+  });
+
+  it('reports what Node raises, and leaves alone an event the app emits by hand', async () => {
     const result = await run(
       setUp() +
         `process.on('uncaughtException', ${saw});\n` +
@@ -477,7 +549,97 @@ describe('a crashing process (node)', () => {
       'app saw: emitted by hand',
       'app saw: thrown later',
     ]);
-    expect(messages()).toEqual(['emitted by hand', 'thrown later']);
+    expect(messages()).toEqual(['thrown later']);
+  });
+
+  it('does not end a process over an event emitted by hand that nobody listens for', async () => {
+    // Node tells whoever emitted it that nobody was listening, and carries on.
+    // A listener of this package's took the event for a crash and ended the
+    // process.
+    const result = await run(
+      setUp() +
+        `console.log('heard: ' + process.emit('uncaughtException', new Error('emitted by hand')));\n` +
+        `setTimeout(() => console.log('still here'), 300);\n`,
+    );
+
+    expect(result.stdout).toContain('heard: false');
+    expect(result.stdout).toContain('still here');
+    expect(result.code).toBe(0);
+    expect(messages()).toEqual([]);
+  });
+
+  it("leaves a promise library's own rejections to the library", async () => {
+    // Bluebird and Q raise `unhandledRejection` on the process themselves, for
+    // their own promises, and carry on when nobody listens (Bluebird prints
+    // the rejection). Taken for one of Node's, the rejection was thrown back
+    // as an uncaught exception, and the process ended.
+    const result = await run(
+      setUp() +
+        `const reason = new Error('rejected in a promise library');\n` +
+        // What Bluebird does: tell the process, and print if nobody listened.
+        `const heard = process.emit('unhandledRejection', reason, { then() {} });\n` +
+        `if (!heard) console.error('Unhandled rejection ' + reason.stack);\n` +
+        `setTimeout(() => console.log('still here'), 400);\n`,
+    );
+
+    expect(result.stdout).toContain('still here');
+    expect(result.code).toBe(0);
+    expect(messages()).toEqual(['rejected in a promise library']);
+    // The line is still printed, once: by this package, whose listener is why
+    // the library did not.
+    expect(
+      result.stderr.match(/Unhandled rejection Error: rejected in a promise library/g),
+    ).toHaveLength(1);
+  });
+
+  it('passes on an error made in another realm as it is', async () => {
+    // Node passes on any reason that has a stack of its own. An error from a
+    // `vm` context is not an `instanceof Error` here, and used to be replaced
+    // by a wrapper that had lost its message and its stack.
+    const result = await run(
+      `import vm from 'node:vm';\n` +
+        setUp() +
+        `process.on('uncaughtException', (error) => {\n` +
+        `  console.log('app got: ' + error.name + ': ' + error.message);\n` +
+        `  setTimeout(() => process.exit(5), 300);\n` +
+        `});\n` +
+        `Promise.reject(vm.runInNewContext('new Error("from another realm")'));\n`,
+    );
+
+    expect(result.stdout).toContain('app got: Error: from another realm');
+    expect(result.code).toBe(5);
+    expect(messages()).toEqual(['from another realm']);
+    expect(received[0].body.stack).toContain('Error: from another realm');
+  });
+
+  it('reports a rejection as often as it happened, when one error is rejected twice', async () => {
+    const result = await run(
+      setUp() +
+        `process.on('uncaughtException', ${saw});\n` +
+        `const failed = Promise.reject(new Error('one error, two branches'));\n` +
+        `failed.then(() => {});\n` +
+        `failed.then(() => {});\n` +
+        `setTimeout(() => process.exit(0), 600);\n`,
+    );
+
+    expect(result.stdout.match(/app saw: one error, two branches/g)).toHaveLength(2);
+    expect(messages()).toEqual(['one error, two branches', 'one error, two branches']);
+  });
+
+  it('reports a crash with an error that was rejected, and handled, a while before', async () => {
+    // A rejection that comes round again as an exception in the same turn is
+    // one event. The same error object thrown later is another.
+    const result = await run(
+      setUp() +
+        `setInterval(() => {}, 60000);\n` +
+        `const reused = new Error('seen before');\n` +
+        `process.once('unhandledRejection', () => {});\n` +
+        `Promise.reject(reused);\n` +
+        `setTimeout(() => { throw reused; }, 300);\n`,
+    );
+
+    expect(result.code).toBe(1);
+    expect(messages()).toEqual(['seen before', 'seen before']);
   });
 
   // Next.js 16 puts a handler of its own in front of every listener for

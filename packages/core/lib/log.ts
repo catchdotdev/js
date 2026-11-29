@@ -141,6 +141,14 @@ function describe(message: unknown): string {
   return asText(eventLike.message ?? eventLike.type ?? "Error");
 }
 
+/** An Error of this realm, or what has the two parts of one that are reported. */
+function isError(value: unknown): value is Error {
+  if (value instanceof Error) return true;
+  if (typeof value !== "object" || value === null) return false;
+  const like = value as { message?: unknown; stack?: unknown };
+  return typeof like.message === "string" && typeof like.stack === "string";
+}
+
 function flatMeta(meta: Record<string, unknown>): Record<string, string> {
   const flat: Record<string, string> = {};
   for (const [name, value] of Object.entries(meta)) {
@@ -208,9 +216,10 @@ export async function logAndWait(
     if (seen?.has(destination)) return;
     seen?.add(destination);
     if (!last && !underLimit()) return;
-    // Anything can be thrown, not only an Error.
-    const err = thrown instanceof Error ? thrown : undefined;
-    const message = err ? err.message : describe(thrown);
+    // Anything can be thrown, not only an Error. And an Error can come from
+    // another realm (a `vm` context), where `instanceof` does not know it.
+    const err = isError(thrown) ? thrown : undefined;
+    const message = err ? asText(err.message) : describe(thrown);
     const body = buildBody(message, "", undefined, undefined, err, {});
     await deliver({ url: getBaseUrl(), body, attempts: 0, notBefore: 0 });
   } catch {

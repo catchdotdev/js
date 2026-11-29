@@ -24,13 +24,7 @@ init('YOUR_ACCESS_KEY', '1.4.2', 'production');
   or `unhandledRejection` listener, or Node was started with another
   `--unhandled-rejections` mode, the SDK reports and leaves the rest as it is, exit
   code included. The same goes for a framework that keeps its server running through
-  such errors, as Next.js does.
-
-  If you also run another crash reporter: this SDK's listener carries the mark that
-  Sentry's Node SDK leaves out when it counts your app's listeners, so Sentry still
-  ends a crashed process as it does on its own. A reporter that waits for every other
-  listener to be gone would wait for this one too, so check that a crash still stops
-  the process.
+  such errors, as Next.js does. More under [Crashes in Node.js](#crashes-in-nodejs).
 
 Bundlers pick the browser build on their own. To name one, import
 `@catch.dev/core/browser` or `@catch.dev/core/node`.
@@ -101,6 +95,37 @@ most 120 events a minute are sent. Nothing blocks your code, and nothing is prin
 the console.
 
 Without an access key nothing is sent.
+
+## Crashes in Node.js
+
+The SDK is not a listener for `uncaughtException`. It watches, and becomes one only for
+a crash that nobody else is listening for, for as long as its report takes to leave.
+So whatever decides by counting the listeners gets the answer it would get without the
+SDK:
+
+- **A process manager** such as PM2 in cluster mode, which ends a crashed process and
+  starts a new one unless your app has a listener of its own, still does. PM2 ends the
+  process at once, so the SDK's report of that crash may not have left.
+- **Another crash reporter** such as Sentry still ends the process once its own report
+  has left, which usually leaves time for this one's too.
+
+What does differ from a process without the SDK:
+
+- The error Node prints at the end is thrown from the SDK's file, so the line of source
+  shown above it is the SDK's. The error, its message and its stack are yours.
+- A listener for `uncaughtExceptionMonitor` sees a crash that the SDK held back twice:
+  when it happened, and when the SDK throws it again.
+- An unhandled rejection that the SDK passes on to your `uncaughtException` listener
+  arrives with the origin `uncaughtException`, where Node says `unhandledRejection`.
+- With `--unhandled-rejections=strict`, Node also prints its warning about the
+  rejection before the process ends. If your app listens for `unhandledRejection` in
+  that mode, the process ends at once, as it does without the SDK, and the report may
+  not have left.
+- A promise library that raises `unhandledRejection` for its own promises (Bluebird, Q)
+  is told that somebody listened. One that would have printed the rejection, as
+  Bluebird does, then stays quiet, so the SDK prints it, and reports it.
+- An `uncaughtException` event that your code emits by hand is not reported: only what
+  Node raises is.
 
 ## Settings in Node.js
 
