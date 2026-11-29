@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -17,6 +18,11 @@ import { pathToFileURL } from 'node:url';
 // from ending a crashed program, so an SDK that listens and does nothing else
 // leaves the program running in a state nobody planned for. That is what this
 // one used to do.
+// Each case starts one process or several, and some wait out the two seconds
+// the package gives a report. Jest's five seconds per test is not much on a
+// slow machine; a process that never ends is stopped after fifteen (see `run`).
+jest.setTimeout(30000);
+
 describe('a crashing process (node)', () => {
   const core = pathToFileURL(
     path.resolve(process.cwd(), '../core/dist/node/index.js'),
@@ -205,6 +211,8 @@ describe('a crashing process (node)', () => {
       setUp() +
       `Promise.reject(new Error('only a warning'));\n` +
       `Promise.reject('not an error');\n` +
+      // One of Node's own errors, whose first line carries its code.
+      `try { Buffer.alloc(-1); } catch (error) { Promise.reject(error); }\n` +
       `setTimeout(() => { console.log('still here'); }, 400);\n`;
     const result = await run(script, flag);
     const plain = await run(without(script), flag);
@@ -214,8 +222,11 @@ describe('a crashing process (node)', () => {
     // Node's warnings, as they are without this package: the reports are made
     // from them.
     expect(steady(result.stderr)).toBe(steady(plain.stderr));
-    expect(messages()).toEqual(['only a warning', 'not an error']);
+    expect(messages().slice(0, 2)).toEqual(['only a warning', 'not an error']);
+    // The message as the error has it, without its name and code in front.
+    expect(messages()[2]).toMatch(/^The value of "size" is out of range/);
     expect(received[0].body.stack).toContain('Error: only a warning\n    at ');
+    expect(received[2].body.stack).toContain('RangeError [ERR_OUT_OF_RANGE]');
   });
 
   it('reports a rejection once where Node warns and the app listens as well', async () => {
@@ -825,6 +836,39 @@ describe('a crashing process (node)', () => {
       // Next prints a rejection nobody else listens for. It still gets printed.
       expect(result.stderr).toContain('Unhandled Rejection:');
       expect(result.stderr).toContain('first in a route');
+
+      // Whichever of the two is set up first, and with a listener of the app's
+      // that comes and goes: each rejection is printed as often as without
+      // this package, and reported once.
+      const app =
+        `Promise.reject(new Error('first in a route'));\n` +
+        `setTimeout(() => {\n` +
+        `  const listener = ${saw};\n` +
+        `  process.on('unhandledRejection', listener);\n` +
+        `  Promise.reject(new Error('second, with a listener'));\n` +
+        `  setTimeout(() => { process.removeListener('unhandledRejection', listener); Promise.reject(new Error('third, listener gone')); }, 100);\n` +
+        `}, 150);\n` +
+        `setTimeout(() => { console.log('still serving'); process.exit(0); }, 700);\n`;
+      const loadNext =
+        `import { createRequire } from 'node:module';\n` +
+        `createRequire(import.meta.url)(${JSON.stringify(nextSixteen)});\n`;
+      for (const [script, plainScript] of [
+        [loadNext + setUp() + app, loadNext + app],
+        // (Imports run first, so "after" here means required from the code.)
+        [setUp() + loadNext.replace('import { createRequire }', 'import { createRequire as load }').replace('createRequire(import.meta.url)', 'load(import.meta.url)') + app, loadNext + app],
+      ]) {
+        received = [];
+        const beside = await run(script);
+        const plain = await run(plainScript);
+        const lines = (text: string) => text.split('\n').filter((line) => !/^\s+at /.test(line));
+        expect(lines(beside.stderr)).toEqual(lines(plain.stderr));
+        expect(beside.stdout).toBe(plain.stdout);
+        expect(messages()).toEqual([
+          'first in a route',
+          'second, with a listener',
+          'third, listener gone',
+        ]);
+      }
     },
   );
 

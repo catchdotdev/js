@@ -183,8 +183,11 @@ function isOwnPromise(value: unknown): boolean {
  */
 function fromWarning(text: string): unknown {
   if (!/\n\s+at /.test(text)) return text;
+  // The first line is the error's name, then (for Node's own errors) its code
+  // in brackets, then the message.
   const firstLine = text.split("\n", 1)[0];
-  return { message: firstLine.replace(/^[A-Za-z_$][\w$.]*: /, ""), stack: text };
+  const message = firstLine.replace(/^[A-Za-z_$][\w$.]*(?: \[[^\]]*\])?: /, "");
+  return { message, stack: text };
 }
 
 export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
