@@ -544,6 +544,41 @@ describe.each<Platform>(['fastify', 'express'])(
       expect(noted).not.toHaveBeenCalled();
     });
 
+    it('says so for a filter made with new, too, and once', async () => {
+      // Nest tells a filter it created that the app is ready. This one looks
+      // for itself: when the code setting the app up has had its turn (an app
+      // behind a serverless handler never listens), and when the server
+      // starts to listen.
+      const app = await bootstrap('app', platform, {
+        own: { filters: 'for-all', as: 'global', ours: 'first' },
+      });
+      try {
+        await settled();
+        const said = () => noted.mock.calls.map((call: unknown[]) => String(call[0]));
+        expect(said()).toHaveLength(1);
+        expect(said()[0]).toContain('EnvelopeFilter was registered after this filter');
+
+        await app.listen(0, '127.0.0.1');
+        expect(said()).toHaveLength(1);
+      } finally {
+        await app.close();
+      }
+
+      // One that listens before the turn is over is told by the server.
+      noted.mockClear();
+      const listening = await bootstrap('app', platform, {
+        own: { filters: 'for-all', as: 'global', ours: 'first' },
+      });
+      try {
+        noted.mockClear();
+        await listening.listen(0, '127.0.0.1');
+        await settled();
+        expect(noted.mock.calls.length).toBeLessThanOrEqual(1);
+      } finally {
+        await listening.close();
+      }
+    });
+
     it("reports what a route's own filter answers, when that filter says so", async () => {
       const app = await bootstrap('app', platform);
       try {
@@ -866,6 +901,84 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     expect(reported()).toHaveLength(1);
   });
 
+  /** As much of an app or a microservice as the filter reads its settings from. */
+  const withFilters = (filters: unknown[]) => ({
+    container: { applicationConfig: { getGlobalFilters: () => filters } },
+  });
+
+  it("hands on to the app's own filter outside HTTP, and leaves the report to it", () => {
+    // Given a microservice (which has no HTTP adapter), the filter did not
+    // look for the app's filters at all: registered after them, it answered a
+    // declined payment with "Internal server error".
+    const theirs = { catch: jest.fn(() => 'their answer') };
+    const filters: unknown[] = [theirs];
+    const filter = new CatchGlobalExceptionFilter(withFilters(filters) as never, { key: 'test-key' });
+    filters.push(filter);
+    const rpcHost = { getType: () => 'rpc' } as unknown as ArgumentsHost;
+    const declined = new Error('card expired');
+
+    expect(filter.catch(declined, rpcHost)).toBe('their answer');
+    expect(theirs.catch).toHaveBeenCalledWith(declined, rpcHost);
+    // No status to go by out here: what the app's filter answers is the app's.
+    expect(reported()).toHaveLength(0);
+
+    // With no filter of the app's, it is Nest's to answer, and reported.
+    filters.shift();
+    expect(filter.catch(new Error('handler failed'), rpcHost)).toBeUndefined();
+    expect(reported().map((event) => event.message)).toEqual(['handler failed']);
+  });
+
+  it('does not report what a microservice or a gateway throws on purpose', () => {
+    const filter = withAdapter(adapter());
+    const rpcHost = { getType: () => 'rpc' } as unknown as ArgumentsHost;
+    // The shape of RpcException and WsException.
+    filter.catch({ getError: () => ({ code: 'PAYMENT_DECLINED' }), message: 'declined' }, rpcHost);
+    expect(reported()).toHaveLength(0);
+  });
+
+  it("hands on to the app's global filters when it is bound to a route itself", () => {
+    // Bound with @UseFilters(), Nest asks it before every global filter, and
+    // it catches everything: all of them were displaced.
+    const theirs = { catch: jest.fn() };
+    const filter = new CatchGlobalExceptionFilter(withFilters([theirs]) as never, { key: 'test-key' });
+    const response = nodeResponse();
+    const host = httpHost({}, response);
+
+    filter.catch(new Error('declined'), host);
+    expect(theirs.catch).toHaveBeenCalledTimes(1);
+
+    // The same instance registered twice: what stands between the two is asked.
+    const between = { catch: jest.fn() };
+    const twice: unknown[] = [];
+    const registeredTwice = new CatchGlobalExceptionFilter(withFilters(twice) as never, { key: 'test-key' });
+    twice.push(registeredTwice, between, registeredTwice);
+    registeredTwice.catch(new Error('declined'), httpHost({}, nodeResponse()));
+    expect(between.catch).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing about a filter in front when a later one of its own sees everything', () => {
+    const noted = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    try {
+      const catchAll = { catch: () => {} };
+      const filters: unknown[] = [];
+      const first = new CatchGlobalExceptionFilter(withFilters(filters) as never, { key: 'test-key' });
+      const second = new CatchGlobalExceptionFilter(withFilters(filters) as never, { key: 'test-key' });
+      filters.push(first, catchAll, second);
+      first.onApplicationBootstrap();
+      second.onApplicationBootstrap();
+      expect(noted).not.toHaveBeenCalled();
+
+      // Without the later one, it is said, once, and says what can be done.
+      filters.pop();
+      first.onApplicationBootstrap();
+      first.onApplicationBootstrap();
+      expect(noted).toHaveBeenCalledTimes(1);
+      expect(String(noted.mock.calls[0][0])).toContain('nothing is reported unless');
+    } finally {
+      noted.mockRestore();
+    }
+  });
+
   it('tells a client error from a server error without `instanceof`', () => {
     // Same methods, different class: what `instanceof` sees when an app has
     // two copies of @nestjs/common installed. Every 404 counted as a failure.
@@ -918,6 +1031,22 @@ describe('CatchGlobalExceptionFilter on its own', () => {
       expect(noted).toHaveBeenCalledTimes(1);
       expect(String(noted.mock.calls[0][0])).toContain('new CatchGlobalExceptionFilter(app)');
     } finally {
+      noted.mockRestore();
+    }
+  });
+
+  it('sets the tracker up with the key it was given', () => {
+    const noted = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    try {
+      const response = nodeResponse();
+      new CatchGlobalExceptionFilter('a-key-of-its-own').catch(
+        new Error('boom'),
+        httpHost({}, Object.assign(response, { headersSent: true })),
+      );
+      expect(reported().map((event) => event.key)).toEqual(['a-key-of-its-own']);
+    } finally {
+      // The key is the tracker's, not the filter's: put the tests' own back.
+      new CatchGlobalExceptionFilter('test-key');
       noted.mockRestore();
     }
   });

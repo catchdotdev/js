@@ -4,6 +4,7 @@ import {
   HttpException,
   HttpServer,
   INestApplication,
+  INestMicroservice,
   Inject,
   Logger,
   Optional,
@@ -85,11 +86,12 @@ type Settings = { getGlobalFilters(): unknown };
  */
 function settingsOf(app: unknown): Settings | undefined {
   try {
-    const { config, container } = app as {
+    const { config, applicationConfig, container } = app as {
       config?: unknown;
+      applicationConfig?: unknown;
       container?: { applicationConfig?: unknown };
     };
-    for (const found of [config, container?.applicationConfig]) {
+    for (const found of [config, applicationConfig, container?.applicationConfig]) {
       if (isObject(found) && typeof found.getGlobalFilters === 'function') {
         return found as unknown as Settings;
       }
@@ -115,6 +117,9 @@ const isStatus = (value: unknown): value is number =>
  */
 function isServerError(exception: unknown): boolean {
   if (!isObject(exception)) return true;
+  // What a microservice or a gateway throws to answer its client with an
+  // error (RpcException, WsException): the app working, as a 4xx is.
+  if (typeof exception.getError === 'function') return false;
   // An HttpException says so itself. Other errors may carry a status of their
   // own, as those made by the `http-errors` package do: a body that is too
   // large, JSON that does not parse.
@@ -399,7 +404,10 @@ export class CatchGlobalExceptionFilter extends BaseExceptionFilter {
   /** Created by Nest (an `APP_FILTER` provider), which supplies what it needs. */
   constructor();
   /** For `app.useGlobalFilters()`: `new CatchGlobalExceptionFilter(app)`. */
-  constructor(app: INestApplication | HttpServer, settings?: CatchSettings);
+  constructor(
+    app: INestApplication | INestMicroservice | HttpServer,
+    settings?: CatchSettings,
+  );
   /** Without the app, as this class was first written. See `withoutAnAdapter`. */
   constructor(key?: string, version?: string, environment?: string, url?: string);
   // Gathered (`...given`), so that the class declares no parameters. NestJS 12
@@ -415,17 +423,20 @@ export class CatchGlobalExceptionFilter extends BaseExceptionFilter {
     }
     const settings = isObject(second) ? (second as CatchSettings) : {};
     init(settings.key, settings.version, settings.environment, settings.url);
-    if (!isApp(first)) return;
-    // Where it is not to be had, the app's own filters cannot be looked at,
+    // From whatever was given: an app, or a microservice. Where they are not
+    // to be had (an adapter alone), the app's own filters cannot be looked at,
     // and this filter answers as Nest's own does.
     this.applicationConfig = settingsOf(first);
+    if (!this.applicationConfig) return;
     // Nest tells a filter it created when the app is ready. This one looks
     // for itself: once the code that is setting the app up has had its turn,
     // and again when the server starts to listen (an app set up across several
     // awaits; one that never listens is one behind a serverless handler).
     setImmediate(() => this.onApplicationBootstrap());
     try {
-      first.getHttpServer()?.once?.('listening', () => this.onApplicationBootstrap());
+      if (isApp(first)) {
+        first.getHttpServer()?.once?.('listening', () => this.onApplicationBootstrap());
+      }
     } catch {
       // Then the first look has to do.
     }
@@ -438,9 +449,12 @@ export class CatchGlobalExceptionFilter extends BaseExceptionFilter {
       // Not an HTTP request: a GraphQL resolver, say, or a microservice. There
       // Nest takes a filter that returns nothing as "not handled" and goes on
       // to answer (and log) the exception the way it does without this filter
-      // (ExternalExceptionsHandler in @nestjs/core).
+      // (ExternalExceptionsHandler in @nestjs/core). There is no status to go
+      // by out here, so what a filter of the app's own answers is the app's:
+      // it can report it itself (`reportException`).
+      if (theirs) return theirs.catch(exception, host);
       reportException(exception, host);
-      return theirs ? theirs.catch(exception, host) : undefined;
+      return undefined;
     }
 
     reportException(exception, host);
@@ -468,16 +482,18 @@ export class CatchGlobalExceptionFilter extends BaseExceptionFilter {
    */
   private displaced(exception: unknown): Filter | undefined {
     try {
+      // (If Nest ever keeps what `@Catch()` is given somewhere else, this
+      // class would not carry it here either: then nothing is handed on.)
+      if (!Array.isArray(metadataOf(CATCHES, CatchGlobalExceptionFilter))) return undefined;
       const filters = this.globalFilters();
-      const mine = filters.indexOf(this);
-      // First of them, or not among them (bound to a controller or a route):
-      // nothing was displaced.
-      if (mine <= 0 || !Array.isArray(metadataOf(CATCHES, CatchGlobalExceptionFilter))) {
-        return undefined;
-      }
-      for (let at = mine - 1; at >= 0; at--) {
+      const mine = filters.lastIndexOf(this);
+      // Not among them: bound to a controller or a route (`@UseFilters()`),
+      // where Nest asks it before every global filter. All of them were
+      // displaced.
+      const from = mine < 0 ? filters.length - 1 : mine - 1;
+      for (let at = from; at >= 0; at--) {
         const filter = filters[at];
-        if (isFilter(filter) && catches(filter, exception)) return filter;
+        if (filter !== this && isFilter(filter) && catches(filter, exception)) return filter;
       }
     } catch {
       // Then this filter answers, as Nest's own does.
@@ -500,24 +516,24 @@ export class CatchGlobalExceptionFilter extends BaseExceptionFilter {
     try {
       if (this.warnedOfTheOneInFront) return;
       const filters = this.globalFilters();
-      const mine = filters.indexOf(this);
+      const mine = filters.lastIndexOf(this);
       if (mine < 0) return;
-      const inFront = filters
-        .slice(mine + 1)
-        .find(
-          (filter): filter is Filter =>
-            isFilter(filter) &&
-            !(filter instanceof CatchGlobalExceptionFilter) &&
-            typesCaughtBy(filter).length === 0,
-        );
+      const after = filters.slice(mine + 1);
+      // Another of this package's own, registered later, sees what this one
+      // does not.
+      if (after.some((filter) => filter instanceof CatchGlobalExceptionFilter)) return;
+      const inFront = after.find(
+        (filter): filter is Filter => isFilter(filter) && typesCaughtBy(filter).length === 0,
+      );
       if (!inFront) return;
       this.warnedOfTheOneInFront = true;
       const theirs = nameOf(inFront);
       new Logger('CatchGlobalExceptionFilter').warn(
         `${theirs} was registered after this filter and catches every exception, ` +
-          'so this filter is never called and reports nothing. Register this ' +
-          'one last (app.useGlobalFilters(new CatchGlobalExceptionFilter(app)), ' +
-          `after your own), or call reportException(exception, host) from ${theirs}.`,
+          'so this filter is never called: nothing is reported unless ' +
+          `${theirs} calls reportException(exception, host). Or register this ` +
+          'one last: app.useGlobalFilters(new CatchGlobalExceptionFilter(app)), ' +
+          'after your own.',
       );
     } catch {
       // Nothing to say, then.
@@ -536,9 +552,11 @@ export class CatchGlobalExceptionFilter extends BaseExceptionFilter {
     if (!this.standIn) {
       this.standIn = new BaseExceptionFilter(standInAdapter as unknown as HttpServer);
       new Logger('CatchGlobalExceptionFilter').warn(
-        'Created without the app, so error responses are written by ' +
-          "@catch.dev/nest and not by Nest's HTTP adapter. Pass it the app " +
-          '(new CatchGlobalExceptionFilter(app)), or register it with APP_FILTER.',
+        'Has no HTTP adapter to answer through, so error responses are written ' +
+          'by @catch.dev/nest itself. Give it the app: ' +
+          'app.useGlobalFilters(new CatchGlobalExceptionFilter(app)). (If it is ' +
+          'registered with APP_FILTER, the app has a second copy of @nestjs/core ' +
+          'beside @catch.dev/nest, and Nest cannot hand it the adapter.)',
       );
     }
     return this.standIn;

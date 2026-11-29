@@ -31,7 +31,9 @@ app.useGlobalFilters(new CatchGlobalExceptionFilter(app));
 ```
 
 The second form also takes the settings, for an app that does not keep them in the
-environment: `new CatchGlobalExceptionFilter(app, { key, version, environment })`.
+environment: `new CatchGlobalExceptionFilter(app, { key, version, environment })`. It
+takes a microservice in place of the app as well
+(`microservice.useGlobalFilters(new CatchGlobalExceptionFilter(microservice))`).
 
 Installing the filter changes nothing a client sees. The filter is Nest's own: it
 extends the built-in exception filter of the NestJS you have installed, and that is
@@ -64,7 +66,9 @@ what your filters answer:
   exception on to that filter, and reports it if the request ends as a server error.
 - **Your global filters registered after it** are asked first, as Nest has it. What
   they answer never reaches this filter and is not reported. If one of them catches
-  everything, this filter is never called at all, and says so once in your log.
+  everything, this filter is never called at all, and says so once in your log. (A
+  request-scoped filter is always asked first, and one that catches everything is not
+  noticed: nothing is said.)
 
 So an app with a catch-all filter of its own registers this one last:
 
@@ -76,6 +80,11 @@ app.useGlobalFilters(new CatchGlobalExceptionFilter(app)); // after your own
 Filters made with `useGlobalFilters()` count as registered after every `APP_FILTER`
 provider, and providers in the order Nest reads your modules (the root module's
 first).
+
+The filter is meant to be global. Bound to a controller or a route with
+`@UseFilters(CatchGlobalExceptionFilter)` it is asked before every global filter, and
+hands on to yours in the same way; filters named beside it in the same `@UseFilters()`
+it cannot see.
 
 For an exception that only a filter of yours sees (one bound with `@UseFilters()`, or
 a global one registered after this one), report it from that filter:
@@ -103,9 +112,13 @@ up: `CATCH_API_KEY` in the environment, or the filter registered as well.
   Nest deals with that itself, without asking any filter.
 - WebSocket gateways. Nest does not run global filters for them.
 
-In a GraphQL resolver, and in a microservice handler of a hybrid app, the filter
-reports the error and leaves the answer to Nest, or to the global filter of yours that
-would have had it. Neither has been tried against a running server.
+Outside HTTP (a GraphQL resolver, a microservice handler) there is no status to go by.
+The filter leaves the answer to Nest and reports what was thrown, unless it is an
+`HttpException` below 500, an `RpcException` or a `WsException`: those are your app
+answering. An error that a GraphQL resolver throws on purpose (`GraphQLError`) is
+reported like any other. Where a global filter of your own would have had the
+exception, it gets it, and the report is left to it too (`reportException`). These
+paths are covered by unit tests here, not by a running GraphQL server or microservice.
 
 Tested with NestJS 10, 11 and 12, on the Fastify and on the Express adapter: each route
 of a test app is asked with the filter and without it, and the answers and the log
@@ -129,6 +142,15 @@ two forms above.
 
 `new CatchGlobalExceptionFilter(app.getHttpAdapter())` answers through the adapter, as
 Nest's own filter does, and has the same blind spot for your own global filters.
+
+## Two copies of NestJS
+
+An app can end up with a second copy of `@nestjs/core` beside this package (a linked
+package, a workspace that did not hoist). Use `new CatchGlobalExceptionFilter(app)`
+then: registered with `APP_FILTER`, Nest cannot hand the filter what it needs from the
+other copy, and it says so in your log. Your app's `HttpException`s are answered as
+what they are either way; the line Nest logs for an unexpected error comes from the
+second copy's logger, not from the one your app configured.
 
 ## License
 
