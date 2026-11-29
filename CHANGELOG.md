@@ -31,20 +31,27 @@ Node.js
   SDK. The SDK is no longer a listener for `uncaughtException`, which is what used to
   keep a crashed process running. It watches, and for a crash that nobody else listens
   for it holds the process back until the report has left (2 seconds at most), then
-  throws the error again: Node prints it and exits with code 1, or tells a worker's
+  hands the error back: Node prints it and exits with code 1, or tells a worker's
   parent. An app with its own `uncaughtException` listener decides for itself, as
   before.
 - A process manager or another crash reporter that ends a crashed process only when
   it finds no listener but its own (PM2 in cluster mode, Sentry) finds none of the
   SDK's, and goes on as it does without it. Where such a listener ends the process at
   once, as PM2's does, the SDK's report may not have left.
-- **changed** The same for an unhandled promise rejection, in Node's default mode. An
-  app that listens for `uncaughtException` gets each rejection there, as it does
-  without the SDK. With `--unhandled-rejections=warn`, `warn-with-error-code` or
-  `none`, or when the app has its own `unhandledRejection` listener, the rejection is
-  reported and the process carries on as Node has it, exit code and warnings included.
+- **changed** The SDK listens for `unhandledRejection` only while something else does,
+  and then only reports. It used to listen all the time, which kept a process running
+  through rejections that end it without the SDK. While nothing else listens, Node
+  does with a rejection what it does by itself. In its default mode that is to raise
+  it as an uncaught exception: reported and handed back like any other crash, and
+  printed by Node as it prints a rejection. An app that listens for
+  `uncaughtException` gets each rejection there, with the origin Node gives it.
+- With `--unhandled-rejections=warn` or `warn-with-error-code`, Node's warnings and its
+  exit code are Node's own, and the report is made from the warning. With `none`, Node
+  tells only the listeners: a rejection is reported when the app has one.
 - A promise library that raises `unhandledRejection` for its own promises (Bluebird,
-  Q) carries on as it does without the SDK, and the rejection is reported.
+  Q, zone.js) finds the listeners it finds without the SDK, and prints or keeps quiet
+  as it does by itself. Its rejections are reported when something listens for them.
+  The same goes for a test runner that passes a rejection on by hand (Mocha).
 - With `--unhandled-rejections=strict` a rejection ends the process, or goes to the
   app's own `uncaughtException` listener, as it does without the SDK. Reports are sent
   with Node's own http client where there is one to be had (Node 20.16 and 22.3
@@ -52,8 +59,19 @@ Node.js
   once a rejection has been raised.
 - Next.js keeps its server running through an unhandled rejection and prints it. Both
   stay as they are; the rejection is reported.
+- If a program ends by itself while the report of its crash is on its way (a shutdown
+  handler that calls `process.exit(0)`), the error is printed and the exit code is 1,
+  as the crash would have had it.
+- Left to Node, and not reported: an error thrown while the process is already
+  exiting, and a rejection in a process started with `--abort-on-uncaught-exception`.
+  An app that has taken uncaught exceptions over
+  (`process.setUncaughtExceptionCaptureCallback`) is handed every one as it comes, and
+  each is reported.
 - **changed** Only what Node itself raises is reported. An `uncaughtException` event
   that code emits by hand (`process.emit`) is left alone.
+- On Bun, which ends a process over an unhandled rejection without raising an
+  exception first, the SDK holds the rejection until its report has left, then steps
+  aside and gives it back to Bun.
 - **changed** `identify()` does nothing on a server. It used to send a `ping` event,
   which counted nobody: an event from a server has no visitor.
 - `CATCH_API_KEY`, `CATCH_VERSION`, `CATCH_ENVIRONMENT` and `CATCH_BASE_URL` are read
@@ -88,15 +106,28 @@ Browser
   installed, and that answers, through your app's HTTP adapter. It used to answer
   every error with the exception's own message (database errors, file paths) in a
   body of its own shape, and failed on the Fastify adapter.
-- **changed** Give the filter the adapter:
-  `new CatchGlobalExceptionFilter(app.getHttpAdapter())`, or register it as an
-  `APP_FILTER` provider and Nest supplies it. `new CatchGlobalExceptionFilter(key)`
-  still works: Nest's filter still decides what to answer, the package writes it, and
-  says so once in the log.
+- **changed** Give the filter the app: `new CatchGlobalExceptionFilter(app)`, or
+  register it as an `APP_FILTER` provider and Nest supplies what it needs.
+  `new CatchGlobalExceptionFilter(key)` still works: Nest's filter still decides what
+  to answer, the package writes it, and says so once in the log.
+- Global exception filters of the app's own keep answering what they answer. A filter
+  that catches everything, registered after them, is the one Nest gives every
+  exception to: the app's filters never ran. This one now hands an exception on to
+  the filter of the app that Nest would have picked without it, and reports it if the
+  request ends as a server error. Registered before a filter of the app that catches
+  everything, it is never called, and says so once in the log.
+- New `reportException(exception, host)`, to call from an exception filter of your
+  own: for what a filter bound with `@UseFilters()` answers, which no global filter
+  sees.
 - What is answered with a status below 500 is not reported. The report is made once
-  the response has finished, by the status the client got.
+  the response has finished, by the status the client got. Work that fails after the
+  client has gone is reported too. A request that comes to the filter twice (the
+  answer could not be sent) is reported once, for the exception it ended with.
 - Reports carry the declared route, not the requested address.
 - In a GraphQL resolver it reports and leaves the answer to Nest.
+- NestJS 12 no longer warns at every start about a constructor it cannot fill.
+- An app that ends up with two copies of NestJS has its `HttpException`s answered as
+  what they are, and not with 500.
 - Installs beside NestJS 11 and 12 as well as 10 (the peer range allowed 10 only), and
   names `@nestjs/core` as a peer beside `@nestjs/common`. It is tested against all
   three, on the Fastify and on the Express adapter, by asking each route of the same
