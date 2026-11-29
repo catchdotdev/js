@@ -92,6 +92,12 @@ class CatchDevFacade {
     if (opts.debug !== undefined) this.debugEnabled = opts.debug;
     if (opts.onFeedbackSent) this.feedbackSent = opts.onFeedbackSent;
 
+    // SSR: record config but never touch the DOM. The launcher mounts on the client.
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+    // Said in the browser only, where reports are sent from. On a server a path
+    // on the page's own site cannot be judged (there is no page), and the
+    // warning was printed for the very setup the README gives.
     if (!isAllowedEndpoint(this.endpoint) && typeof console !== 'undefined') {
       // A mistake in the app's setup, said once and out loud: every send would fail.
       // eslint-disable-next-line no-console
@@ -99,9 +105,6 @@ class CatchDevFacade {
         '[CatchDev] The endpoint must use https (http is accepted for localhost only). Reports will not be sent.',
       );
     }
-
-    // SSR: record config but never touch the DOM. The launcher mounts on the client.
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
     this.installUi();
   }
 

@@ -3,35 +3,50 @@
 export const DEFAULT_ENDPOINT = 'https://api.catch.dev';
 
 /**
- * A report carries the access key and a picture of the user's screen, so it goes
- * over https. Plain http is accepted for this machine only (a backend under
- * development on localhost).
+ * The address reports go to for this endpoint, in full, or undefined when it
+ * is not one they may go to.
+ *
+ * A report carries the access key and a picture of the user's screen, so it
+ * goes over https. Plain http is accepted for this machine only (a backend
+ * under development on localhost).
+ *
+ * The address that is judged here is the address that is fetched: the caller
+ * sends to what this returns, never to the endpoint as it was given. A path
+ * handed to `fetch` as it is resolves against the document's base address,
+ * which a `<base>` element moves (the app's own, or markup somebody managed
+ * to inject), to a site this rule never looked at.
  */
-export function isAllowedEndpoint(endpoint: string): boolean {
+export function resolveEndpoint(endpoint: string): string | undefined {
   let url: URL;
   try {
     if (/^\/(?!\/)/.test(endpoint)) {
-      // A path on the page's own site ("/feedback-proxy"): judged as the address
-      // it resolves to. Only what starts with one slash counts as a path:
-      // "api.example.com" is a host someone left the scheme off, and taken as a
-      // path it would send reports to a folder beside the page.
-      if (typeof window === 'undefined' || !window.location) return false;
+      // A path on the page's own site ("/feedback-proxy"). Only what starts
+      // with one slash counts as a path: "api.example.com" is a host someone
+      // left the scheme off, and taken as a path it would send reports to a
+      // folder beside the page.
+      if (typeof window === 'undefined' || !window.location) return undefined;
       url = new URL(endpoint, window.location.origin);
     } else {
       url = new URL(endpoint);
     }
   } catch {
-    return false;
+    return undefined;
   }
-  if (url.protocol === 'https:') return true;
-  if (url.protocol !== 'http:') return false;
   const host = url.hostname;
-  return (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host === '[::1]' ||
-    /^127(\.\d{1,3}){3}$/.test(host)
-  );
+  const allowed =
+    url.protocol === 'https:' ||
+    (url.protocol === 'http:' &&
+      (host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        host === '[::1]' ||
+        /^127(\.\d{1,3}){3}$/.test(host)));
+  if (!allowed) return undefined;
+  return url.origin + url.pathname.replace(/\/+$/, '');
+}
+
+/** Whether reports may be sent to this endpoint. See {@link resolveEndpoint}. */
+export function isAllowedEndpoint(endpoint: string): boolean {
+  return resolveEndpoint(endpoint) !== undefined;
 }
 
 export interface FeedbackUser {

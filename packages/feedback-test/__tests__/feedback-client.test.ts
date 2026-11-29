@@ -137,13 +137,52 @@ describe('sendReport', () => {
     expect(isAllowedEndpoint('/feedback-proxy')).toBe(true);
   });
 
-  it('sends to a path on the page\'s own site', async () => {
+  it('sends to a path on the page\'s own site, as the full address that was judged', async () => {
     const fetchMock = jest.fn().mockResolvedValue(ok('fb_proxy'));
     global.fetch = fetchMock as unknown as typeof fetch;
 
     await sendReport(report(), { ...config, endpoint: '/feedback-proxy/' });
 
-    expect(fetchMock.mock.calls[0][0]).toBe('/feedback-proxy/api/v1/feedback/report');
+    // This test page is http://localhost. Not the path as it was given: fetch
+    // resolves a path against the document's base address, see the next test.
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://localhost/feedback-proxy/api/v1/feedback/report',
+    );
+  });
+
+  it('is not moved to another site by a <base> element on the page', async () => {
+    // The rule looked at the page's own address; fetch, given the bare path,
+    // would have resolved it against this one. On an https page that sends the
+    // access key and the screenshot to whatever host the element names.
+    const base = document.createElement('base');
+    base.href = 'https://files.example.test/assets/';
+    document.head.appendChild(base);
+    try {
+      expect(new URL('/feedback-proxy', document.baseURI).origin).toBe(
+        'https://files.example.test',
+      );
+      const fetchMock = jest.fn().mockResolvedValue(ok('fb_base'));
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      await sendReport(report(), { ...config, endpoint: '/feedback-proxy' });
+
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        'http://localhost/feedback-proxy/api/v1/feedback/report',
+      );
+    } finally {
+      base.remove();
+    }
+  });
+
+  it('leaves the query and the fragment of an endpoint out of the address', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(ok('fb_query'));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await sendReport(report(), { ...config, endpoint: 'https://api.example.com/ingest/?a=1#b' });
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://api.example.com/ingest/api/v1/feedback/report',
+    );
   });
 
   it('allows a slow connection the time to upload a large screenshot', () => {

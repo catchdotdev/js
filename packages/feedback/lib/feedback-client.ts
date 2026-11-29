@@ -1,6 +1,6 @@
 import {
   Err,
-  isAllowedEndpoint,
+  resolveEndpoint,
   type CatchDevError,
   type Configuration,
 } from './config';
@@ -80,14 +80,15 @@ export async function sendReport(
   config: Configuration,
   cancelled?: AbortSignal,
 ): Promise<SendOutcome> {
-  if (!isAllowedEndpoint(config.endpoint)) {
+  const base = resolveEndpoint(config.endpoint);
+  if (base === undefined) {
     throw new FeedbackError(
       Err.transport(
         new Error('The endpoint must use https (http is accepted for localhost only)'),
       ),
     );
   }
-  const url = config.endpoint.replace(/\/+$/, '') + REPORT_PATH;
+  const url = base + REPORT_PATH;
   const headers = { 'x-access-token': config.apiKey };
   // Rebuild the body per attempt — a consumed FormData stream can't be replayed.
   return perform(url, headers, () => toFormData(report), 1, attemptTimeoutMs(report), cancelled);

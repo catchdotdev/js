@@ -276,6 +276,35 @@ test('is not redirected by markup injected into the page', async ({ page }) => {
   ]);
 });
 
+test('sends to a path on the page\'s own site, whatever the page\'s base address is', async ({
+  page,
+}) => {
+  const destinations: { url: string; token: string | null }[] = [];
+  await page.route('**/api/v1/feedback/report', async (route) => {
+    destinations.push({
+      url: route.request().url(),
+      token: route.request().headers()['x-access-token'] ?? null,
+    });
+    await route.fulfill({ status: 200, body: '{"id":"fb_base"}' });
+  });
+
+  await page.goto('/feedback-test/test-base.html');
+  // The page really is in the state that moved the report: a path given to
+  // fetch as it is would go to the other host.
+  expect(
+    await page.evaluate(() => new URL('/feedback-proxy', document.baseURI).origin),
+  ).toBe('http://files.example.test');
+
+  await page.click(SEL.launcher);
+  await page.fill(SEL.message, 'Where does this go?');
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+
+  expect(destinations).toEqual([
+    { url: 'http://localhost:3031/feedback-proxy/api/v1/feedback/report', token: 'test-key' },
+  ]);
+});
+
 test('sending again from the same reporter is the same report, not a second one', async ({
   page,
 }) => {

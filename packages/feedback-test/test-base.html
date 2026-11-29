@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CatchDev Feedback — a page with a base address elsewhere</title>
+    <script
+      src="http://localhost:3031/feedback/dist/feedback.iife.js"
+      data-key="test-key"
+      data-url="/feedback-proxy"
+    ></script>
+    <!-- What a page may have for its own reasons (assets on another host), and
+         what someone who can inject markup, but not script, could add: from here
+         on a path resolves against this address, not the page's. -->
+    <base href="http://files.example.test/assets/" />
+  </head>
+  <body>
+    <h1>Feedback e2e harness</h1>
+  </body>
+</html>

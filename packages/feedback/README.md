@@ -61,7 +61,7 @@ CatchDev.onFeedbackSent = (r) => console.log(r);
 
 | option | default | notes |
 | --- | --- | --- |
-| `endpoint` | `https://api.catch.dev` | override for self-hosted / local: a full `https://` address, or a path on your own site that starts with `/` (`/feedback-proxy`). Plain `http` is accepted for `localhost` only |
+| `endpoint` | `https://api.catch.dev` | override for self-hosted / local: a full `https://` address, or a path on your own site that starts with `/` (`/feedback-proxy`), which is sent to as your site's own address whatever a `<base>` element says. Plain `http` is accepted for `localhost` only |
 | `environment` | — | tag reports with an environment name |
 | `appVersion` / `appBuild` | — | your release version (no reliable web source) |
 | `user` | — | `{ id?, email? }` |
