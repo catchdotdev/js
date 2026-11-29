@@ -1,7 +1,7 @@
 // A NestJS app as `nest new` sets one up: TypeScript compiled to CommonJS.
 import 'reflect-metadata';
 import { createRequire } from 'node:module';
-import { Controller, Get, Module } from '@nestjs/common';
+import { Controller, Get, Module, NotFoundException } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import {
   FastifyAdapter,
@@ -15,6 +15,11 @@ class AppController {
   boom() {
     throw new Error('thrown in a CommonJS Nest app');
   }
+
+  @Get('/missing')
+  missing() {
+    throw new NotFoundException('No such thing');
+  }
 }
 
 @Module({ controllers: [AppController] })
@@ -27,7 +32,7 @@ async function main() {
     { logger: false },
   );
   app.useGlobalFilters(
-    new CatchGlobalExceptionFilter(app.getHttpAdapter(), {
+    new CatchGlobalExceptionFilter(app, {
       key: 'test-key',
       version: '1.0.0',
       environment: 'test',
@@ -38,9 +43,11 @@ async function main() {
   await app.getHttpAdapter().getInstance().ready();
 
   const response = await app.inject({ method: 'GET', url: '/boom' });
+  const missing = await app.inject({ method: 'GET', url: '/missing' });
   // The report is sent without holding the response up: give it a moment.
   await new Promise((resolve) => setTimeout(resolve, 500));
-  // The filter's NestJS is the app's own: an installed package has no other.
+  // Whether the filter's NestJS is the app's own: an installed package has no
+  // other, and a second test gives it one.
   const forTheFilter = createRequire(require.resolve('@catch.dev/nest'));
   console.log(
     JSON.stringify({
@@ -50,6 +57,7 @@ async function main() {
         forTheFilter.resolve('@nestjs/core') === require.resolve('@nestjs/core'),
       status: response.statusCode,
       body: response.json(),
+      missing: missing.statusCode,
     }),
   );
   await app.close();

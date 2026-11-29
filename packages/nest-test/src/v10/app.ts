@@ -2,8 +2,11 @@ import { createRequire } from 'node:module';
 import { APP_FILTER, NestFactory } from '@nestjs/core';
 import * as nest from '@nestjs/common';
 import {
+  ArgumentsHost,
   BadRequestException,
+  Catch,
   Controller,
+  ExceptionFilter,
   ForbiddenException,
   Get,
   Header,
@@ -16,10 +19,11 @@ import {
   NotFoundException,
   Res,
   Type,
+  UseFilters,
 } from '@nestjs/common';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import { FastifyAdapter } from '@nestjs/platform-fastify';
-import { CatchGlobalExceptionFilter } from '@catch.dev/nest';
+import { CatchGlobalExceptionFilter, reportException } from '@catch.dev/nest';
 
 // The text of an error the app never meant to show anyone.
 export const SECRET_ERROR_TEXT =
@@ -34,8 +38,84 @@ function httpError(status: number, message: string, expose: boolean): Error {
   return Object.assign(new Error(message), { status, statusCode: status, expose });
 }
 
+/** Answer from a filter, on either platform. */
+function answer(host: ArgumentsHost, status: number, body: unknown): void {
+  const response = host.switchToHttp().getResponse();
+  if (typeof response.code === 'function') response.code(status).send(body);
+  else response.status(status).json(body);
+}
+
+// Exception filters of the app's own, as apps have them.
+
+/** An error of the app's, which it answers itself. */
+export class PaymentDeclined extends Error {}
+
+/** For one kind of exception. */
+@Catch(PaymentDeclined)
+export class PaymentFilter implements ExceptionFilter {
+  catch(_exception: PaymentDeclined, host: ArgumentsHost) {
+    answer(host, 402, { error: 'payment declined' });
+  }
+}
+
+/** For every exception: the app's own shape for an error. */
+@Catch()
+export class EnvelopeFilter implements ExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost) {
+    const status = exception instanceof HttpException ? exception.getStatus() : 500;
+    answer(host, status, { ok: false, status });
+  }
+}
+
+/** Bound to one route. Nest asks it before any global filter. */
+@Catch()
+class MaintenanceFilter implements ExceptionFilter {
+  catch(_exception: unknown, host: ArgumentsHost) {
+    answer(host, 503, { error: 'down for maintenance' });
+  }
+}
+
+/** The same, telling catch.dev about what it answers. */
+@Catch()
+class ReportingMaintenanceFilter implements ExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost) {
+    reportException(exception, host);
+    answer(host, 503, { error: 'down for maintenance' });
+  }
+}
+
 @Controller()
 export class AppController {
+  @Get('/pay')
+  getPay() {
+    throw new PaymentDeclined('card expired');
+  }
+
+  @Get('/maintenance')
+  @UseFilters(MaintenanceFilter)
+  getMaintenance() {
+    throw new Error('the upgrade is still running');
+  }
+
+  @Get('/maintenance-reported/:part')
+  @UseFilters(ReportingMaintenanceFilter)
+  getMaintenanceReported() {
+    throw new Error('the upgrade is still running');
+  }
+
+  // Work that fails after the client has stopped waiting for it.
+  @Get('/slow-failure')
+  async getSlowFailure() {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    throw new Error('the database timed out');
+  }
+
+  @Get('/slow-missing')
+  async getSlowMissing() {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    throw new NotFoundException('gone by the time it was looked for');
+  }
+
   @Get('/fake-error')
   getFakeError() {
     throw new HttpException(
@@ -217,20 +297,37 @@ export function middlewareLoads(platform: Platform): boolean {
 /**
  * How the filter is put into the app:
  * - `plain`: not at all. What Nest answers on its own, to compare against.
- * - `adapter`: `app.useGlobalFilters(new CatchGlobalExceptionFilter(app.getHttpAdapter()))`.
+ * - `app`: `app.useGlobalFilters(new CatchGlobalExceptionFilter(app))`.
+ * - `adapter`: the same, given only `app.getHttpAdapter()`.
  * - `provider`: an `APP_FILTER` provider in a module, created by Nest.
- * - `bare`: `new CatchGlobalExceptionFilter(key)`, with no adapter.
+ * - `bare`: `new CatchGlobalExceptionFilter(key)`, with neither.
  */
-export type Style = 'plain' | 'adapter' | 'provider' | 'bare';
+export type Style = 'plain' | 'app' | 'adapter' | 'provider' | 'bare';
 
-/** The same module with the filter registered as a provider. */
-function withProvider(base: Type<unknown>): Type<unknown> {
+/**
+ * Global filters of the app's own, beside this package's:
+ * - `filters`: one for one kind of exception, or that one and one for all.
+ * - `as`: how the app registers them.
+ * - `ours`: whether this package's filter is registered before or after them.
+ */
+export type Own = {
+  filters: 'for-one-kind' | 'for-all';
+  as: 'provider' | 'global';
+  ours: 'first' | 'last';
+};
+
+const ownFilters = (own: Own): Type<ExceptionFilter>[] =>
+  // The one for everything first, as an app has it: Nest asks the last first.
+  own.filters === 'for-all' ? [EnvelopeFilter, PaymentFilter] : [PaymentFilter];
+
+/** A module around the app's, with global filters as providers, in this order. */
+function withProviders(base: Type<unknown>, filters: Type<unknown>[]): Type<unknown> {
   @Module({
     imports: [base],
-    providers: [{ provide: APP_FILTER, useClass: CatchGlobalExceptionFilter }],
+    providers: filters.map((useClass) => ({ provide: APP_FILTER, useClass })),
   })
-  class WithFilter {}
-  return WithFilter;
+  class WithFilters {}
+  return WithFilters;
 }
 
 /** How often the slow hook of an app has run (see `slowHook` below). */
@@ -242,27 +339,55 @@ export const hookRuns = new WeakMap<INestApplication, { count: number }>();
  * With `slowHook`, a Fastify app gets an `onSend` hook that takes 20 ms, as a
  * session store or a compression plugin does: a reply is then still on its
  * way a turn of the event loop after it was sent.
+ *
+ * With `own`, the app has global exception filters of its own.
  */
 async function bootstrap(
-  style: Style = 'adapter',
+  style: Style = 'app',
   platform: Platform = 'fastify',
-  { slowHook = false }: { slowHook?: boolean } = {},
+  { slowHook = false, own }: { slowHook?: boolean; own?: Own } = {},
 ): Promise<INestApplication> {
   const base: Type<unknown> = middlewareLoads(platform)
     ? AppModule
     : AppModuleWithoutMiddleware;
+
+  // The filters Nest creates, in the order they are registered.
+  const providers: Type<unknown>[] = own?.as === 'provider' ? ownFilters(own) : [];
+  if (style === 'provider') {
+    if (own?.ours === 'last') providers.push(CatchGlobalExceptionFilter);
+    else providers.unshift(CatchGlobalExceptionFilter);
+  }
   const app = await NestFactory.create(
-    style === 'provider' ? withProvider(base) : base,
+    providers.length > 0 ? withProviders(base, providers) : base,
     platform === 'fastify' ? new FastifyAdapter() : new ExpressAdapter(),
     { logger: false },
   );
-  if (style === 'adapter') {
-    app.useGlobalFilters(
-      new CatchGlobalExceptionFilter(app.getHttpAdapter(), { key: 'test-key' }),
-    );
-  } else if (style === 'bare') {
-    app.useGlobalFilters(new CatchGlobalExceptionFilter('test-key'));
+
+  // And the ones made with `new`, which Nest asks before any of those.
+  const ours = () => {
+    if (style === 'app') {
+      app.useGlobalFilters(new CatchGlobalExceptionFilter(app, { key: 'test-key' }));
+    } else if (style === 'adapter') {
+      app.useGlobalFilters(
+        new CatchGlobalExceptionFilter(app.getHttpAdapter(), { key: 'test-key' }),
+      );
+    } else if (style === 'bare') {
+      app.useGlobalFilters(new CatchGlobalExceptionFilter('test-key'));
+    }
+  };
+  const theirs = () => {
+    if (own?.as === 'global') {
+      app.useGlobalFilters(...ownFilters(own).map((Filter) => new Filter()));
+    }
+  };
+  if (own?.ours === 'first') {
+    ours();
+    theirs();
+  } else {
+    theirs();
+    ours();
   }
+
   if (slowHook && platform === 'fastify') {
     const runs = { count: 0 };
     hookRuns.set(app, runs);

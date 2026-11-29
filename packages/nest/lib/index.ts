@@ -1,5 +1,14 @@
-import { ArgumentsHost, Catch, HttpServer, Logger } from '@nestjs/common';
-import { BaseExceptionFilter } from '@nestjs/core';
+import {
+  ArgumentsHost,
+  Catch,
+  HttpException,
+  HttpServer,
+  INestApplication,
+  Inject,
+  Logger,
+  Optional,
+} from '@nestjs/common';
+import { ApplicationConfig, BaseExceptionFilter } from '@nestjs/core';
 import { init, log } from '@catch.dev/core';
 
 // A global exception filter that reports server errors to catch.dev.
@@ -21,8 +30,16 @@ import { init, log } from '@catch.dev/core';
 // on its way and the request got a second one. What Nest answers, and how its
 // adapters write it, differs between its versions in more ways than a copy
 // can keep up with.
+//
+// It must not replace the app's own filters either. Nest gives an exception
+// to one filter: of the global ones, the last registered that catches it. A
+// filter that catches everything, registered after the app's own, is that one
+// every time, and the app's filters never run: a 402 the app answers for a
+// declined payment became Nest's 500. So this filter looks for the global
+// filter of the app's that Nest would have picked without it, and when there
+// is one, that filter answers (see `displaced`).
 
-/** The settings `init` takes, for the form of the constructor that is given the adapter. */
+/** The settings `init` takes, for the form of the constructor that is given the app. */
 export type CatchSettings = {
   key?: string;
   version?: string;
@@ -38,6 +55,50 @@ const isAdapter = (value: unknown): value is HttpServer =>
   isObject(value) &&
   typeof value.reply === 'function' &&
   typeof value.isHeadersSent === 'function';
+
+const isApp = (value: unknown): value is INestApplication =>
+  isObject(value) &&
+  typeof value.getHttpAdapter === 'function' &&
+  typeof value.get === 'function';
+
+/** The HTTP adapter in what the constructor was given: the app, or the adapter itself. */
+function adapterIn(given: unknown): HttpServer | undefined {
+  if (isAdapter(given)) return given;
+  if (!isApp(given)) return undefined;
+  try {
+    const adapter = given.getHttpAdapter();
+    return isAdapter(adapter) ? adapter : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+type Settings = { getGlobalFilters(): unknown };
+
+/**
+ * The app's settings, which hold its global filters.
+ *
+ * Read as properties and never asked for with `app.get()`. A call on the app
+ * that throws is caught by Nest itself, which then ends the process (its
+ * `abortOnError`): in an app with two copies of NestJS the class this package
+ * would ask for is not the app's, and asking ended the app as it started.
+ */
+function settingsOf(app: unknown): Settings | undefined {
+  try {
+    const { config, container } = app as {
+      config?: unknown;
+      container?: { applicationConfig?: unknown };
+    };
+    for (const found of [config, container?.applicationConfig]) {
+      if (isObject(found) && typeof found.getGlobalFilters === 'function') {
+        return found as unknown as Settings;
+      }
+    }
+  } catch {
+    // Not to be had: see where this is used.
+  }
+  return undefined;
+}
 
 /** A status a server can send. */
 const isStatus = (value: unknown): value is number =>
@@ -102,6 +163,175 @@ function report(exception: unknown, meta: Record<string, string>): void {
   void log(message, '', undefined, undefined, error, meta);
 }
 
+// The responses being watched, each with the exception it will be reported
+// for. A request can come to a filter twice: when the answer to its exception
+// could not be sent (a hook failed), the failure is a second exception for the
+// same request. It is still one request, and what it ends with is the answer
+// to the second.
+const watched = new WeakMap<object, { exception: unknown; meta: Record<string, string> }>();
+
+/**
+ * Report the exception if the request ends as a server error. Decided when
+ * the response is finished and not before: by then the status is the one the
+ * client got, whoever wrote it and however long that took.
+ */
+function reportByTheAnswer(
+  exception: unknown,
+  response: unknown,
+  meta: Record<string, string>,
+): void {
+  const raw = rawOf(response);
+  if (!isObject(raw) || typeof raw.once !== 'function') {
+    // Nothing that says how the request ends.
+    if (isServerError(exception)) report(exception, meta);
+    return;
+  }
+  const already = watched.get(raw);
+  if (already) {
+    already.exception = exception;
+    return;
+  }
+  const request = { exception, meta };
+  watched.set(raw, request);
+
+  if (raw.headersSent === true) {
+    // The response had begun before the error: a stream that failed
+    // half-way. Whatever status it began with, the request failed.
+    report(exception, meta);
+    return;
+  }
+  if (raw.destroyed === true) {
+    // The client went away while the request was being worked on, and the
+    // response is closed already: it will not say so a second time. The work
+    // failed all the same.
+    if (isServerError(exception)) report(exception, meta);
+    return;
+  }
+
+  const events = raw as unknown as {
+    once(event: string, listener: () => void): void;
+    removeListener(event: string, listener: () => void): void;
+  };
+  let over = false;
+  const ended = (): void => {
+    if (over) return;
+    over = true;
+    events.removeListener('finish', ended);
+    events.removeListener('close', ended);
+    // Closed with nothing sent: the client went away before the answer.
+    const serverError =
+      raw.headersSent === true && isStatus(raw.statusCode)
+        ? raw.statusCode >= 500
+        : isServerError(request.exception);
+    if (serverError) report(request.exception, request.meta);
+  };
+  events.once('finish', ended);
+  events.once('close', ended);
+}
+
+// Outside HTTP there is no response to tell one request from the next. An
+// exception is reported once, whoever reports it.
+const reportedOutsideHttp = new WeakSet<object>();
+
+/**
+ * Report an exception from an exception filter of your own.
+ *
+ * Nest gives an exception to one filter. One that a filter of yours answers
+ * is not seen by `CatchGlobalExceptionFilter` when yours is bound to a
+ * controller or a route (`@UseFilters()`), or is a global filter registered
+ * after it. Call this from your filter's `catch`, before or after it answers:
+ * the exception is reported if the request ends as a server error, exactly as
+ * the filter in this package would report it, and once however many filters
+ * call this for the same request.
+ */
+export function reportException(exception: unknown, host: ArgumentsHost): void {
+  try {
+    if (host.getType() !== 'http') {
+      if (isObject(exception)) {
+        if (reportedOutsideHttp.has(exception)) return;
+        reportedOutsideHttp.add(exception);
+      }
+      if (isServerError(exception)) report(exception, {});
+      return;
+    }
+    const http = host.switchToHttp();
+    reportByTheAnswer(exception, http.getResponse(), routeOf(http.getRequest()));
+  } catch {
+    // Reporting an error must not become one.
+  }
+}
+
+// Where `@Catch()` keeps the exception types a filter was declared for
+// (FILTER_CATCH_EXCEPTIONS in @nestjs/common, which does not export it).
+const CATCHES = '__filterCatchExceptions__';
+
+type Filter = { catch(exception: unknown, host: ArgumentsHost): unknown };
+
+const isFilter = (value: unknown): value is Filter =>
+  isObject(value) && typeof value.catch === 'function';
+
+const metadataOf = (key: string, target: object): unknown =>
+  (
+    Reflect as unknown as { getMetadata?: (key: string, target: object) => unknown }
+  ).getMetadata?.(key, target);
+
+/**
+ * The exception types a filter catches, as Nest reads them: those given to
+ * `@Catch()`, and none (which means every exception) for a filter declared
+ * with `@Catch()` alone or without it.
+ */
+function typesCaughtBy(filter: object): unknown[] {
+  const declared = Object.getPrototypeOf(filter)?.constructor;
+  const types = typeof declared === 'function' ? metadataOf(CATCHES, declared) : undefined;
+  return Array.isArray(types) ? types : [];
+}
+
+/** Nest's own test for whether a filter is the one for an exception. */
+const catches = (filter: object, exception: unknown): boolean => {
+  const types = typesCaughtBy(filter);
+  return (
+    types.length === 0 ||
+    types.some((type) => typeof type === 'function' && exception instanceof type)
+  );
+};
+
+const nameOf = (filter: object): string =>
+  Object.getPrototypeOf(filter)?.constructor?.name || 'A filter';
+
+/**
+ * An HttpException of another copy of @nestjs/common than the one this
+ * package has loaded, as one of this copy's.
+ *
+ * Nest's filter tells an HttpException by `instanceof`. In an app that ends up
+ * with two copies of NestJS (a linked package, a workspace that did not hoist),
+ * the app's exceptions are instances of the other copy's class, and this
+ * package's copy of the filter would answer every one of them, a 404 included,
+ * with 500.
+ */
+function asOwn(exception: unknown): unknown {
+  if (exception instanceof HttpException || !isObject(exception)) return exception;
+  const { getStatus, getResponse } = exception;
+  if (typeof getStatus !== 'function' || typeof getResponse !== 'function') return exception;
+  try {
+    // Another class of that name in what it inherits from: not just any object
+    // with these two methods, which Nest answers as the unknown error it is.
+    let foreign = false;
+    for (
+      let prototype = Object.getPrototypeOf(exception);
+      prototype && !foreign;
+      prototype = Object.getPrototypeOf(prototype)
+    ) {
+      foreign = prototype.constructor?.name === 'HttpException';
+    }
+    if (!foreign) return exception;
+    const status = getStatus.call(exception);
+    if (!isStatus(status)) return exception;
+    return new HttpException(getResponse.call(exception), status, { cause: exception });
+  } catch {
+    return exception;
+  }
+}
+
 /**
  * What stands in for the app's HTTP adapter when the filter was given none
  * (see `withoutAnAdapter`). It writes an answer the way the Express and
@@ -157,124 +387,158 @@ const standInAdapter = {
 
 @Catch()
 export class CatchGlobalExceptionFilter extends BaseExceptionFilter {
-  // The responses already being watched. A failed answer can bring a request
-  // back to the filter a second time: it is still one request.
-  private readonly watched = new WeakSet<object>();
-  private standIn?: BaseExceptionFilter;
+  // The app's settings, which hold its global filters. From Nest for a filter
+  // it creates, and from the app for one created with `new`.
+  @Optional()
+  @Inject(ApplicationConfig)
+  private applicationConfig?: Settings;
 
-  /** Created by Nest (an `APP_FILTER` provider), which supplies the adapter. */
+  private standIn?: BaseExceptionFilter;
+  private warnedOfTheOneInFront = false;
+
+  /** Created by Nest (an `APP_FILTER` provider), which supplies what it needs. */
   constructor();
-  /** For `app.useGlobalFilters()`: `new CatchGlobalExceptionFilter(app.getHttpAdapter())`. */
-  constructor(adapter: HttpServer, settings?: CatchSettings);
-  /** Without the adapter, as this class was first written. See `withoutAnAdapter`. */
+  /** For `app.useGlobalFilters()`: `new CatchGlobalExceptionFilter(app)`. */
+  constructor(app: INestApplication | HttpServer, settings?: CatchSettings);
+  /** Without the app, as this class was first written. See `withoutAnAdapter`. */
   constructor(key?: string, version?: string, environment?: string, url?: string);
-  constructor(
-    first?: HttpServer | string,
-    second?: CatchSettings | string,
-    environment?: string,
-    url?: string,
-  ) {
-    super(isAdapter(first) ? first : undefined);
-    if (isAdapter(first)) {
-      const settings = isObject(second) ? (second as CatchSettings) : {};
-      init(settings.key, settings.version, settings.environment, settings.url);
-    } else {
-      init(
-        typeof first === 'string' ? first : undefined,
-        typeof second === 'string' ? second : undefined,
-        environment,
-        url,
-      );
+  // Gathered (`...given`), so that the class declares no parameters. NestJS 12
+  // counts the ones a constructor declares and, finding nothing that says what
+  // to inject for them, warns in the app's log at every start.
+  constructor(...given: unknown[]) {
+    super(adapterIn(given[0]));
+    const [first, second, environment, url] = given;
+    const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
+    if (typeof first === 'string' || first === undefined) {
+      init(first, text(second), text(environment), text(url));
+      return;
+    }
+    const settings = isObject(second) ? (second as CatchSettings) : {};
+    init(settings.key, settings.version, settings.environment, settings.url);
+    if (!isApp(first)) return;
+    // Where it is not to be had, the app's own filters cannot be looked at,
+    // and this filter answers as Nest's own does.
+    this.applicationConfig = settingsOf(first);
+    // Nest tells a filter it created when the app is ready. This one looks
+    // for itself: once the code that is setting the app up has had its turn,
+    // and again when the server starts to listen (an app set up across several
+    // awaits; one that never listens is one behind a serverless handler).
+    setImmediate(() => this.onApplicationBootstrap());
+    try {
+      first.getHttpServer()?.once?.('listening', () => this.onApplicationBootstrap());
+    } catch {
+      // Then the first look has to do.
     }
   }
 
-  catch(exception: unknown, host: ArgumentsHost): void {
+  catch(exception: unknown, host: ArgumentsHost): unknown {
+    const theirs = this.displaced(exception);
+
     if (host.getType() !== 'http') {
-      // Not an HTTP request: a GraphQL resolver, say. There Nest takes a
-      // filter that returns nothing as "not handled" and goes on to answer
-      // (and log) the exception the way it does without this filter
+      // Not an HTTP request: a GraphQL resolver, say, or a microservice. There
+      // Nest takes a filter that returns nothing as "not handled" and goes on
+      // to answer (and log) the exception the way it does without this filter
       // (ExternalExceptionsHandler in @nestjs/core).
-      if (isServerError(exception)) report(exception, {});
-      return;
+      reportException(exception, host);
+      return theirs ? theirs.catch(exception, host) : undefined;
     }
 
-    const http = host.switchToHttp();
-    this.reportByTheAnswer(exception, http.getResponse(), routeOf(http.getRequest()));
+    reportException(exception, host);
+    // A filter of the app's own that Nest would have given this exception to.
+    if (theirs) return theirs.catch(exception, host);
 
     // Nest's own filter answers. If it throws (an adapter can, for a body it
     // cannot send), so it does without this filter, and Nest takes it from
     // there.
+    const answered = asOwn(exception);
     if (this.applicationRef ?? this.httpAdapterHost?.httpAdapter) {
-      super.catch(exception, host);
-    } else {
-      this.withoutAnAdapter().catch(exception, host);
+      return super.catch(answered, host);
     }
+    return this.withoutAnAdapter().catch(answered, host);
   }
 
   /**
-   * Report the exception if the request ends as a server error. Decided when
-   * the response is finished and not before: by then the status is the one the
-   * client got, whoever wrote it and however long that took.
+   * The global filter of the app's own that Nest would have given this
+   * exception to, had this filter not been registered after it.
+   *
+   * Nest keeps the global filters in the order they were registered and asks
+   * them last to first: the first that catches the exception gets it. This
+   * filter catches every exception, so the ones registered before it are never
+   * asked. They are asked here instead, the same way.
    */
-  private reportByTheAnswer(
-    exception: unknown,
-    response: unknown,
-    meta: Record<string, string>,
-  ): void {
-    const raw = rawOf(response);
-    if (isObject(raw)) {
-      if (this.watched.has(raw)) return;
-      this.watched.add(raw);
+  private displaced(exception: unknown): Filter | undefined {
+    try {
+      const filters = this.globalFilters();
+      const mine = filters.indexOf(this);
+      // First of them, or not among them (bound to a controller or a route):
+      // nothing was displaced.
+      if (mine <= 0 || !Array.isArray(metadataOf(CATCHES, CatchGlobalExceptionFilter))) {
+        return undefined;
+      }
+      for (let at = mine - 1; at >= 0; at--) {
+        const filter = filters[at];
+        if (isFilter(filter) && catches(filter, exception)) return filter;
+      }
+    } catch {
+      // Then this filter answers, as Nest's own does.
     }
-    if (!isObject(raw) || typeof raw.once !== 'function') {
-      // Nothing that says how the request ends.
-      if (isServerError(exception)) report(exception, meta);
-      return;
-    }
-    if (raw.headersSent === true) {
-      // The response had begun before the error: a stream that failed
-      // half-way. Whatever status it began with, the request failed.
-      report(exception, meta);
-      return;
-    }
+    return undefined;
+  }
 
-    const events = raw as unknown as {
-      once(event: string, listener: () => void): void;
-      removeListener(event: string, listener: () => void): void;
-    };
-    let over = false;
-    const ended = (): void => {
-      if (over) return;
-      over = true;
-      events.removeListener('finish', ended);
-      events.removeListener('close', ended);
-      // Closed with nothing sent: the client went away before the answer.
-      const serverError =
-        raw.headersSent === true && isStatus(raw.statusCode)
-          ? raw.statusCode >= 500
-          : isServerError(exception);
-      if (serverError) report(exception, meta);
-    };
-    events.once('finish', ended);
-    events.once('close', ended);
+  private globalFilters(): unknown[] {
+    const filters = this.applicationConfig?.getGlobalFilters();
+    return Array.isArray(filters) ? filters : [];
   }
 
   /**
-   * The filter was created with `new` and not given the app's HTTP adapter, so
-   * Nest's own filter has nothing to answer through. It is given a stand-in
-   * that writes the answer itself. The answer is still what Nest decided; how
-   * it is written can differ from the real adapter in details (the headers of
-   * a route that had set its own Content-Type, and a warning the adapters
-   * log), which is why this is said once in the app's log.
+   * Called when the app is ready. A global filter that catches everything and
+   * was registered after this one is given every exception: this one is never
+   * called, and reports nothing. That is said once in the app's log, because
+   * nothing else would show it.
+   */
+  onApplicationBootstrap(): void {
+    try {
+      if (this.warnedOfTheOneInFront) return;
+      const filters = this.globalFilters();
+      const mine = filters.indexOf(this);
+      if (mine < 0) return;
+      const inFront = filters
+        .slice(mine + 1)
+        .find(
+          (filter): filter is Filter =>
+            isFilter(filter) &&
+            !(filter instanceof CatchGlobalExceptionFilter) &&
+            typesCaughtBy(filter).length === 0,
+        );
+      if (!inFront) return;
+      this.warnedOfTheOneInFront = true;
+      const theirs = nameOf(inFront);
+      new Logger('CatchGlobalExceptionFilter').warn(
+        `${theirs} was registered after this filter and catches every exception, ` +
+          'so this filter is never called and reports nothing. Register this ' +
+          'one last (app.useGlobalFilters(new CatchGlobalExceptionFilter(app)), ' +
+          `after your own), or call reportException(exception, host) from ${theirs}.`,
+      );
+    } catch {
+      // Nothing to say, then.
+    }
+  }
+
+  /**
+   * The filter was created with `new` and not given the app, so Nest's own
+   * filter has nothing to answer through. It is given a stand-in that writes
+   * the answer itself. The answer is still what Nest decided; how it is
+   * written can differ from the real adapter in details (the headers of a
+   * route that had set its own Content-Type, and a warning the adapters log),
+   * which is why this is said once in the app's log.
    */
   private withoutAnAdapter(): BaseExceptionFilter {
     if (!this.standIn) {
       this.standIn = new BaseExceptionFilter(standInAdapter as unknown as HttpServer);
       new Logger('CatchGlobalExceptionFilter').warn(
-        'Created without the HTTP adapter, so error responses are written by ' +
-          "@catch.dev/nest and not by Nest's adapter. Pass it the adapter " +
-          '(new CatchGlobalExceptionFilter(app.getHttpAdapter())), or register ' +
-          'it with APP_FILTER.',
+        'Created without the app, so error responses are written by ' +
+          "@catch.dev/nest and not by Nest's HTTP adapter. Pass it the app " +
+          '(new CatchGlobalExceptionFilter(app)), or register it with APP_FILTER.',
       );
     }
     return this.standIn;

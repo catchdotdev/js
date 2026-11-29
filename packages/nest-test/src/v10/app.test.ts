@@ -9,7 +9,9 @@ import {
   jest,
 } from '@jest/globals';
 import { EventEmitter } from 'node:events';
+import http from 'node:http';
 import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
 import {
   ArgumentsHost,
   INestApplication,
@@ -18,8 +20,9 @@ import {
 } from '@nestjs/common';
 import fetchMock from 'fetch-mock';
 import request from 'supertest';
-import { CatchGlobalExceptionFilter } from '@catch.dev/nest';
+import { CatchGlobalExceptionFilter, reportException } from '@catch.dev/nest';
 import bootstrap, {
+  Own,
   Platform,
   SECRET_ERROR_TEXT,
   Style,
@@ -34,6 +37,20 @@ const major = (version: string) => version.replace(/^[^\d]*/, '').split('.')[0];
 // A filter that Nest creates itself is given no key: it comes from here, as it
 // does in an app.
 process.env.CATCH_API_KEY = 'test-key';
+
+// The tracker sends at most 120 events a minute, and these tests report more
+// than that between them: past the limit, a test that expects a report gets
+// none. So each test runs in a minute of its own, as the tracker's clock has it.
+const clock = Date.now.bind(Date);
+let minute = 0;
+beforeEach(() => {
+  minute += 1;
+  const ahead = minute * 61 * 1000;
+  jest.spyOn(Date, 'now').mockImplementation(() => clock() + ahead);
+});
+afterEach(() => {
+  (Date.now as unknown as { mockRestore?: () => void }).mockRestore?.();
+});
 
 /** The events sent to catch.dev since the last reset. */
 function reported(): any[] {
@@ -72,7 +89,14 @@ async function ask(app: INestApplication, platform: Platform, url: string): Prom
       length: response.headers['content-length'] !== undefined,
     };
   }
-  const response = await request(app.getHttpServer())
+  // Listening on this machine's own address, and not left to supertest, which
+  // takes a port on every address for each request: where some other program
+  // holds that port on 127.0.0.1, the request goes to it instead.
+  const server = app.getHttpServer();
+  if (!server.listening) {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  }
+  const response = await request(server)
     .get(url)
     .buffer(true)
     .parse((incoming, done) => {
@@ -110,9 +134,9 @@ describe('this run', () => {
 // the filter has the app's HTTP adapter, so the answer is Nest's own filter
 // writing through Nest's own adapter, and nothing about it may differ.
 const WITH_THE_ADAPTER: Array<[Platform, Style]> = [
-  ['fastify', 'adapter'],
+  ['fastify', 'app'],
   ['fastify', 'provider'],
-  ['express', 'adapter'],
+  ['express', 'app'],
   ['express', 'provider'],
 ];
 
@@ -207,6 +231,35 @@ describe.each(WITH_THE_ADAPTER)(
       expect(deprecations(warned)).toEqual([]);
     }
 
+    it("says nothing in the app's log when the app starts", async () => {
+      // NestJS 12 warns about a class it creates whose constructor declares
+      // parameters it has no way to fill. This filter's did: a warning in
+      // every app's log, at every start.
+      const noted = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      try {
+        const started = await bootstrap(style, platform);
+        await started.close();
+        expect(noted.mock.calls.map((call: unknown[]) => String(call[0]))).toEqual([]);
+        expect(logged).not.toHaveBeenCalled();
+        expect(CatchGlobalExceptionFilter.length).toBe(0);
+      } finally {
+        noted.mockRestore();
+      }
+    });
+
+    it("answers through the app's own HTTP adapter", async () => {
+      // And not through this package's stand-in for one, which writes most
+      // answers the same way: nothing else here would tell the two apart.
+      const replied = jest.spyOn(app.getHttpAdapter(), 'reply');
+      try {
+        await ask(app, platform, '/boom');
+        await ask(app, platform, '/missing');
+        expect(replied).toHaveBeenCalledTimes(2);
+      } finally {
+        replied.mockRestore();
+      }
+    });
+
     it('never sends the text of an unexpected error to the client, and does report it', async () => {
       const response = await ask(app, platform, '/boom');
       await settled();
@@ -264,7 +317,7 @@ describe.each(WITH_THE_ADAPTER)(
 // sent, when a hook takes its time (a session store, compression). A filter
 // that looked then to see whether Nest had answered, found that it had not,
 // and answered again: one 404 was enough to end the server.
-describe.each<Style>(['adapter', 'provider', 'bare'])(
+describe.each<Style>(['app', 'adapter', 'provider', 'bare'])(
   'beside a Fastify hook that takes its time (registered as %s)',
   (style) => {
     let app: INestApplication;
@@ -387,6 +440,164 @@ describe.each<Platform>(['fastify', 'express'])(
   },
 );
 
+// Nest gives an exception to one filter: of the global ones, the last
+// registered that catches it. A filter that catches everything and is
+// registered after the app's own is that one every time. The app's filters
+// never ran: the 402 it answers for a declined payment became Nest's 500.
+//
+// Each arrangement is an app with filters of its own, with this package's
+// filter and without it. Nothing about the answers may differ.
+const ARRANGEMENTS: Array<[string, Style, Own]> = [];
+for (const filters of ['for-one-kind', 'for-all'] as const) {
+  ARRANGEMENTS.push(
+    [`theirs (${filters}) as providers, ours after them with new`, 'app', { filters, as: 'provider', ours: 'last' }],
+    [`theirs (${filters}) as providers, ours the last provider`, 'provider', { filters, as: 'provider', ours: 'last' }],
+    [`theirs (${filters}) as providers, ours the first provider`, 'provider', { filters, as: 'provider', ours: 'first' }],
+    [`theirs (${filters}) with new, ours after them`, 'app', { filters, as: 'global', ours: 'last' }],
+    [`theirs (${filters}) with new, ours before them`, 'app', { filters, as: 'global', ours: 'first' }],
+    [`theirs (${filters}) with new, ours a provider`, 'provider', { filters, as: 'global', ours: 'first' }],
+  );
+}
+
+describe.each<Platform>(['fastify', 'express'])(
+  "beside the app's own exception filters (%s)",
+  (platform) => {
+    let logged: ReturnType<typeof jest.spyOn>;
+    let noted: ReturnType<typeof jest.spyOn>;
+
+    beforeEach(() => {
+      fetchMock.mockGlobal();
+      fetchMock.post(INGEST, 200);
+      logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+      noted = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    });
+
+    afterEach(async () => {
+      await settled();
+      fetchMock.hardReset();
+      logged.mockRestore();
+      noted.mockRestore();
+    });
+
+    it.each(ARRANGEMENTS)('%s: every answer is the one the app gives without it', async (_name, style, own) => {
+      const app = await bootstrap(style, platform, { own });
+      const plain = await bootstrap('plain', platform, { own });
+      try {
+        const answeredByTheApp: number[] = [];
+        for (const url of ['/pay', '/boom', '/missing', '/users/7', '/fake-error', '/no-such-route', '/maintenance']) {
+          const expected = await ask(plain, platform, url);
+          const expectedLog = logged.mock.calls.map((call: unknown[]) => call[0]);
+          logged.mockClear();
+          fetchMock.clearHistory();
+
+          const actual = await ask(app, platform, url);
+          await settled();
+
+          expect({ url, ...actual }).toEqual({ url, ...expected });
+          expect(logged.mock.calls.map((call: unknown[]) => call[0])).toEqual(expectedLog);
+          logged.mockClear();
+          answeredByTheApp.push(expected.status);
+
+          // What is reported depends on who is asked first. Registered after
+          // the app's filters, this one sees every exception that reaches the
+          // global filters, and reports the ones that end as server errors,
+          // whoever answered. Registered before them, it sees what they leave.
+          const routeFilterAnswers = url === '/maintenance';
+          const theirsTakeEverything = own.filters === 'for-all';
+          const seen = !routeFilterAnswers && (own.ours === 'last' || !theirsTakeEverything);
+          expect(reported()).toHaveLength(seen && expected.status >= 500 ? 1 : 0);
+        }
+        // The app's own answers, to be sure of what was compared.
+        expect(answeredByTheApp[0]).toBe(402);
+        expect(answeredByTheApp[6]).toBe(503);
+      } finally {
+        await app.close();
+        await plain.close();
+      }
+    });
+
+    it('says so, once, when a filter of the app catches everything in front of it', async () => {
+      // Then this filter is never called and reports nothing, and nothing else
+      // would show that.
+      const app = await bootstrap('provider', platform, {
+        own: { filters: 'for-all', as: 'global', ours: 'first' },
+      });
+      try {
+        const said = noted.mock.calls.map((call: unknown[]) => String(call[0]));
+        expect(said).toHaveLength(1);
+        expect(said[0]).toContain('EnvelopeFilter was registered after this filter');
+        expect(said[0]).toContain('reportException(exception, host)');
+      } finally {
+        await app.close();
+      }
+
+      // Nothing to say where the app's filters leave it the rest, or where it
+      // is asked first.
+      noted.mockClear();
+      for (const own of [
+        { filters: 'for-one-kind', as: 'global', ours: 'first' },
+        { filters: 'for-all', as: 'provider', ours: 'last' },
+      ] as Own[]) {
+        const quiet = await bootstrap('provider', platform, { own });
+        await quiet.close();
+      }
+      expect(noted).not.toHaveBeenCalled();
+    });
+
+    it("reports what a route's own filter answers, when that filter says so", async () => {
+      const app = await bootstrap('app', platform);
+      try {
+        // A filter bound to a route is asked before any global one.
+        expect((await ask(app, platform, '/maintenance')).status).toBe(503);
+        await settled();
+        expect(reported()).toHaveLength(0);
+
+        // With `reportException(exception, host)` in its `catch`.
+        const response = await ask(app, platform, '/maintenance-reported/billing?token=secret-token');
+        await settled();
+        expect(response.status).toBe(503);
+        const events = reported();
+        expect(events.map((event) => event.message)).toEqual(['the upgrade is still running']);
+        expect(events[0].meta).toMatchObject({ method: 'GET', route: '/maintenance-reported/:part' });
+        expect(JSON.stringify(events[0])).not.toContain('secret-token');
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('reports work that failed after the client had gone', async () => {
+      // The response is closed by then, and says so only once: a filter that
+      // waited to hear how the request ended waited for good.
+      const app = await bootstrap('app', platform);
+      await app.listen(0, '127.0.0.1');
+      const { port } = app.getHttpServer().address() as AddressInfo;
+      /** Ask, and stop waiting before the answer. */
+      const abandon = (path: string) =>
+        new Promise<void>((resolve) => {
+          const going = http.get({ host: '127.0.0.1', port, path, agent: false });
+          going.on('error', () => {});
+          setTimeout(() => {
+            going.destroy();
+            resolve();
+          }, 50);
+        });
+      try {
+        await abandon('/slow-failure');
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        expect(reported().map((event) => event.message)).toEqual(['the database timed out']);
+
+        // What would have been a 404 is not a failure, client or no client.
+        fetchMock.clearHistory();
+        await abandon('/slow-missing');
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        expect(reported()).toHaveLength(0);
+      } finally {
+        await app.close();
+      }
+    });
+  },
+);
+
 describe('CatchGlobalExceptionFilter on its own', () => {
   let logged: ReturnType<typeof jest.spyOn>;
 
@@ -463,6 +674,8 @@ describe('CatchGlobalExceptionFilter on its own', () => {
 
     expect(reported()).toHaveLength(1);
     expect(reported()[0].meta).toMatchObject({ method: 'POST', route: '/orders/:id' });
+    // Nothing is left on the response.
+    expect(response.listenerCount('finish') + response.listenerCount('close')).toBe(0);
 
     // An answer below 500 is the app working: not reported, whatever was thrown.
     fetchMock.clearHistory();
@@ -518,17 +731,92 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     expect(reported()).toHaveLength(1);
   });
 
-  it('reports once for a request that comes back to it a second time', () => {
-    // What happens when the first answer could not be sent.
+  it('reports a request that comes back to it once, for the exception it ended with', () => {
+    // What happens when the first answer could not be sent: a hook failed on
+    // the way out, and that failure is what the client got a 500 for. The
+    // report used to name the first exception, a 404 here.
     const filter = withAdapter(adapter({ answers: false }));
     const response = nodeResponse();
-    filter.catch(new Error('first time'), httpHost({}, response));
-    filter.catch(new Error('second time'), httpHost({}, response));
+    filter.catch(new NotFoundException('first time'), httpHost({}, response));
+    filter.catch(new Error('the hook failed'), httpHost({}, response));
     response.statusCode = 500;
     response.headersSent = true;
     response.emit('finish');
 
-    expect(reported().map((event) => event.message)).toEqual(['first time']);
+    expect(reported().map((event) => event.message)).toEqual(['the hook failed']);
+  });
+
+  it('reports at once for a response that is closed already', () => {
+    const gone = Object.assign(nodeResponse(), { destroyed: true });
+    withAdapter(adapter({ answers: false })).catch(new Error('too late'), httpHost({}, gone));
+    expect(reported().map((event) => event.message)).toEqual(['too late']);
+
+    fetchMock.clearHistory();
+    const turnedDown = Object.assign(nodeResponse(), { destroyed: true });
+    withAdapter(adapter({ answers: false })).catch(new NotFoundException(), httpHost({}, turnedDown));
+    expect(reported()).toHaveLength(0);
+  });
+
+  it("answers an HttpException of another copy of NestJS as what it is", () => {
+    // What an app with two copies of @nestjs/common throws, to the copy this
+    // package loaded: the same class by name and by its methods, and not an
+    // `instanceof`. Nest's filter answered every one of them with 500.
+    class HttpException extends Error {
+      getStatus() {
+        return 404;
+      }
+      getResponse() {
+        return { statusCode: 404, message: 'No such thing', error: 'Not Found' };
+      }
+    }
+    class NotFound extends HttpException {}
+    const http = adapter();
+    const response = nodeResponse();
+    withAdapter(http).catch(new NotFound('No such thing'), httpHost({}, response));
+
+    expect(http.reply).toHaveBeenCalledWith(
+      response,
+      { statusCode: 404, message: 'No such thing', error: 'Not Found' },
+      404,
+    );
+    response.emit('finish');
+    expect(reported()).toHaveLength(0);
+
+    // Anything else that happens to have those two methods is to Nest an
+    // unknown error, with this package or without.
+    const other = adapter();
+    const lookalike = { getStatus: () => 404, getResponse: () => 'Not Found' };
+    withAdapter(other).catch(lookalike, httpHost({}, nodeResponse()));
+    expect(other.reply).toHaveBeenCalledWith(
+      expect.anything(),
+      { statusCode: 500, message: 'Internal server error' },
+      500,
+    );
+  });
+
+  it('reports for a filter of the app, once for a request however many ask', () => {
+    const response = nodeResponse();
+    const host = httpHost({ method: 'GET', route: { path: '/orders/:id' } }, response);
+    const failure = new Error('answered by the app');
+    reportException(failure, host);
+    reportException(failure, host);
+    withAdapter(adapter()).catch(failure, host);
+    response.emit('finish');
+
+    expect(reported().map((event) => event.message)).toEqual(['answered by the app']);
+    expect(reported()[0].meta).toMatchObject({ method: 'GET', route: '/orders/:id' });
+
+    // Outside HTTP, by the exception alone, and still once.
+    fetchMock.clearHistory();
+    const graphqlHost = { getType: () => 'graphql' } as unknown as ArgumentsHost;
+    const resolver = new Error('resolver failed');
+    reportException(resolver, graphqlHost);
+    withAdapter(adapter()).catch(resolver, graphqlHost);
+    reportException(new NotFoundException(), graphqlHost);
+    expect(reported().map((event) => event.message)).toEqual(['resolver failed']);
+
+    // Whatever it is handed, it does not throw into the app's filter.
+    expect(() => reportException(new Error('x'), {} as ArgumentsHost)).not.toThrow();
   });
 
   it("reads the route under Fastify's current name for it, and not the deprecated one", () => {
@@ -628,7 +916,7 @@ describe('CatchGlobalExceptionFilter on its own', () => {
         message: 'Internal server error',
       });
       expect(noted).toHaveBeenCalledTimes(1);
-      expect(String(noted.mock.calls[0][0])).toContain('app.getHttpAdapter()');
+      expect(String(noted.mock.calls[0][0])).toContain('new CatchGlobalExceptionFilter(app)');
     } finally {
       noted.mockRestore();
     }
