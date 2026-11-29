@@ -32,8 +32,9 @@ app.useGlobalFilters(new CatchGlobalExceptionFilter(app));
 
 The second form also takes the settings, for an app that does not keep them in the
 environment: `new CatchGlobalExceptionFilter(app, { key, version, environment })`. It
-takes a microservice in place of the app as well
-(`microservice.useGlobalFilters(new CatchGlobalExceptionFilter(microservice))`).
+takes a microservice made with `NestFactory.createMicroservice()` in place of the app
+as well (`microservice.useGlobalFilters(new CatchGlobalExceptionFilter(microservice))`).
+For a microservice connected to an HTTP app, see [Outside HTTP](#outside-http).
 
 Installing the filter changes nothing a client sees. The filter is Nest's own: it
 extends the built-in exception filter of the NestJS you have installed, and that is
@@ -83,8 +84,10 @@ first).
 
 The filter is meant to be global. Bound to a controller or a route with
 `@UseFilters(CatchGlobalExceptionFilter)` it is asked before every global filter, and
-hands on to yours in the same way; filters named beside it in the same `@UseFilters()`
-it cannot see.
+hands on to yours in the same way. The other filters bound with `@UseFilters()` it
+cannot see, and it answers in the place of those Nest asks after it: the ones named
+before it in the same `@UseFilters()`, and, bound to a route, the ones bound to that
+route's controller.
 
 For an exception that only a filter of yours sees (one bound with `@UseFilters()`, or
 a global one registered after this one), report it from that filter:
@@ -110,20 +113,47 @@ up: `CATCH_API_KEY` in the environment, or the filter registered as well.
 - An exception that a filter of your own answers, as above.
 - A file or stream that fails after Nest has started sending it (`StreamableFile`):
   Nest deals with that itself, without asking any filter.
-- WebSocket gateways. Nest does not run global filters for them.
+- WebSocket gateways, and a microservice connected to an HTTP app without
+  `inheritAppConfig`: see below.
 
-Outside HTTP (a GraphQL resolver, a microservice handler) there is no status to go by.
-The filter leaves the answer to Nest and reports what was thrown, unless it is an
-`HttpException` below 500, an `RpcException` or a `WsException`: those are your app
-answering. An error that a GraphQL resolver throws on purpose (`GraphQLError`) is
-reported like any other. Where a global filter of your own would have had the
-exception, it gets it, and the report is left to it too (`reportException`). These
-paths are covered by unit tests here, not by a running GraphQL server or microservice.
+## Outside HTTP
 
-Tested with NestJS 10, 11 and 12, on the Fastify and on the Express adapter: each route
-of a test app is asked with the filter and without it, and the answers and the log
-compared; the same again for apps with global filters of their own, in each order of
-registering them.
+In a microservice handler or a GraphQL resolver there is no status to go by. The filter
+leaves the answer to Nest and reports what was thrown, unless it is an `RpcException`,
+a `WsException` or an `HttpException` below 500: those are your app answering. An error
+that a GraphQL resolver throws on purpose (`GraphQLError`) is reported like any other.
+
+Where a global filter of your own would have had the exception, it gets it, as for
+HTTP. What a filter declared for that kind of exception answers
+(`@Catch(PaymentDeclined)`) is your app answering, and is not reported. What a filter
+that catches everything answers is reported as above. `reportException` in a filter of
+your own reports either.
+
+**A microservice connected to an HTTP app** (`app.connectMicroservice()`) has global
+filters of its own, as Nest has it: the app's are not asked, this one included, and
+nothing its handlers throw is reported. Connected with `inheritAppConfig` it shares the
+app's global filters, this one among them:
+
+```ts
+app.connectMicroservice({ transport: Transport.TCP }, { inheritAppConfig: true });
+```
+
+Bound to a microservice's controller with `@UseFilters()` in such an app, the filter
+reports and hands on to no global filter: it cannot tell whether the microservice
+shares the app's.
+
+**WebSocket gateways.** Nest runs no global filters for them, and takes whichever
+filter is bound to a gateway as the answer. Do not bind this one there: the client
+would no longer be sent its `exception` event. Report from a filter of your own that
+extends Nest's `BaseWsExceptionFilter`, with `reportException`.
+
+## Tested with
+
+NestJS 10, 11 and 12, on the Fastify and on the Express adapter: each route of a test
+app is asked with the filter and without it, and the answers and the log compared; the
+same again for apps with global filters of their own, in each order of registering
+them, and for a microservice (TCP) by itself and beside an HTTP app. GraphQL and
+gateways are covered by unit tests only.
 
 It loads with `require()` (what `nest new` sets up) and with `import`, on Node 18 or
 later. It needs `@nestjs/core` beside `@nestjs/common`, as every Nest app has.

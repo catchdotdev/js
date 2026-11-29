@@ -115,18 +115,23 @@ const isStatus = (value: unknown): value is number =>
  * app that ends up with two copies of @nestjs/common, every 404 would
  * otherwise count as a server error.
  */
-function isServerError(exception: unknown): boolean {
+function isServerError(exception: unknown, http: boolean): boolean {
   if (!isObject(exception)) return true;
   // What a microservice or a gateway throws to answer its client with an
   // error (RpcException, WsException): the app working, as a 4xx is.
   if (typeof exception.getError === 'function') return false;
-  // An HttpException says so itself. Other errors may carry a status of their
-  // own, as those made by the `http-errors` package do: a body that is too
-  // large, JSON that does not parse.
-  const status =
-    typeof exception.getStatus === 'function'
-      ? (exception.getStatus as () => unknown)()
-      : (exception.statusCode ?? exception.status);
+  // An HttpException says so itself.
+  if (typeof exception.getStatus === 'function') {
+    const status = (exception.getStatus as () => unknown)();
+    return !(isStatus(status) && status < 500);
+  }
+  // Other errors may carry a status of their own, as those made by the
+  // `http-errors` package do (a body that is too large, JSON that does not
+  // parse), and Nest answers an HTTP request by it. Only there: a handler
+  // outside HTTP that fails with another service's 404 has failed (Nest
+  // answers "Internal server error"), whatever status the error carries.
+  if (!http) return true;
+  const status = exception.statusCode;
   return !(isStatus(status) && status < 500);
 }
 
@@ -188,7 +193,7 @@ function reportByTheAnswer(
   const raw = rawOf(response);
   if (!isObject(raw) || typeof raw.once !== 'function') {
     // Nothing that says how the request ends.
-    if (isServerError(exception)) report(exception, meta);
+    if (isServerError(exception, true)) report(exception, meta);
     return;
   }
   const already = watched.get(raw);
@@ -209,7 +214,7 @@ function reportByTheAnswer(
     // The client went away while the request was being worked on, and the
     // response is closed already: it will not say so a second time. The work
     // failed all the same.
-    if (isServerError(exception)) report(exception, meta);
+    if (isServerError(exception, true)) report(exception, meta);
     return;
   }
 
@@ -227,7 +232,7 @@ function reportByTheAnswer(
     const serverError =
       raw.headersSent === true && isStatus(raw.statusCode)
         ? raw.statusCode >= 500
-        : isServerError(request.exception);
+        : isServerError(request.exception, true);
     if (serverError) report(request.exception, request.meta);
   };
   events.once('finish', ended);
@@ -256,7 +261,7 @@ export function reportException(exception: unknown, host: ArgumentsHost): void {
         if (reportedOutsideHttp.has(exception)) return;
         reportedOutsideHttp.add(exception);
       }
-      if (isServerError(exception)) report(exception, {});
+      if (isServerError(exception, false)) report(exception, {});
       return;
     }
     const http = host.switchToHttp();
@@ -443,18 +448,25 @@ export class CatchGlobalExceptionFilter extends BaseExceptionFilter {
   }
 
   catch(exception: unknown, host: ArgumentsHost): unknown {
-    const theirs = this.displaced(exception);
+    const theirs = this.displaced(exception, host);
 
     if (host.getType() !== 'http') {
       // Not an HTTP request: a GraphQL resolver, say, or a microservice. There
       // Nest takes a filter that returns nothing as "not handled" and goes on
       // to answer (and log) the exception the way it does without this filter
-      // (ExternalExceptionsHandler in @nestjs/core). There is no status to go
-      // by out here, so what a filter of the app's own answers is the app's:
-      // it can report it itself (`reportException`).
-      if (theirs) return theirs.catch(exception, host);
+      // (ExternalExceptionsHandler in @nestjs/core, RpcExceptionsHandler in
+      // @nestjs/microservices). Not so for a WebSocket gateway, where any
+      // filter counts as the answer: the README says not to bind this one to
+      // a gateway.
+      //
+      // There is no status to go by out here. What a filter of the app's own
+      // answers that was declared for this kind of exception is the app
+      // answering, as a 4xx is, and is left to it (`reportException`). A
+      // filter that catches everything says nothing about this exception: it
+      // is reported for what was thrown, as it is when Nest answers it.
+      if (theirs && typesCaughtBy(theirs).length > 0) return theirs.catch(exception, host);
       reportException(exception, host);
-      return undefined;
+      return theirs ? theirs.catch(exception, host) : undefined;
     }
 
     reportException(exception, host);
@@ -480,7 +492,7 @@ export class CatchGlobalExceptionFilter extends BaseExceptionFilter {
    * filter catches every exception, so the ones registered before it are never
    * asked. They are asked here instead, the same way.
    */
-  private displaced(exception: unknown): Filter | undefined {
+  private displaced(exception: unknown, host: ArgumentsHost): Filter | undefined {
     try {
       // (If Nest ever keeps what `@Catch()` is given somewhere else, this
       // class would not carry it here either: then nothing is handed on.)
@@ -489,7 +501,8 @@ export class CatchGlobalExceptionFilter extends BaseExceptionFilter {
       const mine = filters.lastIndexOf(this);
       // Not among them: bound to a controller or a route (`@UseFilters()`),
       // where Nest asks it before every global filter. All of them were
-      // displaced.
+      // displaced, if they are the ones Nest would have gone on to ask.
+      if (mine < 0 && !this.globalFiltersComeNext(host)) return undefined;
       const from = mine < 0 ? filters.length - 1 : mine - 1;
       for (let at = from; at >= 0; at--) {
         const filter = filters[at];
@@ -504,6 +517,27 @@ export class CatchGlobalExceptionFilter extends BaseExceptionFilter {
   private globalFilters(): unknown[] {
     const filters = this.applicationConfig?.getGlobalFilters();
     return Array.isArray(filters) ? filters : [];
+  }
+
+  /**
+   * For this filter where it is not one of the global filters it knows of:
+   * whether those are the ones Nest goes on to ask after it.
+   *
+   * For an HTTP request and a GraphQL resolver they are. A WebSocket gateway
+   * is given no global filters at all. A microservice has global filters of
+   * its own, unless it was connected to an app and told to share the app's
+   * (`inheritAppConfig`), and nothing in here says which. Without an HTTP
+   * adapter there is no app it could be connected to: the filters known here
+   * are the microservice's. With one they are the HTTP app's, and handed a
+   * microservice's exception, a filter written for HTTP fails
+   * (`response.status is not a function`; with NestJS 10 the process ended
+   * over it). Then nothing is handed on.
+   */
+  private globalFiltersComeNext(host: ArgumentsHost): boolean {
+    const type: string = host.getType();
+    if (type === 'ws') return false;
+    if (type === 'rpc') return !(this.applicationRef ?? this.httpAdapterHost?.httpAdapter);
+    return true;
   }
 
   /**

@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import {
   ArgumentsHost,
+  Catch,
   INestApplication,
   Logger,
   NotFoundException,
@@ -22,10 +23,14 @@ import fetchMock from 'fetch-mock';
 import request from 'supertest';
 import { CatchGlobalExceptionFilter, reportException } from '@catch.dev/nest';
 import bootstrap, {
+  Answer,
   Own,
+  PATTERNS,
   Platform,
+  RpcSetUp,
   SECRET_ERROR_TEXT,
   Style,
+  bootstrapRpc,
   hookRuns,
   middlewareLoads,
 } from './app';
@@ -564,16 +569,23 @@ describe.each<Platform>(['fastify', 'express'])(
         await app.close();
       }
 
-      // One that listens before the turn is over is told by the server.
+      // An app that registers its own filter turns later (there are awaits in
+      // its `main`) had nothing in front at the first look. It is told when
+      // the server starts to listen.
       noted.mockClear();
       const listening = await bootstrap('app', platform, {
         own: { filters: 'for-all', as: 'global', ours: 'first' },
+        acrossTurns: true,
       });
       try {
-        noted.mockClear();
+        await settled();
+        expect(noted).not.toHaveBeenCalled();
         await listening.listen(0, '127.0.0.1');
         await settled();
-        expect(noted.mock.calls.length).toBeLessThanOrEqual(1);
+        expect(noted).toHaveBeenCalledTimes(1);
+        expect(String(noted.mock.calls[0][0])).toContain(
+          'EnvelopeFilter was registered after this filter',
+        );
       } finally {
         await listening.close();
       }
@@ -632,6 +644,130 @@ describe.each<Platform>(['fastify', 'express'])(
     });
   },
 );
+
+// A microservice (over TCP), by itself and beside an HTTP app. Nest asks the
+// global filters of the settings a microservice runs with, and those are the
+// HTTP app's only when it was connected with `inheritAppConfig`.
+describe('in a microservice', () => {
+  let logged: ReturnType<typeof jest.spyOn>;
+
+  beforeEach(() => {
+    fetchMock.mockGlobal();
+    fetchMock.post(INGEST, 200);
+    logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    await settled();
+    fetchMock.hardReset();
+    logged.mockRestore();
+  });
+
+  /**
+   * Send to every handler of the microservice, with this package's filter and
+   * without it. Every answer and every line in the log must be the same. Says
+   * what was reported for each handler.
+   */
+  async function compare(setUp: RpcSetUp): Promise<Record<string, string[]>> {
+    const app = await bootstrapRpc(setUp);
+    const plain = await bootstrapRpc({ ...setUp, ours: 'none' });
+    const reportedFor: Record<string, string[]> = {};
+    const answers: Record<string, Answer> = {};
+    try {
+      for (const pattern of PATTERNS) {
+        const expected = await plain.send(pattern);
+        await settled();
+        const expectedLog = logged.mock.calls.map((call: unknown[]) => call[0]);
+        logged.mockClear();
+        fetchMock.clearHistory();
+
+        const actual = await app.send(pattern);
+        await settled();
+
+        expect({ pattern, answer: actual }).toEqual({ pattern, answer: expected });
+        expect(logged.mock.calls.map((call: unknown[]) => call[0])).toEqual(expectedLog);
+        logged.mockClear();
+        reportedFor[pattern] = reported().map((event) => event.message);
+        answers[pattern] = expected;
+      }
+    } finally {
+      await app.close();
+      await plain.close();
+    }
+    // To be sure of what was compared: a handler that works, and one that fails.
+    expect(answers.fine).toEqual({ ok: 'fine' });
+    expect(answers.boom).not.toEqual('no answer');
+    expect(answers.boom).not.toHaveProperty('ok');
+    return reportedFor;
+  }
+
+  /** What a handler's failure is reported as, where nothing of the app's answers it. */
+  const failures = {
+    fine: [],
+    boom: ['the handler failed'],
+    // Thrown to answer the client: the app working.
+    declined: [],
+    pay: ['card expired'],
+    // An error that carries a 404 from somewhere else is still this handler failing.
+    upstream: ['Request failed with status code 404'],
+  };
+
+  it('by itself: answers as Nest does, and reports what its handlers fail with', async () => {
+    expect(await compare({ beside: 'nothing', ours: 'global' })).toEqual(failures);
+  });
+
+  it("by itself, after its own filters: they answer, and what one for everything answers is reported", async () => {
+    // What the app answers with a filter of its own for that kind of
+    // exception is the app answering, as a 4xx is.
+    expect(await compare({ beside: 'nothing', ours: 'global', own: 'for-one-kind' })).toEqual({
+      ...failures,
+      pay: [],
+    });
+
+    // A filter for everything says nothing about any one exception. This is
+    // the order the README asks for, and nothing was reported in it.
+    expect(await compare({ beside: 'nothing', ours: 'global', own: 'for-all' })).toEqual({
+      ...failures,
+      pay: [],
+    });
+  });
+
+  it("by itself, bound to the controller: hands on to the microservice's own filters", async () => {
+    expect(await compare({ beside: 'nothing', ours: 'bound', own: 'for-one-kind' })).toEqual({
+      ...failures,
+      pay: [],
+    });
+  });
+
+  it('beside an HTTP app, bound to its controller: the HTTP filters are not asked', async () => {
+    // Bound with @UseFilters() it is not one of the global filters it knows
+    // of, which here are the HTTP app's. The microservice has its own (none),
+    // so Nest goes on to ask nobody. Handed on to the app's filter for HTTP,
+    // every exception failed in there (`response.status is not a function`):
+    // the client got no answer, and with NestJS 10 the process ended.
+    expect(await compare({ beside: 'http', ours: 'bound' })).toEqual(failures);
+  });
+
+  it("beside an HTTP app, as a global filter of the app's: the microservice does not ask it", async () => {
+    // As Nest has it, and as the README says: nothing is reported.
+    expect(await compare({ beside: 'http', ours: 'global' })).toEqual({
+      fine: [],
+      boom: [],
+      declined: [],
+      pay: [],
+      upstream: [],
+    });
+  });
+
+  it("beside an HTTP app whose filters it shares: asked, hands on, and reports", async () => {
+    expect(await compare({ beside: 'http, sharing its filters', ours: 'global' })).toEqual(
+      failures,
+    );
+    expect(
+      await compare({ beside: 'http, sharing its filters', ours: 'global', own: 'for-all' }),
+    ).toEqual({ ...failures, pay: [] });
+  });
+});
 
 describe('CatchGlobalExceptionFilter on its own', () => {
   let logged: ReturnType<typeof jest.spyOn>;
@@ -751,6 +887,22 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     );
     turnedDown.emit('close');
     expect(reported()).toHaveLength(0);
+
+    // An error that carries a status of its own, as body parsers throw, would
+    // have been answered by it. Nest goes by `statusCode` alone: an error with
+    // a bare `status` (what an HTTP client throws for another service's 404)
+    // would have been a 500.
+    for (const error of [
+      Object.assign(new Error('request entity too large'), { statusCode: 413, status: 413 }),
+      Object.assign(new Error('Request failed with status code 404'), { status: 404 }),
+    ]) {
+      const response = nodeResponse();
+      withAdapter(adapter({ answers: false })).catch(error, httpHost({}, response));
+      response.emit('close');
+    }
+    expect(reported().map((event) => event.message)).toEqual([
+      'Request failed with status code 404',
+    ]);
   });
 
   it('ends a response that has already begun, without writing to it, and reports', () => {
@@ -906,26 +1058,92 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     container: { applicationConfig: { getGlobalFilters: () => filters } },
   });
 
-  it("hands on to the app's own filter outside HTTP, and leaves the report to it", () => {
+  it("hands on to the app's own filter outside HTTP, and reports what no filter was written for", () => {
     // Given a microservice (which has no HTTP adapter), the filter did not
     // look for the app's filters at all: registered after them, it answered a
     // declined payment with "Internal server error".
-    const theirs = { catch: jest.fn(() => 'their answer') };
-    const filters: unknown[] = [theirs];
+    class Declined extends Error {}
+    @Catch(Declined)
+    class ForOneKind {
+      catch = jest.fn(() => 'their answer');
+    }
+    @Catch()
+    class ForAll {
+      catch = jest.fn(() => 'their envelope');
+    }
+    const forOneKind = new ForOneKind();
+    const forAll = new ForAll();
+    const filters: unknown[] = [forAll, forOneKind];
     const filter = new CatchGlobalExceptionFilter(withFilters(filters) as never, { key: 'test-key' });
     filters.push(filter);
     const rpcHost = { getType: () => 'rpc' } as unknown as ArgumentsHost;
-    const declined = new Error('card expired');
+    const declined = new Declined('card expired');
 
     expect(filter.catch(declined, rpcHost)).toBe('their answer');
-    expect(theirs.catch).toHaveBeenCalledWith(declined, rpcHost);
-    // No status to go by out here: what the app's filter answers is the app's.
+    expect(forOneKind.catch).toHaveBeenCalledWith(declined, rpcHost);
+    // No status to go by out here. A filter the app wrote for this kind of
+    // exception is the app answering.
     expect(reported()).toHaveLength(0);
 
-    // With no filter of the app's, it is Nest's to answer, and reported.
-    filters.shift();
-    expect(filter.catch(new Error('handler failed'), rpcHost)).toBeUndefined();
+    // One for everything says nothing about this exception: reported for what
+    // it is, unless it was thrown to answer the client.
+    expect(filter.catch(new Error('handler failed'), rpcHost)).toBe('their envelope');
+    expect(filter.catch({ getError: () => 'declined', message: 'declined' }, rpcHost)).toBe(
+      'their envelope',
+    );
     expect(reported().map((event) => event.message)).toEqual(['handler failed']);
+
+    // With no filter of the app's, it is Nest's to answer, and reported.
+    fetchMock.clearHistory();
+    filters.splice(0, 2);
+    expect(filter.catch(new Error('nobody answers this'), rpcHost)).toBeUndefined();
+    expect(reported().map((event) => event.message)).toEqual(['nobody answers this']);
+  });
+
+  it('reads the settings a microservice runs with, before those of the app it is connected to', () => {
+    // A microservice connected to an HTTP app has settings of its own, and
+    // the container it shares with the app has the app's.
+    const itsOwn = { catch: jest.fn(() => 'the microservice answers') };
+    const ofTheApp = { catch: jest.fn(() => 'the app answers') };
+    const own: unknown[] = [itsOwn];
+    const microservice = {
+      applicationConfig: { getGlobalFilters: () => own },
+      container: { applicationConfig: { getGlobalFilters: () => [ofTheApp] } },
+    };
+    const filter = new CatchGlobalExceptionFilter(microservice as never, { key: 'test-key' });
+    own.push(filter);
+    const rpcHost = { getType: () => 'rpc' } as unknown as ArgumentsHost;
+
+    expect(filter.catch(new Error('handler failed'), rpcHost)).toBe('the microservice answers');
+    expect(ofTheApp.catch).not.toHaveBeenCalled();
+  });
+
+  it('hands on to no global filter where Nest would not have asked one', () => {
+    // Bound with @UseFilters() it is not among the global filters it knows of.
+    // Those are the ones Nest goes on to ask for an HTTP request. A gateway is
+    // given none at all, and a microservice beside an HTTP app has its own.
+    const theirs = { catch: jest.fn(() => 'answered for HTTP') };
+    const settings = withFilters([theirs]);
+    const besideHttp = new CatchGlobalExceptionFilter(
+      { ...settings, getHttpAdapter: () => adapter(), get: () => undefined } as never,
+      { key: 'test-key' },
+    );
+    const failure = () => new Error('handler failed');
+    const host = (type: string) => ({ getType: () => type }) as unknown as ArgumentsHost;
+
+    expect(besideHttp.catch(failure(), host('ws'))).toBeUndefined();
+    expect(besideHttp.catch(failure(), host('rpc'))).toBeUndefined();
+    expect(theirs.catch).not.toHaveBeenCalled();
+    // Reported all the same.
+    expect(reported()).toHaveLength(2);
+
+    // A GraphQL resolver is the HTTP app's, and so are its global filters.
+    expect(besideHttp.catch(failure(), host('graphql'))).toBe('answered for HTTP');
+
+    // A microservice by itself: the filters known are its own.
+    const byItself = new CatchGlobalExceptionFilter(settings as never, { key: 'test-key' });
+    expect(byItself.catch(failure(), host('rpc'))).toBe('answered for HTTP');
+    expect(byItself.catch(failure(), host('ws'))).toBeUndefined();
   });
 
   it('does not report what a microservice or a gateway throws on purpose', () => {
@@ -954,6 +1172,17 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     twice.push(registeredTwice, between, registeredTwice);
     registeredTwice.catch(new Error('declined'), httpHost({}, nodeResponse()));
     expect(between.catch).toHaveBeenCalledTimes(1);
+
+    // And with nothing between the two, it does not hand on to itself.
+    twice.splice(1, 1);
+    const noted = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    try {
+      expect(() =>
+        registeredTwice.catch(new Error('declined'), httpHost({}, nodeResponse())),
+      ).not.toThrow();
+    } finally {
+      noted.mockRestore();
+    }
   });
 
   it('says nothing about a filter in front when a later one of its own sees everything', () => {
@@ -986,8 +1215,6 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     const graphqlHost = { getType: () => 'graphql' } as unknown as ArgumentsHost;
 
     filter.catch({ getStatus: () => 404, getResponse: () => 'Not Found' }, graphqlHost);
-    // An error with a status of its own, as body parsers throw.
-    filter.catch(Object.assign(new Error('request entity too large'), { statusCode: 413 }), graphqlHost);
     expect(reported()).toHaveLength(0);
 
     // A status that is not one says nothing.
@@ -995,6 +1222,18 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     filter.catch({ getStatus: () => 600, getResponse: () => 'x' }, graphqlHost);
     filter.catch({ getStatus: () => 503, getResponse: () => 'x' }, graphqlHost);
     expect(reported()).toHaveLength(3);
+
+    // Nor does a status that an error merely carries, outside HTTP: a handler
+    // that fails with another service's 404 has failed, and Nest says so
+    // ("Internal server error").
+    filter.catch(
+      Object.assign(new Error('Request failed with status code 404'), {
+        status: 404,
+        statusCode: 404,
+      }),
+      graphqlHost,
+    );
+    expect(reported()).toHaveLength(4);
   });
 
   it('without an adapter, writes the answer Nest decided on, and says so once', () => {

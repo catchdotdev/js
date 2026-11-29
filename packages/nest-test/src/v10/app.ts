@@ -21,8 +21,17 @@ import {
   Type,
   UseFilters,
 } from '@nestjs/common';
+import {
+  ClientProxyFactory,
+  MessagePattern,
+  RpcException,
+  Transport,
+} from '@nestjs/microservices';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import { FastifyAdapter } from '@nestjs/platform-fastify';
+import net from 'node:net';
+import type { AddressInfo } from 'node:net';
+import { firstValueFrom, throwError, timeout } from 'rxjs';
 import { CatchGlobalExceptionFilter, reportException } from '@catch.dev/nest';
 
 // The text of an error the app never meant to show anyone.
@@ -345,7 +354,16 @@ export const hookRuns = new WeakMap<INestApplication, { count: number }>();
 async function bootstrap(
   style: Style = 'app',
   platform: Platform = 'fastify',
-  { slowHook = false, own }: { slowHook?: boolean; own?: Own } = {},
+  {
+    slowHook = false,
+    own,
+    acrossTurns = false,
+  }: {
+    slowHook?: boolean;
+    own?: Own;
+    /** Set up in more than one turn of the event loop, as an app with awaits in its `main` is. */
+    acrossTurns?: boolean;
+  } = {},
 ): Promise<INestApplication> {
   const base: Type<unknown> = middlewareLoads(platform)
     ? AppModule
@@ -380,11 +398,17 @@ async function bootstrap(
       app.useGlobalFilters(...ownFilters(own).map((Filter) => new Filter()));
     }
   };
+  const aTurn = async () => {
+    if (!acrossTurns) return;
+    for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
   if (own?.ours === 'first') {
     ours();
+    await aTurn();
     theirs();
   } else {
     theirs();
+    await aTurn();
     ours();
   }
 
@@ -408,3 +432,158 @@ async function bootstrap(
 }
 
 export default bootstrap;
+
+// A microservice, by itself or beside an HTTP app.
+
+/** For one kind of exception, in a microservice: the client is told which. */
+@Catch(PaymentDeclined)
+class RpcPaymentFilter implements ExceptionFilter {
+  catch() {
+    return throwError(() => ({ code: 'PAYMENT_DECLINED' }));
+  }
+}
+
+/** For every exception, in a microservice: the app's own shape for an error. */
+@Catch()
+class RpcEnvelopeFilter implements ExceptionFilter {
+  catch(exception: unknown) {
+    return throwError(() => ({
+      ok: false,
+      onPurpose: exception instanceof RpcException,
+    }));
+  }
+}
+
+/**
+ * A microservice's handlers, as a controller. With `bound`, this package's
+ * filter is bound to it (`@UseFilters()`), as it would be to an HTTP one.
+ */
+function handlers(bound: boolean): Type<unknown> {
+  @Controller()
+  class Handlers {
+    @MessagePattern('fine')
+    fine() {
+      return 'fine';
+    }
+
+    @MessagePattern('boom')
+    boom() {
+      throw new Error('the handler failed');
+    }
+
+    // What a microservice throws to answer its client with an error.
+    @MessagePattern('declined')
+    declined() {
+      throw new RpcException('declined');
+    }
+
+    @MessagePattern('pay')
+    pay() {
+      throw new PaymentDeclined('card expired');
+    }
+
+    // What an HTTP client throws for another service's 404.
+    @MessagePattern('upstream')
+    upstream() {
+      throw Object.assign(new Error('Request failed with status code 404'), {
+        status: 404,
+        statusCode: 404,
+      });
+    }
+  }
+  if (bound) UseFilters(CatchGlobalExceptionFilter)(Handlers);
+  return Handlers;
+}
+
+export const PATTERNS = ['fine', 'boom', 'declined', 'pay', 'upstream'];
+
+/**
+ * - `beside`: whether the microservice is by itself (`createMicroservice`), or
+ *   connected to an HTTP app (`connectMicroservice`), and then whether it
+ *   shares the app's global filters (`inheritAppConfig`).
+ * - `ours`: this package's filter as a global one, registered after the app's
+ *   own; bound to the controller; or not there (what Nest does by itself).
+ * - `own`: global filters of the app's own, for microservices.
+ */
+export type RpcSetUp = {
+  beside: 'nothing' | 'http' | 'http, sharing its filters';
+  ours: 'global' | 'bound' | 'none';
+  own?: 'for-one-kind' | 'for-all';
+};
+
+export type Answer = { ok: unknown } | { error: unknown } | 'no answer';
+
+export type Rpc = {
+  /** Send a message to a handler, and say what came back. */
+  send(pattern: string): Promise<Answer>;
+  close(): Promise<void>;
+};
+
+async function freePort(): Promise<number> {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+export async function bootstrapRpc({ beside, ours, own }: RpcSetUp): Promise<Rpc> {
+  @Module({ controllers: [handlers(ours === 'bound')] })
+  class RpcModule {}
+
+  const tcp = {
+    transport: Transport.TCP as const,
+    options: { host: '127.0.0.1', port: await freePort() },
+  };
+  // The one for everything first, as an app has it: Nest asks the last first.
+  const theirs = (): ExceptionFilter[] =>
+    own === 'for-all'
+      ? [new RpcEnvelopeFilter(), new RpcPaymentFilter()]
+      : own === 'for-one-kind'
+        ? [new RpcPaymentFilter()]
+        : [];
+
+  let running: { close(): Promise<void> };
+  if (beside === 'nothing') {
+    const microservice = await NestFactory.createMicroservice(RpcModule, {
+      ...tcp,
+      logger: false,
+    });
+    microservice.useGlobalFilters(...theirs());
+    if (ours === 'global') {
+      microservice.useGlobalFilters(
+        new CatchGlobalExceptionFilter(microservice, { key: 'test-key' }),
+      );
+    }
+    await microservice.listen();
+    running = microservice;
+  } else {
+    const app = await NestFactory.create(RpcModule, new ExpressAdapter(), { logger: false });
+    const sharing = beside === 'http, sharing its filters';
+    // An app that keeps its microservice's filters apart has one for HTTP,
+    // which knows nothing of microservices.
+    app.useGlobalFilters(...(sharing ? theirs() : [new EnvelopeFilter()]));
+    if (ours === 'global') {
+      app.useGlobalFilters(new CatchGlobalExceptionFilter(app, { key: 'test-key' }));
+    }
+    app.connectMicroservice(tcp, { inheritAppConfig: sharing });
+    await app.startAllMicroservices();
+    await app.init();
+    running = app;
+  }
+
+  const client = ClientProxyFactory.create(tcp);
+  await client.connect();
+  return {
+    send: (pattern) =>
+      firstValueFrom(client.send(pattern, {}).pipe(timeout(1500))).then(
+        (ok): Answer => ({ ok }),
+        (error): Answer =>
+          error?.name === 'TimeoutError' ? 'no answer' : { error },
+      ),
+    close: async () => {
+      await client.close();
+      await running.close();
+    },
+  };
+}

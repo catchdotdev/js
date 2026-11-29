@@ -606,6 +606,7 @@ __metadata:
     "@catch.dev/nest": "npm:*"
     "@nestjs/common": "npm:^11.0.0"
     "@nestjs/core": "npm:^11.0.0"
+    "@nestjs/microservices": "npm:^11.0.0"
     "@nestjs/platform-express": "npm:^11.0.0"
     "@nestjs/platform-fastify": "npm:^11.0.0"
     "@types/jest": "npm:^29.5.14"
@@ -628,6 +629,7 @@ __metadata:
     "@catch.dev/nest": "npm:*"
     "@nestjs/common": "npm:^12.0.0"
     "@nestjs/core": "npm:^12.0.0"
+    "@nestjs/microservices": "npm:^12.0.0"
     "@nestjs/platform-express": "npm:^12.0.0"
     "@nestjs/platform-fastify": "npm:^12.0.0"
     "@types/jest": "npm:^29.5.14"
@@ -652,6 +654,7 @@ __metadata:
     "@nestjs/config": "npm:^3.2.0"
     "@nestjs/core": "npm:^10.3.3"
     "@nestjs/jwt": "npm:^10.2.0"
+    "@nestjs/microservices": "npm:^10.3.3"
     "@nestjs/platform-express": "npm:^10.3.3"
     "@nestjs/platform-fastify": "npm:^10.3.3"
     "@nestjs/testing": "npm:^10.3.3"
@@ -2190,6 +2193,135 @@ __metadata:
   peerDependencies:
     "@nestjs/common": ^8.0.0 || ^9.0.0 || ^10.0.0
   checksum: 10c0/81c5cbcb459122b175ad6b50dad83aab7d5dc3beb6122a56c7f985cc1c7838cd1c5eae9d630e95550b95a03e183502a183029e36ba51879c638bd0bad086c056
+  languageName: node
+  linkType: hard
+
+"@nestjs/microservices@npm:^10.3.3":
+  version: 10.4.22
+  resolution: "@nestjs/microservices@npm:10.4.22"
+  dependencies:
+    iterare: "npm:1.2.1"
+    tslib: "npm:2.8.1"
+  peerDependencies:
+    "@grpc/grpc-js": "*"
+    "@nestjs/common": ^10.0.0
+    "@nestjs/core": ^10.0.0
+    "@nestjs/websockets": ^10.0.0
+    amqp-connection-manager: "*"
+    amqplib: "*"
+    cache-manager: "*"
+    ioredis: "*"
+    kafkajs: "*"
+    mqtt: "*"
+    nats: "*"
+    reflect-metadata: ^0.1.12 || ^0.2.0
+    rxjs: ^7.1.0
+  peerDependenciesMeta:
+    "@grpc/grpc-js":
+      optional: true
+    "@nestjs/websockets":
+      optional: true
+    amqp-connection-manager:
+      optional: true
+    amqplib:
+      optional: true
+    cache-manager:
+      optional: true
+    ioredis:
+      optional: true
+    kafkajs:
+      optional: true
+    mqtt:
+      optional: true
+    nats:
+      optional: true
+  checksum: 10c0/93b150e3e373ec54d07dbba523eef1b381494264e9a6304493cb21a6589daab3e2ec025bcd9462223778c354755d7be0a8ebf76c44a15d1d403aa725b883d70f
+  languageName: node
+  linkType: hard
+
+"@nestjs/microservices@npm:^11.0.0":
+  version: 11.2.12
+  resolution: "@nestjs/microservices@npm:11.2.12"
+  dependencies:
+    iterare: "npm:1.2.1"
+    tslib: "npm:2.8.1"
+  peerDependencies:
+    "@grpc/grpc-js": "*"
+    "@nestjs/common": ^11.0.0
+    "@nestjs/core": ^11.0.0
+    "@nestjs/websockets": ^11.0.0
+    amqp-connection-manager: "*"
+    amqplib: "*"
+    cache-manager: "*"
+    ioredis: "*"
+    kafkajs: "*"
+    mqtt: "*"
+    nats: "*"
+    reflect-metadata: ^0.1.12 || ^0.2.0
+    rxjs: ^7.1.0
+  peerDependenciesMeta:
+    "@grpc/grpc-js":
+      optional: true
+    "@nestjs/websockets":
+      optional: true
+    amqp-connection-manager:
+      optional: true
+    amqplib:
+      optional: true
+    cache-manager:
+      optional: true
+    ioredis:
+      optional: true
+    kafkajs:
+      optional: true
+    mqtt:
+      optional: true
+    nats:
+      optional: true
+  checksum: 10c0/13ab23f9360d483479de93396a8723f23f1b0eaa9e7ce9b0ac933110588bf132077ce704d4869b6af5ceec06c6f47dce2b74d56f38866e846d3b418df1fdbbb9
+  languageName: node
+  linkType: hard
+
+"@nestjs/microservices@npm:^12.0.0":
+  version: 12.6.3
+  resolution: "@nestjs/microservices@npm:12.6.3"
+  dependencies:
+    iterare: "npm:1.2.1"
+    tslib: "npm:2.9.1"
+  peerDependencies:
+    "@grpc/grpc-js": "*"
+    "@nats-io/transport-node": "*"
+    "@nestjs/common": ^12.0.0
+    "@nestjs/core": ^12.0.0
+    "@nestjs/websockets": ^12.0.0
+    amqp-connection-manager: "*"
+    amqplib: "*"
+    cache-manager: "*"
+    ioredis: "*"
+    kafkajs: "*"
+    mqtt: "*"
+    reflect-metadata: ^0.1.12 || ^0.2.0
+    rxjs: ^7.1.0
+  peerDependenciesMeta:
+    "@grpc/grpc-js":
+      optional: true
+    "@nats-io/transport-node":
+      optional: true
+    "@nestjs/websockets":
+      optional: true
+    amqp-connection-manager:
+      optional: true
+    amqplib:
+      optional: true
+    cache-manager:
+      optional: true
+    ioredis:
+      optional: true
+    kafkajs:
+      optional: true
+    mqtt:
+      optional: true
+  checksum: 10c0/ad4aaf023563c0dbd3705121c7e55fef0c8b9f207580ee4146fa4a07bb427f5bed87ad2e7deb28cf839737fa898b749f3c69656fdc668c206e99a2bec24c9544
   languageName: node
   linkType: hard
 
