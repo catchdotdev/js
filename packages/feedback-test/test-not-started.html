@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CatchDev Feedback — loaded, and never started</title>
+  </head>
+  <body>
+    <h1>An app that forgot to call start()</h1>
+    <button id="report-a-problem">Report a problem</button>
+    <!-- No data-key on the tag, and no start() below: the widget has no key. -->
+    <script src="/feedback/dist/feedback.iife.js"></script>
+    <script>
+      window.feedbackResults = [];
+      window.CatchDev.onFeedbackSent = (result) => window.feedbackResults.push(result);
+      document.getElementById('report-a-problem').onclick = () => {
+        window.CatchDev.presentReporter();
+      };
+    </script>
+  </body>
+</html>

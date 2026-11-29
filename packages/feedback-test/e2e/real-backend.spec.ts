@@ -1,0 +1,192 @@
+import { test, expect, type Page, type Response } from '@playwright/test';
+import { SEL, stubScreenCapture } from './support';
+
+// The widget against a real Catch backend, in a real browser: the built bundle
+// on a page, a person opening the reporter and sending, and the backend's own
+// answer. Nothing is stood in for but the browser's screen-sharing prompt.
+//
+// Skipped unless the run is given a backend:
+//   CATCH_E2E_ENDPOINT  the API's address, e.g. http://127.0.0.1:4018
+//   CATCH_E2E_KEY       an access key of an app there
+//   CATCH_E2E_RUN       an id for this run. Each test adds an ending of its own
+//                       and names the result in the note it sends.
+// The monorepo's SDK e2e job sets them against a local backend, then checks
+// what the backend stored for each test's id (the `check:` line above a test).
+// This repository's own CI has no backend, and skips them.
+const ENDPOINT = (process.env.CATCH_E2E_ENDPOINT ?? '').replace(/\/+$/, '');
+const KEY = process.env.CATCH_E2E_KEY ?? '';
+const RUN = process.env.CATCH_E2E_RUN ?? '';
+
+test.skip(
+  !ENDPOINT || !KEY || !RUN,
+  'No backend given: set CATCH_E2E_ENDPOINT, CATCH_E2E_KEY and CATCH_E2E_RUN',
+);
+// Every wait here is for another process on a machine that may be busy.
+test.describe.configure({ timeout: 120_000 });
+const soon = { timeout: 30_000 };
+
+const REPORT_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** The test page, told where to send and which run this is. */
+function pageFor(run: string, more: Record<string, string> = {}): string {
+  const query = new URLSearchParams({ endpoint: ENDPOINT, key: KEY, run, ...more });
+  return `/feedback-test/test-real-backend.html?${query}`;
+}
+
+/** The backend's answer to a report. */
+const isReportAnswer = (response: Response): boolean =>
+  response.request().method() === 'POST' &&
+  response.url() === `${ENDPOINT}/api/v1/feedback/report`;
+
+const results = (page: Page) => page.evaluate(() => (window as any).feedbackResults);
+
+// The one thing stood in for: the picture comes from a canvas, and is a real
+// image by the time it is uploaded (see support.ts).
+test.beforeEach(async ({ page }) => {
+  await stubScreenCapture(page);
+});
+
+// check: web <run>-widget-sent <sdk version> screenName=/feedback-test/test-real-backend.html appVersion=1.2.3 appBuild=45 email=e2e-user@example.test device=*
+test('sends a note and the screenshot to a real backend, and tells the app its id', async ({
+  page,
+}) => {
+  const run = `${RUN}-widget-sent`;
+  await page.goto(pageFor(run));
+
+  // The launcher click is the user gesture that authorizes screen capture.
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.screenshot)).toBeVisible(soon);
+  await page.fill(SEL.message, `SDK e2e ${run}: the header overlaps the logo`);
+  const answered = page.waitForResponse(isReportAnswer, soon);
+  await page.click(SEL.send);
+
+  // The reporter closes once the backend has taken the report.
+  await expect(page.locator(SEL.send)).toHaveCount(0, soon);
+  const answer = await answered;
+  expect(answer.status()).toBe(200);
+  const stored = await answer.json();
+  expect(stored.id).toMatch(REPORT_ID);
+  expect(stored.screenshot).toBe('stored');
+  // The app hears of it, with the id the backend gave the report.
+  expect(await results(page)).toEqual([{ ok: true, id: stored.id }]);
+});
+
+// check: absent <run>-widget-wrong-key
+test('says the app is not set up when the backend does not know the key, and keeps the note', async ({
+  page,
+}) => {
+  const run = `${RUN}-widget-wrong-key`;
+  const note = `SDK e2e ${run}: nobody should ever read this`;
+  await page.goto(pageFor(run, { key: 'not-a-key-of-this-backend' }));
+
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.screenshot)).toBeVisible(soon);
+  await page.fill(SEL.message, note);
+  const answered = page.waitForResponse(isReportAnswer, soon);
+  await page.click(SEL.send);
+
+  await expect(page.locator(SEL.error)).toBeVisible(soon);
+  await expect(page.locator(SEL.error)).toHaveText(
+    "Feedback isn't set up correctly for this app. Please contact the developer.",
+  );
+  expect((await answered).status()).toBe(401);
+  // Nothing is lost on the user's side: the reporter is still there with the
+  // note in it, and Send can be clicked again.
+  await expect(page.locator(SEL.message)).toHaveValue(note);
+  await expect(page.locator(SEL.send)).toHaveText('Send');
+  await expect(page.locator(SEL.send)).toBeEnabled();
+  expect(await results(page)).toEqual([
+    { ok: false, error: { kind: 'Server', status: 401 } },
+  ]);
+});
+
+// check: web <run>-widget-no-picture <sdk version> screenshot=none
+test('sends the note alone when the user removed the screenshot', async ({ page }) => {
+  const run = `${RUN}-widget-no-picture`;
+  await page.goto(pageFor(run));
+
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.screenshot)).toBeVisible(soon);
+  await page.click(SEL.removeScreenshot);
+  await expect(page.locator(SEL.screenshot)).toHaveCount(0);
+  await page.fill(SEL.message, `SDK e2e ${run}: just the words, please`);
+  const answered = page.waitForResponse(isReportAnswer, soon);
+  await page.click(SEL.send);
+
+  await expect(page.locator(SEL.send)).toHaveCount(0, soon);
+  const answer = await answered;
+  expect(answer.status()).toBe(200);
+  const stored = await answer.json();
+  // No picture was sent, so the backend says nothing about one.
+  expect(stored.screenshot).toBeUndefined();
+  expect(await results(page)).toEqual([{ ok: true, id: stored.id }]);
+});
+
+// check: web <run>-widget-capture-off <sdk version> screenshot=none
+test('sends the note alone from an app that turned screenshots off', async ({ page }) => {
+  const run = `${RUN}-widget-capture-off`;
+  await page.goto(pageFor(run, { screenshot: 'off' }));
+
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.send)).toBeVisible(soon);
+  await expect(page.locator(SEL.screenshot)).toHaveCount(0);
+  await page.fill(SEL.message, `SDK e2e ${run}: no picture was ever taken`);
+  const answered = page.waitForResponse(isReportAnswer, soon);
+  await page.click(SEL.send);
+
+  await expect(page.locator(SEL.send)).toHaveCount(0, soon);
+  expect((await answered).status()).toBe(200);
+  // The screen was never asked for.
+  expect(await page.evaluate(() => (window as any).captureRequests)).toBe(0);
+  expect(await results(page)).toEqual([{ ok: true, id: expect.stringMatching(REPORT_ID) }]);
+});
+
+// check: web <run>-widget-signed-in <sdk version> userId=e2e-user-2 email=second-user@example.test environment=e2e-preview meta.plan=pro meta.cartId=42
+test('carries the user, the environment and the details the app set after it started', async ({
+  page,
+}) => {
+  const run = `${RUN}-widget-signed-in`;
+  await page.goto(pageFor(run));
+  // What an app does when somebody signs in, some time after the widget started.
+  await page.evaluate(() => {
+    const widget = (window as any).CatchDev;
+    widget.setUser('e2e-user-2', 'second-user@example.test');
+    widget.setEnvironment('e2e-preview');
+    widget.putMetadata('plan', 'pro');
+    widget.putMetadata('cartId', '42');
+  });
+
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.screenshot)).toBeVisible(soon);
+  await page.fill(SEL.message, `SDK e2e ${run}: sent by the second user`);
+  const answered = page.waitForResponse(isReportAnswer, soon);
+  await page.click(SEL.send);
+
+  await expect(page.locator(SEL.send)).toHaveCount(0, soon);
+  expect((await answered).status()).toBe(200);
+});
+
+// check: web <run>-widget-own-site <sdk version>
+test("reaches the backend through a path on the page's own site", async ({ page }) => {
+  const run = `${RUN}-widget-own-site`;
+  // The site's own proxy to the backend, which is what an endpoint given as a
+  // path ("/feedback-proxy") is for. Here the test is that proxy.
+  const proxied: string[] = [];
+  await page.route('**/feedback-proxy/api/v1/feedback/report', async (route) => {
+    proxied.push(route.request().url());
+    const response = await route.fetch({ url: `${ENDPOINT}/api/v1/feedback/report` });
+    await route.fulfill({ response });
+  });
+  await page.goto(pageFor(run, { endpoint: '/feedback-proxy' }));
+
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.screenshot)).toBeVisible(soon);
+  await page.fill(SEL.message, `SDK e2e ${run}: through the site's own address`);
+  await page.click(SEL.send);
+
+  await expect(page.locator(SEL.send)).toHaveCount(0, soon);
+  expect(proxied).toEqual([
+    `${new URL(page.url()).origin}/feedback-proxy/api/v1/feedback/report`,
+  ]);
+  expect(await results(page)).toEqual([{ ok: true, id: expect.stringMatching(REPORT_ID) }]);
+});

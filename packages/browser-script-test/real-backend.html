@@ -1,0 +1,63 @@
+<!doctype html>
+<html>
+  <head>
+    <title>A page that reports to a real backend</title>
+    <script>
+      // Where to send, the app's key and the test's own run id come from the
+      // address: ?endpoint=http://127.0.0.1:4018&key=…&run=…
+      const params = new URLSearchParams(location.search);
+      const run = params.get('run');
+      // Loaded without an address, the script would send to its default: the real service.
+      if (!params.get('endpoint')) throw new Error('This page needs ?endpoint=…&key=…&run=…');
+
+      // Every event this page sent, with the status the backend answered it
+      // with, as the page itself saw it: an answer the browser keeps from the
+      // page (the backend refusing this origin) never gets here.
+      window.answers = [];
+      const send = window.fetch;
+      window.fetch = async (address, options) => {
+        const answer = await send(address, options);
+        if (String(address).endsWith('/api/v1/event')) {
+          window.answers.push({
+            status: answer.status,
+            event: JSON.parse(options.body),
+          });
+        }
+        return answer;
+      };
+
+      // The tag from the README, written by script because its settings come
+      // from the address. Written into the document as it is parsed, it loads
+      // and runs as a tag in the markup does.
+      const tag = document.createElement('script');
+      tag.src = '../browser-script/dist/browser-script.js';
+      tag.setAttribute('data-key', params.get('key'));
+      tag.setAttribute('data-url', params.get('endpoint'));
+      tag.setAttribute('data-version', '1.2.3');
+      tag.setAttribute('data-environment', 'e2e');
+      document.write(tag.outerHTML);
+    </script>
+  </head>
+  <body>
+    <button id="throw-error">Throw an error</button>
+    <button id="reject-promise">Reject a promise</button>
+    <button id="report-caught">Report a caught error</button>
+    <script>
+      document.getElementById('throw-error').onclick = () => {
+        throw new Error(`SDK e2e ${run}: nobody caught this`);
+      };
+      document.getElementById('reject-promise').onclick = () => {
+        Promise.reject(new Error(`SDK e2e ${run}: nobody awaited this`));
+      };
+      document.getElementById('report-caught').onclick = () => {
+        try {
+          throw new Error(`SDK e2e ${run}: the cart did not load`);
+        } catch (error) {
+          window.CatchDevErrors.log(error.message, 'checkout', undefined, undefined, error, {
+            orderId: 'order-42',
+          });
+        }
+      };
+    </script>
+  </body>
+</html>

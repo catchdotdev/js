@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CatchDev Feedback — a page that reports to a real backend</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 40px; }
+    </style>
+  </head>
+  <body>
+    <h1>Feedback against a real backend</h1>
+    <p>Some page content to capture in the screenshot.</p>
+
+    <!-- The built widget bundle (served from packages/ root). -->
+    <script src="/feedback/dist/feedback.iife.js"></script>
+    <script>
+      // Where to send, the app's key and the test's own run id come from the address:
+      //   ?endpoint=http://127.0.0.1:4018&key=…&run=…
+      // `screenshot=off` is an app that turned capture off; `endpoint` may also be a
+      // path on this site ("/feedback-proxy").
+      const params = new URLSearchParams(location.search);
+      const endpoint = params.get('endpoint');
+      // Started without one, the widget would send to its default: the real service.
+      if (!endpoint) throw new Error('This page needs ?endpoint=…&key=…&run=…');
+      window.feedbackResults = [];
+      window.CatchDev.start(params.get('key'), {
+        endpoint,
+        environment: 'e2e',
+        appVersion: '1.2.3',
+        appBuild: '45',
+        screenshot: params.get('screenshot') !== 'off',
+        onFeedbackSent: (result) => window.feedbackResults.push(result),
+      });
+      // What the backend's check looks for on every report of an e2e run.
+      window.CatchDev.setUser('e2e-user', 'e2e-user@example.test');
+      window.CatchDev.setMetadata({ e2eRun: params.get('run') });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+  <head>
+    <title>A page whose events go to an address of its own</title>
+    <!-- data-url: an ingest address other than catch.dev's, here a path that
+         the page's own site passes on. Written with a slash at the end, as
+         addresses often are. -->
+    <script
+      src="../browser-script/dist/browser-script.js"
+      data-key="test-key"
+      data-url="/ingest/"
+    ></script>
+  </head>
+  <body>
+    <button id="throw-error">Throw Error</button>
+    <script>
+      document.getElementById('throw-error').onclick = () => {
+        throw new Error('Test error');
+      };
+    </script>
+  </body>
+</html>

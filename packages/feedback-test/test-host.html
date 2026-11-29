@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CatchDev Feedback — an app with a button of its own</title>
+  </head>
+  <body>
+    <h1>An app that opens the reporter itself</h1>
+    <button id="report-a-problem">Report a problem</button>
+    <script src="/feedback/dist/feedback.iife.js"></script>
+    <script>
+      window.feedbackResults = [];
+      // Everything in one object, key included: the other way to call start().
+      window.CatchDev.start({
+        apiKey: 'test-key',
+        endpoint: location.origin,
+        // No floating button: the app's own button and a shortcut open the reporter.
+        launcher: false,
+        shortcut: 'ctrl+shift+f',
+        environment: 'staging',
+        appVersion: '2.4.0',
+        appBuild: '310',
+        user: { id: 'user-1', email: 'user-1@example.test' },
+        onFeedbackSent: (result) => window.feedbackResults.push(result),
+      });
+      document.getElementById('report-a-problem').onclick = () => {
+        window.CatchDev.presentReporter();
+      };
+    </script>
+  </body>
+</html>

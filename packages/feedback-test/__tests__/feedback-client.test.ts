@@ -89,6 +89,18 @@ describe('sendReport', () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('surfaces a 429 as a server error, and does not send again by itself', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(fail(429));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(sendReport(report(), config)).rejects.toMatchObject({
+      detail: { kind: 'Server', status: 429 },
+    });
+    // When to try again is the user's to decide: the reporter stays open.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('never follows a redirect and never sends the cookies of the page', async () => {
     const fetchMock = jest.fn().mockResolvedValue(ok('fb_3'));
     global.fetch = fetchMock as unknown as typeof fetch;
