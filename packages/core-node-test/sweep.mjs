@@ -6,7 +6,8 @@
 // The tests in __tests__/crash.test.ts each pin one case of that. This goes
 // wide instead: every way of failing, crossed with every kind of listener an
 // app may have, in every mode Node can be started in. It found most of what
-// those tests now pin.
+// those tests now pin. What it does not have, it does not find: a program
+// that fails as it starts was missing here until a reviewer wrote one.
 //
 // Not part of `yarn test`: it starts about ten thousand processes and takes a
 // few minutes. Run it after a change to lib/node/init.ts:
@@ -75,7 +76,13 @@ const triggers = {
   rejectThenThrow: (r) => `setTimeout(() => { Promise.reject(${r}); throw ${r}; }, 20);`,
   rejectLaterHandled: (r) =>
     `setTimeout(() => { const p = Promise.reject(${r}); setTimeout(() => p.catch(() => console.log('caught late')), 5); }, 20);`,
+  // The program fails as it starts. Node raises that as a rejection, in every
+  // mode and with whatever was thrown, without its handling of rejections.
+  failsAtTheTop: (r) => `throw ${r};`,
+  rejectsAtTheTop: (r) => `await Promise.reject(${r});`,
 };
+// These two go last in the program: nothing after them runs.
+const last = new Set(['failsAtTheTop', 'rejectsAtTheTop']);
 
 // What the app listens for.
 const text = `(e && e.message || String(e)).slice(0, 40)`;
@@ -173,7 +180,7 @@ const counts = { same: 0, sightingsOrWarnings: 0, ranOn: 0, otherwise: 0 };
 const shown = {};
 
 async function one({ mode, trigger, how, reason, value, listener, code, place }) {
-  const body = `${how(value)}\n${tail}\n`;
+  const body = last.has(trigger) ? `${tail}\n${how(value)}\n` : `${how(value)}\n${tail}\n`;
   const setUp = `import { init } from ${JSON.stringify(core)};\ninit('k', '1', 't', '${url}');\n`;
   const withIt = place === 'before' ? `${code}\n${setUp}${body}` : `${setUp}${code}\n${body}`;
   const withoutIt = `${code}\n${body}`;

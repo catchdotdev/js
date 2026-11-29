@@ -103,6 +103,13 @@ const unseen: Listener = function unseen() {};
 const isObject = (value: unknown): value is object =>
   typeof value === "object" && value !== null;
 
+/**
+ * Node's own test for a rejection reason that it raises as it is: an object
+ * with a stack of its own. Anything else it wraps in an error of its own.
+ */
+const isErrorLike = (value: unknown): boolean =>
+  isObject(value) && Object.prototype.hasOwnProperty.call(value, "stack");
+
 /** Whether the app has taken uncaught exceptions over altogether. */
 const captured = (): boolean =>
   typeof process.hasUncaughtExceptionCaptureCallback === "function" &&
@@ -259,23 +266,56 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   const report = (error: unknown, origin: string, last: boolean): Promise<unknown> => {
     const already = cameRound(error);
     if (already) return already;
-    if (origin === "unhandledRejection") {
-      // Node raised a rejection as this exception. It does so from inside its
-      // handling of rejections, and a request started from in there can end
-      // the process with a failed assertion (Node 22.13 to 22.19, in "strict"
-      // mode). So the report starts a turn later.
+    if (origin === "unhandledRejection" || mode === "strict") {
+      // Node raised a rejection as this exception, or (in "strict" mode) may
+      // be in the middle of dealing with one: an exception thrown by the
+      // app's own listener for rejections comes from in there too, with the
+      // origin of any other exception. A request started from inside Node's
+      // handling of rejections can end the process with a failed assertion
+      // (Node 22.13 to 22.19, in "strict" mode). So the report starts a turn
+      // later.
+      const what = origin === "unhandledRejection" ? reasonOf(error) : error;
       return new Promise((resolve) => {
-        setImmediate(() => resolve(reportAll(reasonOf(error), last)));
+        setImmediate(() => resolve(reportAll(what, last)));
       });
     }
     return reportAll(error, last);
   };
+
+  // Bun ends the process over a rejection nobody listens for, as Node does,
+  // but raises nothing first: there is no exception to watch for. So there
+  // this package listens for rejections all the time, and holds one back
+  // itself (see onRejection), until the first time it has handed one back.
+  const bun = typeof process.versions?.bun === "string";
+  const holdsRejections = bun && mode === "throw";
+  let always = holdsRejections;
 
   // Whether this package is a listener for `unhandledRejection` right now, and
   // how it comes to be one or stops being one. Set up further down, where
   // rejections are.
   let listening = false;
   let settle = (): void => {};
+  let othersForRejections = (): number => 0;
+
+  /**
+   * Whether a rejection with this reason, made now, would be raised again as
+   * the same crash. Only then can a crash that came as a rejection go back as
+   * one.
+   *
+   * Not everything Node raises with that origin went through its handling of
+   * rejections: an ES module that fails as the program's entry point is raised
+   * directly, in every mode, with whatever was thrown. Made into a rejection,
+   * a string would come back wrapped in an error this package does not know
+   * for its own; an error would go to the app's listener for rejections, which
+   * Node never called for it; and where Node only warns about rejections or
+   * ignores them, it would not come back at all. Each of those was a crashed
+   * program that ended with exit code 0, or did not end.
+   */
+  const raisedAgain = (error: unknown): boolean => {
+    if (!bun && !isErrorLike(error)) return false;
+    if (mode === "strict") return true;
+    return mode === "throw" && othersForRejections() === 0;
+  };
 
   /**
    * The report is on its way: wait for it (not long), then stop being what
@@ -307,22 +347,28 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
         // with nothing printed.
         release();
         returned = error;
+        // From here on a crash is a crash of its own, and no longer "a second
+        // one while the first is on its way out". (A turn later was too late:
+        // if something else has begun to listen, the process lives on, and
+        // what goes wrong in its listener was swallowed.)
+        ending = false;
         setImmediate(() => {
-          // Only reached if the process outlives what follows, which means
-          // something else began listening while the report was on its way.
-          // The process goes on, and so does the watching.
-          ending = false;
+          // Only reached if the process outlives what follows: the same error
+          // thrown again later is then a new event.
           returned = NOTHING;
         });
         if (origin === "unhandledRejection") {
-          // It came as a rejection and goes back as one, so that Node raises
-          // it the way it did the first time: printed as Node prints a
-          // rejection, and with the same origin for whoever is told. (On Bun
-          // this package's own listener was what held it back: see
-          // onRejection. With nobody else listening, that goes now.)
+          // On Bun this package's own listener is what held the rejection
+          // back (see onRejection). With nobody else listening, it goes now.
+          always = false;
           settle();
-          void Promise.reject(error);
-          return;
+          if (raisedAgain(error)) {
+            // It came as a rejection and goes back as one, so that it is
+            // raised the way it was the first time: printed as a rejection
+            // is, and with the same origin for whoever is told.
+            void Promise.reject(error);
+            return;
+          }
         }
         throw error;
       });
@@ -430,15 +476,6 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // without this package.
   if (mode === "strict") return;
 
-  // Bun ends the process over a rejection nobody listens for, as Node does,
-  // but raises nothing first: there is no exception to watch for. So there
-  // this package does listen all the time, and holds a rejection back itself
-  // (see onRejection).
-  const bun = typeof process.versions?.bun === "string";
-  const holdsRejections = bun && mode === "throw";
-
-  let always = holdsRejections;
-
   // In "warn" mode: the rejections this listener has reported whose warning
   // from Node is still to come.
   let heardAndWarned = 0;
@@ -455,9 +492,6 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       if (heard.has(promise)) return;
       heard.add(promise);
     }
-    // A crash handed back as a rejection (see handBack), heard here because
-    // something began to listen while its report was on its way.
-    if (Object.is(reason, returned)) return;
 
     const others = othersOn("unhandledRejection", onRejection, listening);
     if (holdsRejections && always && !ending && others.length === 0 && isOwnPromise(promise)) {
@@ -466,7 +500,6 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // report has left. Then this listener steps aside for good and the
       // rejection goes back to Bun. (If something else comes to listen later,
       // this listens again beside it.)
-      always = false;
       handBack(reason, "unhandledRejection", reportAll(reason, true));
       return;
     }
@@ -497,9 +530,11 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     }
   };
 
-  const listen = (): void => {
-    if (listening) return;
-    listening = true;
+  // True while this package itself adds or removes its listener, so that the
+  // two listeners further down can tell that from somebody else's doing.
+  let byUs = false;
+  const add = (): void => {
+    byUs = true;
     try {
       // First in line, so that the report is on its way before a listener
       // that ends the process is called.
@@ -509,42 +544,77 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
         process.on("unhandledRejection", onRejection);
       }
     } catch {
-      listening = false;
+      // Not a listener, then.
+    } finally {
+      byUs = false;
     }
   };
-  const stopListening = (): void => {
-    if (!listening) return;
-    listening = false;
+  const remove = (): void => {
+    byUs = true;
     try {
       process.removeListener("unhandledRejection", onRejection);
     } catch {
       // Still a listener, then, and nothing to be done about it from here.
+    } finally {
+      byUs = false;
     }
   };
-  // Listen if anything else does.
-  settle = (): void => {
-    if (always || othersOn("unhandledRejection", onRejection, listening).length > 0) {
-      listen();
-    } else {
-      stopListening();
+  /** How often this package's listener is registered, where that can be seen. */
+  const copies = (): number | undefined => {
+    try {
+      return (process.listeners("unhandledRejection") as Listener[]).filter(
+        (listener) => listener === onRejection,
+      ).length;
+    } catch {
+      return undefined;
     }
+  };
+  othersForRejections = (): number =>
+    othersOn("unhandledRejection", onRejection, listening).length;
+
+  // Listen if anything else does: once, and not at all otherwise. Whatever is
+  // there is put right, also what this package did not do itself: a framework
+  // that takes every listener away and puts them back (Next.js 16, when its
+  // own is removed) registers this one a second time, and a copy left behind
+  // when the others had gone would be the only listener, for good.
+  settle = (): void => {
+    const wanted = always || othersForRejections() > 0;
+    const there = copies();
+    if (there === undefined) {
+      // Not to be seen: go by what this package did itself.
+      if (wanted && !listening) add();
+      else if (!wanted && listening) remove();
+    } else {
+      for (let surplus = there - (wanted ? 1 : 0); surplus > 0; surplus--) remove();
+      if (wanted && there === 0) add();
+    }
+    listening = wanted;
   };
 
   process.on("newListener", (event: unknown, listener: unknown) => {
-    // Node says so before the listener is added. Something else is about to
-    // listen for rejections: from then on this package can, too.
-    if (event === "unhandledRejection" && listener !== onRejection) listen();
+    if (event !== "unhandledRejection" || byUs) return;
+    if (listener === onRejection) {
+      // This package's listener, about to be registered by something else (a
+      // framework putting back the listeners it took away). The copy that is
+      // there goes first, so that there are never two; whether one is wanted
+      // at all is looked at once this one is in place.
+      remove();
+      listening = true;
+      process.nextTick(settle);
+      return;
+    }
+    // Something else is about to listen for rejections (Node says so before
+    // the listener is added): from then on this package can, too.
+    if (!listening) {
+      add();
+      listening = true;
+    }
   });
   process.on("removeListener", (event: unknown, listener: unknown) => {
-    if (event !== "unhandledRejection") return;
+    if (event !== "unhandledRejection" || byUs) return;
     if (listener === onRejection) {
-      // Taken away by this package (which has noted it), or by something that
-      // clears the listeners for this event. If others are added back, the
-      // listener above hears of it; this covers what it does not.
-      if (listening) {
-        listening = false;
-        process.nextTick(settle);
-      }
+      // Taken away by something that clears the listeners for this event.
+      process.nextTick(settle);
       return;
     }
     // The last of the others may just have gone (a listener added with `once`

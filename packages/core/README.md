@@ -22,7 +22,8 @@ init('YOUR_ACCESS_KEY', '1.4.2', 'production');
   your own that means Node prints the error and exits with code 1, a moment later (once
   the report has left, 2 seconds at most). If your app has its own `uncaughtException`
   or `unhandledRejection` listener, the SDK reports and leaves the rest as it is, exit
-  code included. The same goes for a framework that keeps its server running through
+  code included (a listener that ends the process at once leaves the report no time:
+  see below). The same goes for a framework that keeps its server running through
   such errors, as Next.js does. More, and what Node's other `--unhandled-rejections`
   modes mean for it, under [Crashes in Node.js](#crashes-in-nodejs).
 
@@ -115,7 +116,15 @@ would stay up. So the SDK listens as little as it can:
 
 An app that has taken uncaught exceptions over altogether
 (`process.setUncaughtExceptionCaptureCallback()`, which is also what a `domain` with an
-error handler does) is handed each one as it comes, and the SDK reports it.
+error handler does) is handed each one as it comes, and the SDK reports it. A
+rejection inside such a domain goes to the domain and to nobody else, and is not
+reported.
+
+**A listener of yours that ends the process at once** (`process.exit(1)` in the
+listener itself, after logging) leaves the report no time to leave: nothing is sent.
+The SDK does not hold a process back that your code has decided to end. Give it a
+moment, as you would for your own logs: end the process from a `setTimeout` of a
+second or so, or let it end by itself.
 
 So whatever decides by asking who listens gets the answer it gets without the SDK:
 
@@ -144,17 +153,21 @@ process started. It decides what is reported and nothing else. (A worker thread 
 apply to the worker.)
 
 A rejection of a promise library's own promise is reported when something listens for
-`unhandledRejection`, in any mode but `strict`. To have the SDK told of every
-rejection, add a listener of your own; in the default mode that also means the process
-no longer ends over one, which is Node's rule and not the SDK's.
+`unhandledRejection`, in any mode but `strict`. (zone.js from 0.14 on tells listeners
+that there was a rejection and not what it was, so there is nothing to report.) To
+have the SDK told of every rejection, add a listener of your own; in the default mode
+that also means the process no longer ends over one, which is Node's rule and not the
+SDK's.
 
 What does differ from a process without the SDK:
 
 - **The program runs on while the report of a crash leaves**, for 2 seconds at most:
   timers fire, requests are answered, and Node goes on to do what it would have done
-  next (a pending rejection is raised, a warning printed). If the program ends in
-  that time by itself (a shutdown handler that calls `process.exit(0)`), the SDK
-  prints the error and sets the exit code to 1, as the crash would have.
+  next (a pending rejection is raised, a warning printed). A listener for
+  `uncaughtException` that is added in that time is handed the crash, and decides
+  what becomes of the process. If the program ends in that time by itself (a shutdown
+  handler that calls `process.exit(0)`), the SDK prints the error and sets the exit
+  code to 1, as the crash would have.
 - Above an uncaught exception, Node prints the line of source it was thrown from.
   Handed back by the SDK, the error is thrown from the SDK's file, so that is the line
   shown. Above an unhandled rejection Node shows a line of its own
@@ -174,10 +187,20 @@ What does differ from a process without the SDK:
 - An `uncaughtException` event that your code emits by hand is not reported: only
   what Node raises is. An `unhandledRejection` event emitted by hand is reported when
   something listens for it, as a promise library's is.
+- Under Next.js 16, which keeps your listeners for rejections in a list of its own and
+  prints a rejection when that list is empty: a listener that your code puts in front
+  with `prependOnceListener` after `init()` has left the list by the time the SDK is
+  asked, and the line Next prints for an empty list is printed although yours ran.
 
-On Bun, which ends a process over an unhandled rejection without raising an exception
-first, the SDK listens for rejections all the time, holds one that nobody else listens
-for until its report has left, then steps aside and gives it back to Bun.
+Bun deals with these errors in its own way, and this package is tested on it only in
+passing. What the SDK does there: Bun ends a process over an unhandled rejection
+without raising an exception first, so the SDK listens for rejections all the time,
+holds one that nobody else listens for until its report has left, then steps aside and
+gives it back to Bun. The process ends with exit code 1 and
+the error is reported. What Bun prints can differ from what it prints without the SDK:
+above an exception it shows where the SDK threw it again and not your own frames, and
+of two rejections in one turn it prints the first. And if the program calls
+`process.exit(0)` while a report is on its way, the exit code stays 0 there.
 
 ## Settings in Node.js
 
