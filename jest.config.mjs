@@ -3,14 +3,9 @@ export default {
   transform: {
     '^.+\\.ts$': ['ts-jest', { useESM: true }],
   },
-  // Each import is looked for the way Node looks for it, from the importing
-  // file's own folder upwards, before the folders named here. The list used to
-  // be those two folders only, which ignored whatever version a package had
-  // installed for itself.
-  moduleDirectories: [
-    "node_modules",
-    "<rootDir>/../../node_modules",
-    "<rootDir>/../../node_modules/@fastify/ajv-compiler/node_modules",
-  ],
+  // No "moduleDirectories" here: each import is found the way Node finds it,
+  // from the importing file's own folder upwards. This used to name the
+  // repository's root node_modules, which Jest then searched before a package's
+  // own: a test ran against whatever version of a dependency sat at the root.
   extensionsToTreatAsEsm: [".ts"],
 };

@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom';
+import { createRequire } from 'node:module';
 import { describe, it, expect, afterEach, jest } from '@jest/globals';
 import React from 'react';
 import { render, screen } from '@testing-library/react';
@@ -8,6 +9,18 @@ import { ErrorBoundary, init } from '@catch.dev/react';
 // from react-test-v19 beside it (see jest.config.mjs).
 it('runs against the React version this run names', () => {
   expect(React.version.split('.')[0]).toBe(String((globalThis as any).reactMajor));
+});
+
+it('has the react-dom and the scheduler that go with that React', () => {
+  // Under another version of either, a test would say nothing about an app.
+  const require = createRequire(import.meta.url);
+  const reactDom = require('react-dom/package.json');
+  expect(reactDom.version).toBe(React.version);
+  const twoParts = (version: string) =>
+    version.replace(/^[^\d]*/, '').split('.').slice(0, 2).join('.');
+  expect(twoParts(require('scheduler/package.json').version)).toBe(
+    twoParts(reactDom.dependencies.scheduler),
+  );
 });
 
 describe('ErrorBoundary', () => {

@@ -7,12 +7,13 @@ import path from 'node:path';
  * the copies that the test package in `packageDir` itself depends on.
  *
  * Why: a test package tests an SDK package against a framework, and in an app
- * there is one copy of that framework for everything: the app, the SDK package
- * and the framework's own parts all load the same one. In this repository the
- * SDK package sits in its own folder and resolves its own (development) copy,
- * and which folder each version is installed in changes whenever a dependency
- * is added. Without this, a test can pass or fail by the layout of
- * node_modules, or quietly run against a version other than the one it names.
+ * there is one copy of that framework for everything: the app and the SDK
+ * package load the same one. In this repository the SDK package sits in its own
+ * folder and finds its own (development) copy from there. With this, it gets
+ * the test package's copy, as it would get the app's.
+ *
+ * Only the framework's own packages are named. What the framework depends on
+ * (fastify, scheduler) is found from the framework's folder, as Node finds it.
  */
 export function pinned(packageDir, names) {
   const require = createRequire(path.resolve(packageDir, 'package.json'));

@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { test, expect, Page } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 type Sent = { url: string; body: any };
 
@@ -18,6 +18,15 @@ const withMessage = (sent: Sent[], text: string) =>
   sent.filter((event) => String(event.body.message).includes(text));
 
 test.describe('a Next.js app using @catch.dev/next', () => {
+  test('is built with the Next.js this run names', async ({ request }) => {
+    // The same app and tests run against several Next.js versions (see
+    // playwright.config.ts in this package and in next-browser-test-v*).
+    const versions = await (await request.get('/api/versions')).json();
+    expect(process.env.EXPECTED_NEXT_MAJOR).toBeTruthy();
+    expect(versions.next.split('.')[0]).toBe(process.env.EXPECTED_NEXT_MAJOR);
+    expect(versions.react.split('.')[0]).toBe(process.env.EXPECTED_REACT_MAJOR);
+  });
+
   test('renders on the server and in the browser, and sends nothing until something happens', async ({
     page,
     request,
@@ -79,24 +88,27 @@ test.describe('a Next.js app using @catch.dev/next', () => {
     );
   });
 
-  test('a server component can render the ErrorBoundary directly', async ({
-    page,
-    request,
-  }) => {
-    // /server is a page with no 'use client' line of its own (see its source).
-    const html = await (await request.get('/server')).text();
-    expect(html).toContain('Rendered by a server component');
-    expect(html).toContain('Break this part');
+  // Pages with no 'use client' line of their own (see their source): one takes
+  // the boundary from @catch.dev/next, the other from @catch.dev/react.
+  for (const path of ['/server', '/server-react']) {
+    test(`a server component can render the ErrorBoundary directly (${path})`, async ({
+      page,
+      request,
+    }) => {
+      const html = await (await request.get(path)).text();
+      expect(html).toContain('Rendered by a server component');
+      expect(html).toContain('Break this part');
 
-    const sent = await captureEvents(page);
-    await page.goto('/server');
-    await page.getByText('Break this part').click();
+      const sent = await captureEvents(page);
+      await page.goto(path);
+      await page.getByText('Break this part').click();
 
-    await expect(page.getByText('That part of the page failed.')).toBeVisible();
-    await expect
-      .poll(() => withMessage(sent, 'Render failed under a server component').length)
-      .toBe(1);
-  });
+      await expect(page.getByText('That part of the page failed.')).toBeVisible();
+      await expect
+        .poll(() => withMessage(sent, 'Render failed under a server component').length)
+        .toBe(1);
+    });
+  }
 
   test('reports an error from a route handler, from the server', async ({
     request,

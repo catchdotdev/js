@@ -16,26 +16,29 @@ app.useGlobalFilters(
 );
 ```
 
-The filter answers a request as Nest does without it (the same status, body and
-`Content-Type`) and adds a report for server errors:
+Installing the filter changes nothing a client sees: a request is answered as Nest
+answers it without the filter, with the same status, body and headers, and your app's
+log gets the same line. What the filter adds is the report:
 
-| Thrown | The client gets | Reported |
-|---|---|---|
-| an `HttpException` below 500 (`NotFoundException`, a validation error, a redirect) | its status and body | no |
-| an `HttpException` of 500 or above | its status and body | yes |
-| an error that carries a `statusCode` (the body parsers throw these) | that status and the error's message | from 500 up |
-| anything else | `500 {"statusCode":500,"message":"Internal server error"}` | yes |
+| Nest's answer | Reported |
+|---|---|
+| a status below 500 (not found, not allowed, not valid, a redirect) | no |
+| 500 or above | yes |
 
-The text of an unexpected error is not sent to the client. It goes to your app's log, as
-it does without the filter, and to catch.dev. Each report carries the HTTP method and
-the route as you declared it (`/users/:id`), never the address that was requested.
+On NestJS 11.2 and later the answer is Nest's own doing: the filter hands each
+exception back to Nest, which answers it with its built-in filter. Earlier versions
+ignore what a filter hands back, so there the filter answers as NestJS 10's built-in
+filter does.
+
+Each report carries the HTTP method and the route as you declared it (`/users/:id`),
+never the address that was requested.
 
 In a GraphQL resolver the filter reports the error and leaves the answer to Nest. It
 has not been tried with microservice transports, and is not meant for WebSocket
 gateways, which `useGlobalFilters` does not reach.
 
-Tested with NestJS 10, 11 and 12: against the same app without the filter on the
-Fastify adapter, and against an Express response in unit tests.
+Tested with NestJS 10, 11 and 12, on the Fastify and on the Express adapter: each route
+of a test app is asked with the filter and without it, and the answers compared.
 
 It loads with `require()` (what `nest new` sets up) and with `import`, on Node 18 or
 later.

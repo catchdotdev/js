@@ -21,6 +21,6 @@
   },
   "scripts": {
     "build": "",
-    "test": "node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --config jest.config.mjs --forceExit"
+    "test": "node ../../scripts/copy-tests.mjs ../react-test/__tests__ __tests__ && node --experimental-vm-modules ../../node_modules/jest/bin/jest.js --config jest.config.mjs --forceExit"
   }
 }
