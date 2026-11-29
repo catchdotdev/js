@@ -7,7 +7,8 @@
 // wide instead: every way of failing, crossed with every kind of listener an
 // app may have, in every mode Node can be started in. It found most of what
 // those tests now pin. What it does not have, it does not find: a program
-// that fails as it starts was missing here until a reviewer wrote one.
+// that fails as it starts was missing here until a reviewer wrote one, and so
+// was one whose `Promise` is a promise library's.
 //
 // Not part of `yarn test`: it starts about ten thousand processes and takes a
 // few minutes. Run it after a change to lib/node/init.ts:
@@ -76,6 +77,13 @@ const triggers = {
   rejectThenThrow: (r) => `setTimeout(() => { Promise.reject(${r}); throw ${r}; }, 20);`,
   rejectLaterHandled: (r) =>
     `setTimeout(() => { const p = Promise.reject(${r}); setTimeout(() => p.catch(() => console.log('caught late')), 5); }, 20);`,
+  // The global Promise is a promise library's (zone.js makes it so, and so
+  // does an app that sets Bluebird as the global one). The library deals with
+  // the rejections of its own promises; an async function's is still Node's.
+  libraryIsThePromise: (r) =>
+    `const Native = Promise;\n` +
+    `globalThis.Promise = class LibraryPromise extends Native { static reject(reason) { const promise = super.reject(reason); promise.catch(() => {}); console.error('Unhandled rejection (library)'); return promise; } };\n` +
+    `setTimeout(async () => { throw ${r}; }, 20);`,
   // The program fails as it starts. Node raises that as a rejection, in every
   // mode and with whatever was thrown, without its handling of rejections.
   failsAtTheTop: (r) => `throw ${r};`,

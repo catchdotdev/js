@@ -1,7 +1,7 @@
 import type { LogFunction, LogActivityFunction } from "../log";
 import { logAndWait } from "../log";
 import { builtin } from "./builtin.js";
-import { rejectionMode } from "./rejections.js";
+import { rejectionMode, rejectionModeGiven } from "./rejections.js";
 
 // Hooks into the process.
 //
@@ -139,28 +139,19 @@ function reasonOf(error: unknown): unknown {
   }
 }
 
-/** An error, about as Node prints one that ends the process. */
-function printed(error: unknown): string {
-  try {
-    if (!isObject(error) && typeof error !== "function") return String(error);
-    const util = builtin<typeof import("node:util")>("node:util");
-    if (util) return util.inspect(error);
-  } catch {
-    // Printed some other way, below.
-  }
-  try {
-    const stack = isObject(error) ? (error as { stack?: unknown }).stack : undefined;
-    return typeof stack === "string" ? stack : String(error);
-  } catch {
-    return "Error";
-  }
-}
-
-/** Write a line to stderr before anything else happens. */
-function say(text: string): void {
+/**
+ * Print an error to stderr, about as Node prints one that ends the process,
+ * and before anything else happens.
+ */
+function sayError(error: unknown): void {
   try {
     const fs = builtin<typeof import("node:fs")>("node:fs");
-    if (fs) {
+    const util = builtin<typeof import("node:util")>("node:util");
+    if (fs && util) {
+      const text =
+        !isObject(error) && typeof error !== "function"
+          ? String(error)
+          : util.inspect(error);
       fs.writeSync(2, `${text}\n`);
       return;
     }
@@ -168,20 +159,58 @@ function say(text: string): void {
     // Said some other way, below.
   }
   try {
-    console.error(text);
+    // Node before 20.16 and 22.3 hands out no module of its own (see
+    // builtin). `console.error` prints an error the way Node itself does.
+    console.error(error);
   } catch {
     // Nowhere to say it.
   }
 }
 
+// What the runtime's own promises inherit from, whatever the global `Promise`
+// is by now: a library may have replaced it (zone.js does, and so does an app
+// that makes Bluebird the global one), but an async function always returns
+// one of the runtime's.
+let ownPromises: object | null | undefined;
+const ownPromisePrototype = (): object | null => {
+  if (ownPromises === undefined) {
+    try {
+      ownPromises = Object.getPrototypeOf((async () => {})()) as object | null;
+    } catch {
+      ownPromises = null;
+    }
+  }
+  return ownPromises;
+};
+
 /**
  * Whether a promise is one of the runtime's own, and not a promise library's
- * object. Only asked on Bun (see onRejection).
+ * object.
  */
 function isOwnPromise(value: unknown): boolean {
   const types = builtin<typeof import("node:util")>("node:util")?.types;
   if (types && typeof types.isPromise === "function") return types.isPromise(value);
-  return Object.prototype.toString.call(value) === "[object Promise]";
+  // Node before 20.16 and 22.3 hands out no module of its own this way. What
+  // a promise says it is proves nothing (a library's says "Promise" too);
+  // what it inherits from does.
+  const prototype = ownPromisePrototype();
+  return (
+    prototype !== null &&
+    isObject(value) &&
+    Object.prototype.isPrototypeOf.call(prototype, value)
+  );
+}
+
+/**
+ * Reject a promise with `error` and leave it unhandled, for the runtime to
+ * find. The promise is an async function's, which is the runtime's own
+ * whatever the global `Promise` is by now: a library's promise would tell the
+ * library, which prints the rejection and lets the process run on.
+ */
+function rejectForTheRuntime(error: unknown): void {
+  void (async () => {
+    throw error;
+  })();
 }
 
 /**
@@ -219,8 +248,10 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   const NOTHING = {};
   // True from the moment a crash is being handed back (see handBack).
   let ending = false;
-  // The error that was handed back, while it is on its way round again.
+  // The error that was handed back, while it is on its way round again, and
+  // whether it has been seen to come round.
   let returned: unknown = NOTHING;
+  let cameBack = false;
   // The crash `hold` was made a listener for, and where Node said it came from.
   let awaited: unknown = NOTHING;
   let awaitedOrigin = "uncaughtException";
@@ -282,12 +313,19 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     return reportAll(error, last);
   };
 
-  // Bun ends the process over a rejection nobody listens for, as Node does,
-  // but raises nothing first: there is no exception to watch for. So there
-  // this package listens for rejections all the time, and holds one back
-  // itself (see onRejection), until the first time it has handed one back.
+  // Bun, left to itself, ends the process over a rejection nobody listens
+  // for, as Node does, but raises nothing first: there is no exception to
+  // watch for. So there this package listens for rejections all the time, and
+  // holds one back itself (see onRejection), until the first time it has
+  // handed one back.
+  //
+  // Only where Bun is left to itself. Started with `--unhandled-rejections`,
+  // Bun does what Node does in that mode (raises an exception first where the
+  // mode says so, warns where it says so), and what is right for Node is
+  // right there: a listener that is always on would take every rejection that
+  // the app's own listener for exceptions is waiting for.
   const bun = typeof process.versions?.bun === "string";
-  const holdsRejections = bun && mode === "throw";
+  const holdsRejections = bun && !rejectionModeGiven();
   let always = holdsRejections;
 
   // Whether this package is a listener for `unhandledRejection` right now, and
@@ -310,19 +348,29 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
    * Node never called for it; and where Node only warns about rejections or
    * ignores them, it would not come back at all. Each of those was a crashed
    * program that ended with exit code 0, or did not end.
+   *
+   * Never on Bun, for what Bun itself raised: it wraps the error it made for
+   * a reason that is no error in another one, each time round, and none of
+   * them is the one that was handed back. That was a process that never
+   * ended, and a report for every turn it took.
    */
   const raisedAgain = (error: unknown): boolean => {
-    if (!bun && !isErrorLike(error)) return false;
+    if (bun || !isErrorLike(error)) return false;
     if (mode === "strict") return true;
     return mode === "throw" && othersForRejections() === 0;
   };
 
   /**
    * The report is on its way: wait for it (not long), then stop being what
-   * holds the process back and hand the error to Node again, from a fresh
-   * turn of the event loop.
+   * holds the process back and hand the error to the runtime again, from a
+   * fresh turn of the event loop. `asRejection` is asked in that turn: whether
+   * the error goes back as a rejection. Otherwise it is thrown.
    */
-  const handBack = (error: unknown, origin: string, sent: Promise<unknown>): void => {
+  const handBack = (
+    error: unknown,
+    sent: Promise<unknown>,
+    asRejection: () => boolean,
+  ): void => {
     ending = true;
     let done = false;
     // The program runs on while the report is on its way, and may end itself
@@ -330,7 +378,7 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     // Without this package it had ended already, with this error printed and
     // exit code 1. That much is still owed.
     const endedSomeOtherWay = (): void => {
-      say(printed(error));
+      sayError(error);
       process.exitCode = 1;
     };
     process.on("exit", endedSomeOtherWay);
@@ -347,29 +395,53 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
         // with nothing printed.
         release();
         returned = error;
+        cameBack = false;
         // From here on a crash is a crash of its own, and no longer "a second
         // one while the first is on its way out". (A turn later was too late:
         // if something else has begun to listen, the process lives on, and
         // what goes wrong in its listener was swallowed.)
         ending = false;
-        setImmediate(() => {
-          // Only reached if the process outlives what follows: the same error
-          // thrown again later is then a new event.
-          returned = NOTHING;
-        });
-        if (origin === "unhandledRejection") {
-          // On Bun this package's own listener is what held the rejection
-          // back (see onRejection). With nobody else listening, it goes now.
-          always = false;
-          settle();
-          if (raisedAgain(error)) {
-            // It came as a rejection and goes back as one, so that it is
-            // raised the way it was the first time: printed as a rejection
-            // is, and with the same origin for whoever is told.
-            void Promise.reject(error);
+        // Only reached if the process outlives what follows: the same error
+        // thrown again later is then a new event.
+        const forget = (): void => {
+          setImmediate(() => {
+            returned = NOTHING;
+          });
+        };
+        let rejected = false;
+        try {
+          rejected = asRejection();
+        } catch {
+          // Thrown, then: nothing of this package's may be what ends the
+          // process in place of the app's own error.
+        }
+        if (rejected) {
+          // It came as a rejection and goes back as one, so that it is raised
+          // the way it was the first time: printed as a rejection is, and
+          // with the same origin for whoever is told.
+          rejectForTheRuntime(error);
+          if (bun) {
+            // Bun ends the process over it and raises nothing that could be
+            // seen to come round.
+            forget();
             return;
           }
+          setImmediate(() => {
+            if (cameBack) {
+              returned = NOTHING;
+              return;
+            }
+            // It was not raised. Then this process is not in the mode it was
+            // taken to be in (an app can change NODE_OPTIONS before it loads
+            // this package, and a worker thread is given its parent's copy):
+            // Node only warned about the rejection, or ignored it. The crash
+            // is still owed, so it is thrown, as any other is handed back.
+            forget();
+            throw error;
+          });
+          return;
         }
+        forget();
         throw error;
       });
     };
@@ -393,7 +465,11 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       void report(error, origin, false);
       return;
     }
-    handBack(error, origin, report(error, origin, true));
+    handBack(
+      error,
+      report(error, origin, true),
+      () => origin === "unhandledRejection" && raisedAgain(error),
+    );
   };
   /**
    * Run one of this package's listeners so that nothing it throws gets out.
@@ -422,8 +498,11 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // listener added with `once` is still in place: by the time a listener of
   // ours was called, it had taken itself away.
   const watch: Listener = (error: unknown, origin: string): void => {
-    // This package's own throw, on its way to Node.
-    if (Object.is(error, returned)) return;
+    // What this package handed back, on its way to Node.
+    if (Object.is(error, returned)) {
+      cameBack = true;
+      return;
+    }
     // Thrown while the process is already ending (by an `exit` listener).
     // There is no later turn of the event loop in which to hand anything back,
     // or for a report to leave in: held back, the error would be swallowed.
@@ -476,6 +555,12 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // without this package.
   if (mode === "strict") return;
 
+  // Where Node only warns about a rejection, the report is made from the
+  // warning (see the end of this file). Not on Bun: it prints a warning only
+  // while nothing listens for warnings, so a listener of this package's would
+  // silence every warning the process has.
+  const fromWarnings = !bun && (mode === "warn" || mode === "warn-with-error-code");
+
   // In "warn" mode: the rejections this listener has reported whose warning
   // from Node is still to come.
   let heardAndWarned = 0;
@@ -500,7 +585,13 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // report has left. Then this listener steps aside for good and the
       // rejection goes back to Bun. (If something else comes to listen later,
       // this listens again beside it.)
-      handBack(reason, "unhandledRejection", reportAll(reason, true));
+      handBack(reason, reportAll(reason, true), () => {
+        always = false;
+        settle();
+        // To Bun as the rejection it was, unless something has come to
+        // listen for rejections meanwhile, which Bun never told of this one.
+        return othersForRejections() === 0;
+      });
       return;
     }
 
@@ -509,7 +600,7 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     expectAgain(reason, reportAll(reason, false));
     // Told to warn, Node warns about this rejection as well as telling the
     // listeners. That warning is not a second event (see the end of this file).
-    if (mode === "warn" && isOwnPromise(promise)) heardAndWarned += 1;
+    if (fromWarnings && mode === "warn" && isOwnPromise(promise)) heardAndWarned += 1;
 
     if (
       others.length === 1 &&
@@ -624,7 +715,7 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   });
   settle();
 
-  if (mode === "warn" || mode === "warn-with-error-code") {
+  if (fromWarnings) {
     // Told to warn about rejections, Node raises no exception for one, and
     // while nothing else listens this package is not told either (it is not a
     // listener then: in "warn-with-error-code" mode it would be the reason

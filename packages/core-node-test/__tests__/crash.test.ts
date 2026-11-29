@@ -404,6 +404,16 @@ describe('a crashing process (node)', () => {
     expect(quoted.stdout).toContain('still here');
     expect(quoted.code).toBe(0);
 
+    // The quotes may stand anywhere in an argument: Node drops them all. Read
+    // as some mode there is none of, nothing was reported.
+    received = [];
+    const valueQuoted = await run(keepsRunning, [], {
+      NODE_OPTIONS: '--max-old-space-size=256 --unhandled-rejections="warn"',
+    });
+    expect(valueQuoted.stdout).toContain('still here');
+    expect(valueQuoted.code).toBe(0);
+    expect(messages()).toEqual(['only a warning']);
+
     // The app changes the variable for the processes it starts. That does not
     // change the mode this process was started in.
     const changedLater = await run(
@@ -1089,9 +1099,26 @@ describe('a crashing process (node)', () => {
     const plain = await run(without(script));
 
     expect(result.stdout).toBe(plain.stdout);
-    expect(result.stdout).toContain('listener: unhandledRejection, Error');
-    expect(result.stdout).toContain('listener: unhandledRejection, UnhandledPromiseRejection');
+    // Both: the error as it is, and the error Node makes for a reason that is
+    // none (whose class has had more than one name).
+    expect(result.stdout.match(/listener: unhandledRejection, /g)).toHaveLength(2);
     expect(messages()).toEqual(['where from', '42']);
+  });
+
+  it('hands a strict-mode rejection back as the rejection it was', async () => {
+    // Whoever watches sees a crash that was held back twice, and with the
+    // origin Node gave it both times.
+    const result = await run(
+      setUp() +
+        `process.on('uncaughtExceptionMonitor', (error, origin) => console.log('monitor: ' + origin));\n` +
+        `setInterval(() => {}, 60000);\n` +
+        `Promise.reject(new Error('strict, and nobody listens'));\n`,
+      ['--unhandled-rejections=strict'],
+    );
+
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe('monitor: unhandledRejection\nmonitor: unhandledRejection\n');
+    expect(result.stderr).toContain('Error: strict, and nobody listens');
   });
 
   it('ends as Node does when the program fails as it starts', async () => {
@@ -1136,6 +1163,97 @@ describe('a crashing process (node)', () => {
       });
       expect(received).toHaveLength(1);
     }
+  });
+
+  it("ends over a rejection where the global Promise is a promise library's", async () => {
+    // zone.js replaces the global `Promise`, and so does an app that makes
+    // Bluebird the global one. Such a library deals with the rejections of
+    // its own promises itself: it prints them and tells Node nothing. A crash
+    // handed back with `Promise.reject()` was one of those, and the crashed
+    // program ran on, to end with exit code 0. (Seen with zone.js 0.15 and
+    // Bluebird 3.7; this stands in for them.)
+    const library =
+      `const Native = Promise;\n` +
+      `globalThis.Promise = class LibraryPromise extends Native {\n` +
+      `  static reject(reason) {\n` +
+      `    const promise = super.reject(reason);\n` +
+      `    promise.catch(() => {});\n` +
+      `    console.error('printed by the library: ' + reason.message);\n` +
+      `    return promise;\n` +
+      `  }\n` +
+      `};\n`;
+    for (const fails of [
+      // An async function's promise is Node's own, whatever `Promise` is.
+      `(async () => { throw new Error('rejected in an async function'); })();\n`,
+      `throw new Error('failed as it started');\n`,
+    ]) {
+      received = [];
+      const script =
+        setUp() + library + `setTimeout(() => console.log('STILL RUNNING'), 600);\n` + fails;
+      const result = await run(script);
+      const plain = await run(without(script));
+
+      expect(plain.code).toBe(1);
+      expect({ fails, code: result.code }).toEqual({ fails, code: 1 });
+      expect(result.stdout).toBe(plain.stdout);
+      expect(result.stderr).not.toContain('printed by the library');
+      expect(result.stderr).toMatch(/Error: (rejected in an async function|failed as it started)/);
+      expect(received).toHaveLength(1);
+    }
+  });
+
+  it('ends a program that fails as it starts, whatever it made of NODE_OPTIONS first', async () => {
+    // The mode is read from NODE_OPTIONS when this package is loaded. An app
+    // that has emptied the variable by then (for the processes it starts) is
+    // taken to run in Node's default mode, where a crash that came as a
+    // rejection goes back as one. Node, told to warn or to ignore, did not
+    // raise it again, and the program that had failed ran on.
+    for (const mode of ['warn', 'none']) {
+      received = [];
+      const loads =
+        `const { init } = await import(${JSON.stringify(core)});\n` +
+        `init('test-key', '1.0.0', 'test', '${sinkUrl()}');\n`;
+      const script = (loading: string) =>
+        `process.env.NODE_OPTIONS = '';\n` +
+        loading +
+        `setTimeout(() => console.log('STILL RUNNING'), 300);\n` +
+        `throw new Error('failed as it started');\n`;
+      const env = { NODE_OPTIONS: `--unhandled-rejections=${mode}` };
+      const result = await run(script(loads), [], env);
+      const plain = await run(script(''), [], env);
+
+      expect(plain.code).toBe(1);
+      expect({ mode, code: result.code }).toEqual({ mode, code: 1 });
+      expect(result.stdout).toBe(plain.stdout);
+      expect(result.stderr).toContain('Error: failed as it started');
+      expect(messages()).toEqual(['failed as it started']);
+    }
+  });
+
+  it("tells a worker's parent of a worker that fails as it starts, whatever the parent made of NODE_OPTIONS", async () => {
+    // A worker thread is given its parent's copy of NODE_OPTIONS, and Node
+    // goes on applying the mode the process was started in.
+    const worker = path.join(dir, 'failing-worker.mjs');
+    const fails =
+      `setTimeout(() => console.log('WORKER STILL RUNNING'), 300);\n` +
+      `throw new Error('the worker failed as it started');\n`;
+    const parent =
+      `import { Worker } from 'node:worker_threads';\n` +
+      `process.env.NODE_OPTIONS = '';\n` +
+      `const worker = new Worker(${JSON.stringify(worker)});\n` +
+      `worker.on('error', (error) => console.log('parent heard: ' + error.message));\n` +
+      `worker.on('exit', (code) => console.log('worker exit code: ' + code));\n`;
+    const env = { NODE_OPTIONS: '--unhandled-rejections=warn' };
+
+    writeFileSync(worker, fails);
+    const plain = await run(parent, [], env);
+    writeFileSync(worker, setUp() + fails);
+    const result = await run(parent, [], env);
+
+    expect(plain.stdout).toContain('parent heard: the worker failed as it started');
+    expect(plain.stdout).toContain('worker exit code: 1');
+    expect(result.stdout).toBe(plain.stdout);
+    expect(messages()).toEqual(['the worker failed as it started']);
   });
 
   it('keeps a strict-mode process running when its own listener for rejections throws', async () => {
@@ -1198,6 +1316,66 @@ describe('a crashing process (node)', () => {
     expect(messages()).toEqual(['emitted by hand', 'nobody handles this']);
   });
 
+  it('listens again beside the app when something took its listener away', async () => {
+    // Code that clears the listeners it did not add itself. The app's own
+    // stays, so rejections are the app's to deal with, and still reported.
+    const result = await run(
+      setUp() +
+        `const mine = ${saw};\n` +
+        `process.on('unhandledRejection', mine);\n` +
+        `for (const listener of process.listeners('unhandledRejection')) {\n` +
+        `  if (listener !== mine) process.removeListener('unhandledRejection', listener);\n` +
+        `}\n` +
+        `console.log('left: ' + process.listeners('unhandledRejection').length);\n` +
+        `setTimeout(() => Promise.reject(new Error('after the others were cleared')), 50);\n` +
+        `setTimeout(() => process.exit(0), 400);\n`,
+    );
+
+    expect(result.stdout).toContain('left: 1');
+    expect(result.stdout).toContain('app saw: after the others were cleared');
+    expect(messages()).toEqual(['after the others were cleared']);
+  });
+
+  it('reports once what is emitted while every listener is registered a second time', async () => {
+    // Listeners put back that had not been taken away first.
+    const result = await run(
+      setUp() +
+        `process.on('unhandledRejection', ${saw});\n` +
+        `for (const listener of process.listeners('unhandledRejection')) {\n` +
+        `  process.on('unhandledRejection', listener);\n` +
+        `}\n` +
+        `process.emit('unhandledRejection', new Error('emitted at once'));\n` +
+        `setTimeout(() => process.emit('unhandledRejection', new Error('emitted later')), 50);\n` +
+        `setTimeout(() => process.exit(0), 300);\n`,
+    );
+
+    // The app's own listener is there twice, which is the app's doing.
+    expect(result.stdout.match(/app saw: emitted at once/g)).toHaveLength(2);
+    expect(messages()).toEqual(['emitted at once', 'emitted later']);
+  });
+
+  it('does not stay when its listener is the only one put back', async () => {
+    // Alone, it would be the reason the next rejection did not end the
+    // process.
+    const result = await run(
+      setUp() +
+        `const mine = () => {};\n` +
+        `process.on('unhandledRejection', mine);\n` +
+        `const others = process.listeners('unhandledRejection').filter((listener) => listener !== mine);\n` +
+        `process.removeAllListeners('unhandledRejection');\n` +
+        `for (const listener of others) process.on('unhandledRejection', listener);\n` +
+        `console.log('put back: ' + others.length);\n` +
+        `setTimeout(() => Promise.reject(new Error('nobody handles this')), 50);\n` +
+        `setTimeout(() => console.log('STILL RUNNING'), 400);\n`,
+    );
+
+    expect(result.stdout).toContain('put back: 1');
+    expect(result.stdout).not.toContain('STILL RUNNING');
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('Error: nobody handles this');
+    expect(messages()).toEqual(['nobody handles this']);
+  });
+
   it('ends over a crash that comes right after one it handed back to a new listener', async () => {
     // Something began to listen while the first report was on its way, took
     // the crash that was handed back, and went again. What goes wrong next,
@@ -1215,6 +1393,32 @@ describe('a crashing process (node)', () => {
         // the timer above being due by then.
         `  process.nextTick(() => { throw new Error('right after'); });\n` +
         `  const until = Date.now() + 5; while (Date.now() < until);\n` +
+        `}), 100);\n` +
+        `setTimeout(() => { console.log('STILL RUNNING'); process.exit(0); }, 3500);\n`,
+    );
+
+    expect(result.stdout).toContain('app saw: first');
+    expect(result.stdout).not.toContain('STILL RUNNING');
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('Error: right after');
+    expect(messages()).toEqual(['first', 'right after']);
+  });
+
+  it('ends over a crash that comes right after a rejection it handed back to a new listener', async () => {
+    // The same, for a crash that came as a rejection and goes back as one.
+    // Nothing is thrown in the turn that hands it back, so what the listener
+    // schedules runs before that turn is over: a turn later was too late for
+    // "from here on a crash is a crash of its own", and the second crash was
+    // swallowed. (After a throw, Node runs the next turn first, which is why
+    // the test above passes either way.)
+    firstAnswerAfterMs = 300;
+    const result = await run(
+      setUp() +
+        `setInterval(() => {}, 1);\n` +
+        `Promise.reject(new Error('first'));\n` +
+        `setTimeout(() => process.once('uncaughtException', (error) => {\n` +
+        `  console.log('app saw: ' + error.message);\n` +
+        `  process.nextTick(() => { throw new Error('right after'); });\n` +
         `}), 100);\n` +
         `setTimeout(() => { console.log('STILL RUNNING'); process.exit(0); }, 3500);\n`,
     );
@@ -1511,6 +1715,103 @@ describe('a crashing process (node)', () => {
     expect(failedPlain.code).toBe(1);
     expect(failed.code).toBe(1);
     expect(failed.stderr).toContain('config is missing, on Bun');
+
+    // Left to itself, Bun tells no listener for uncaught exceptions of a
+    // rejection, and the package hands nothing to one either.
+    received = [];
+    const exceptionsOnly =
+      setUp() +
+      `process.on('uncaughtException', ${saw});\n` +
+      `Promise.reject(new Error('not for that listener'));\n` +
+      `setTimeout(() => console.log('STILL RUNNING'), 600);\n`;
+    const unheard = await run(exceptionsOnly, [], {}, bun);
+    const unheardPlain = await run(without(exceptionsOnly), [], {}, bun);
+    expect(unheardPlain.code).toBe(1);
+    expect(unheard.code).toBe(1);
+    expect(unheard.stdout).toBe(unheardPlain.stdout);
+    expect(messages()).toEqual(['not for that listener']);
+
+    // Something that starts to listen for rejections while the report is on
+    // its way was never told of this one by Bun, and is not told by the
+    // package either.
+    received = [];
+    firstAnswerAfterMs = 500;
+    const late = await run(
+      setUp() +
+        `setInterval(() => {}, 60000);\n` +
+        `Promise.reject(new Error('nobody listened yet, on Bun'));\n` +
+        `setTimeout(() => process.on('unhandledRejection', ${saw}), 100);\n`,
+      [],
+      {},
+      bun,
+    );
+    expect(late.code).toBe(1);
+    expect(late.stdout).not.toContain('app saw');
+    expect(late.stderr).toContain('nobody listened yet, on Bun');
+  });
+
+  (bun ? it : it.skip)('on Bun, does what Bun does where it was told a mode', async () => {
+    // Started with --unhandled-rejections, Bun does what Node does in that
+    // mode, and takes the flag from its command line only.
+
+    // A reason that is no error is raised as an error Bun makes for it, and
+    // made anew each time round: handed back as a rejection, it never came
+    // back as itself. The process did not end, and sent a report for every
+    // turn it took (114 in six seconds).
+    for (const mode of ['throw', 'strict']) {
+      received = [];
+      const script = setUp() + `Promise.reject('a string');\n`;
+      const flags = [`--unhandled-rejections=${mode}`];
+      const result = await run(script, flags, {}, bun);
+      const plain = await run(without(script), flags, {}, bun);
+
+      expect(plain.code).toBe(1);
+      expect({ mode, code: result.code }).toEqual({ mode, code: 1 });
+      expect(messages()).toEqual(['a string']);
+    }
+
+    // An app that listens for uncaught exceptions is handed every rejection.
+    // With a listener of this package's always on, it was not handed the
+    // second of two in one turn.
+    received = [];
+    const listens =
+      setUp() +
+      `process.on('uncaughtException', (error, origin) => console.log('app saw: ' + error.message + ', ' + origin));\n` +
+      `setTimeout(() => { Promise.reject(new Error('one')); Promise.reject(new Error('two')); }, 20);\n` +
+      `setTimeout(() => Promise.reject(new Error('three')), 300);\n` +
+      `setTimeout(() => process.exit(0), 600);\n`;
+    const heardAll = await run(listens, ['--unhandled-rejections=throw'], {}, bun);
+    const heardAllPlain = await run(without(listens), ['--unhandled-rejections=throw'], {}, bun);
+    expect(heardAllPlain.stdout).toContain('app saw: two, unhandledRejection');
+    expect(heardAll.stdout).toBe(heardAllPlain.stdout);
+    expect(messages().sort()).toEqual(['one', 'three', 'two']);
+
+    // Bun prints a warning only while nothing listens for warnings, so the
+    // package is no such listener there: every warning the process has went
+    // unprinted.
+    const warns =
+      setUp() +
+      `process.emitWarning('a warning of the app');\n` +
+      `Promise.reject(new Error('only warned about'));\n` +
+      `setTimeout(() => console.log('still here'), 200);\n`;
+    const warned = await run(warns, ['--unhandled-rejections=warn'], {}, bun);
+    const warnedPlain = await run(without(warns), ['--unhandled-rejections=warn'], {}, bun);
+    expect(warnedPlain.stderr).toContain('a warning of the app');
+    expect(warnedPlain.code).toBe(0);
+    expect(steady(warned.stderr)).toBe(steady(warnedPlain.stderr));
+    expect(warned.stdout).toBe(warnedPlain.stdout);
+    expect(warned.code).toBe(0);
+
+    // NODE_OPTIONS is not where Bun reads the mode from.
+    received = [];
+    const env = { NODE_OPTIONS: '--unhandled-rejections=warn' };
+    const notTold = await run(warns, [], env, bun);
+    const notToldPlain = await run(without(warns), [], env, bun);
+    expect(notToldPlain.code).toBe(1);
+    expect(notTold.code).toBe(1);
+    expect(notTold.stderr).toContain('a warning of the app');
+    expect(notTold.stdout).toBe(notToldPlain.stdout);
+    expect(messages()).toEqual(['only warned about']);
   });
 
   it('keeps to the per-minute limit in a process that something else keeps alive', async () => {

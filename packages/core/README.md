@@ -147,11 +147,13 @@ Which rejections are reported follows from that:
 | `--unhandled-rejections=warn` or `warn-with-error-code` | from Node's warning about it, or when something listens |
 | `--unhandled-rejections=none` | only when something listens: Node tells nobody else |
 
-The mode is read from the command line and from `NODE_OPTIONS`, as they were when the
-process started (not from a `node.config.json`). It decides what is reported, and how
-a program that failed as it started is handed back to Node. (A worker thread reads
-`NODE_OPTIONS` as its parent has it at that moment, which Node itself does not always
-apply to the worker.)
+The mode is read from the command line and from `NODE_OPTIONS` as they are when the
+SDK is first loaded (not from a `node.config.json`). It decides what is reported, and
+how a program that failed as it started is handed back to Node. An app that changes
+`NODE_OPTIONS` before it loads the SDK can be read wrongly, and so can a worker thread,
+which is given its parent's copy of the variable while Node keeps to the mode the
+process was started in. Rejections may then go unreported; a program that fails as it
+starts still ends as it does without the SDK.
 
 A rejection of a promise library's own promise is reported when something listens for
 `unhandledRejection`, in any mode but `strict`. (zone.js from 0.14 on tells listeners
@@ -194,14 +196,24 @@ What does differ from a process without the SDK:
   asked, and the line Next prints for an empty list is printed although yours ran.
 
 Bun deals with these errors in its own way, and this package is tested on it only in
-passing. What the SDK does there: Bun ends a process over an unhandled rejection
-without raising an exception first, so the SDK listens for rejections all the time,
-holds one that nobody else listens for until its report has left, then steps aside and
-gives it back to Bun. The process ends with exit code 1 and
-the error is reported. What Bun prints can differ from what it prints without the SDK:
-above an exception it shows where the SDK threw it again and not your own frames, and
-of two rejections in one turn it prints the first. And if the program calls
-`process.exit(0)` while a report is on its way, the exit code stays 0 there.
+passing. What the SDK does there:
+
+- **Left to itself** (no `--unhandled-rejections`), Bun ends a process over an
+  unhandled rejection without raising an exception first. So the SDK listens for
+  rejections all the time, holds one that nobody else listens for until its report
+  has left, then steps aside and gives it back to Bun. The process ends with exit
+  code 1 and the error is reported.
+- **Started with `--unhandled-rejections`** (on the command line or in `BUN_OPTIONS`;
+  Bun does not read `NODE_OPTIONS`), Bun does what Node does in that mode, and the SDK
+  does what it does on Node. One thing is missing: where Bun only warns (`warn`,
+  `warn-with-error-code`), a rejection is reported only when something listens for
+  it. Bun prints a warning only while nothing listens for warnings, so the SDK does
+  not listen for them there.
+
+What Bun prints can differ from what it prints without the SDK: above an error it
+shows where the SDK handed it back and not your own frames, and of two rejections in
+one turn it prints the first. And if the program calls `process.exit(0)` while a report
+is on its way, the exit code stays 0 there.
 
 ## Settings in Node.js
 
