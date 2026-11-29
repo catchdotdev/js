@@ -113,6 +113,12 @@ up: `CATCH_API_KEY` in the environment, or the filter registered as well.
 - An exception that a filter of your own answers, as above.
 - A file or stream that fails after Nest has started sending it (`StreamableFile`):
   Nest deals with that itself, without asking any filter.
+- An error while the app is being created (a provider that throws, a database that
+  cannot be reached). No filter sees it: Nest logs it and ends the process itself, and
+  nothing is reported. Created with
+  `NestFactory.create(AppModule, { abortOnError: false })`, the app throws the error to
+  your `bootstrap()` instead. Left unhandled there, it ends the process as any crash
+  does and is reported, if the key is in the environment (`CATCH_API_KEY`).
 - WebSocket gateways, and a microservice connected to an HTTP app without
   `inheritAppConfig`: see below.
 
@@ -120,8 +126,10 @@ up: `CATCH_API_KEY` in the environment, or the filter registered as well.
 
 In a microservice handler or a GraphQL resolver there is no status to go by. The filter
 leaves the answer to Nest and reports what was thrown, unless it is an `RpcException`,
-a `WsException` or an `HttpException` below 500: those are your app answering. An error
-that a GraphQL resolver throws on purpose (`GraphQLError`) is reported like any other.
+a `WsException` or an `HttpException` below 500: those are your app answering. (To a
+microservice's client Nest answers an `HttpException` as an internal error all the
+same. It is not reported; throw an `RpcException` there.) An error that a GraphQL
+resolver throws on purpose (`GraphQLError`) is reported like any other.
 
 Where a global filter of your own would have had the exception, it gets it, as for
 HTTP. What a filter declared for that kind of exception answers

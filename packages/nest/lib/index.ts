@@ -240,7 +240,12 @@ function reportByTheAnswer(
 }
 
 // Outside HTTP there is no response to tell one request from the next. An
-// exception is reported once, whoever reports it.
+// exception is reported once, whoever reports it: this package's filter and a
+// filter of the app's own are asked about it one right after the other. It is
+// remembered only that long. An app may throw one error object many times (a
+// stored "could not connect", thrown for every message), and each of those is
+// a failure of its own: remembered for good, such an error was reported once
+// in the life of the process.
 const reportedOutsideHttp = new WeakSet<object>();
 
 /**
@@ -260,6 +265,8 @@ export function reportException(exception: unknown, host: ArgumentsHost): void {
       if (isObject(exception)) {
         if (reportedOutsideHttp.has(exception)) return;
         reportedOutsideHttp.add(exception);
+        const thrown = exception;
+        setImmediate(() => setImmediate(() => reportedOutsideHttp.delete(thrown)));
       }
       if (isServerError(exception, false)) report(exception, {});
       return;

@@ -459,8 +459,16 @@ class RpcEnvelopeFilter implements ExceptionFilter {
  * filter is bound to it (`@UseFilters()`), as it would be to an HTTP one.
  */
 function handlers(bound: boolean): Type<unknown> {
+  // A failure the app keeps, and throws for every message that needs what failed.
+  const stored = new Error('could not connect');
+
   @Controller()
   class Handlers {
+    @MessagePattern('stored')
+    storedFailure() {
+      throw stored;
+    }
+
     @MessagePattern('fine')
     fine() {
       return 'fine';

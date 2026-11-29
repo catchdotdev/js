@@ -716,6 +716,23 @@ describe('in a microservice', () => {
     expect(await compare({ beside: 'nothing', ours: 'global' })).toEqual(failures);
   });
 
+  it('by itself: reports a stored error each time it is thrown', async () => {
+    const app = await bootstrapRpc({ beside: 'nothing', ours: 'global' });
+    try {
+      for (let message = 0; message < 3; message++) {
+        expect(await app.send('stored')).toHaveProperty('error');
+        await settled();
+      }
+      expect(reported().map((event) => event.message)).toEqual([
+        'could not connect',
+        'could not connect',
+        'could not connect',
+      ]);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("by itself, after its own filters: they answer, and what one for everything answers is reported", async () => {
     // What the app answers with a filter of its own for that kind of
     // exception is the app answering, as a 4xx is.
@@ -981,7 +998,7 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     );
   });
 
-  it('reports for a filter of the app, once for a request however many ask', () => {
+  it('reports for a filter of the app, once for a request however many ask', async () => {
     const response = nodeResponse();
     const host = httpHost({ method: 'GET', route: { path: '/orders/:id' } }, response);
     const failure = new Error('answered by the app');
@@ -1001,6 +1018,20 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     withAdapter(adapter()).catch(resolver, graphqlHost);
     reportException(new NotFoundException(), graphqlHost);
     expect(reported().map((event) => event.message)).toEqual(['resolver failed']);
+
+    // "Once" is for the filters asked about one failure, one right after the
+    // other. The same error object thrown again later is a failure of its own:
+    // remembered for good, a stored error was reported once per process.
+    fetchMock.clearHistory();
+    const stored = new Error('could not connect');
+    reportException(stored, graphqlHost);
+    reportException(stored, graphqlHost);
+    await settled();
+    reportException(stored, graphqlHost);
+    expect(reported().map((event) => event.message)).toEqual([
+      'could not connect',
+      'could not connect',
+    ]);
 
     // Whatever it is handed, it does not throw into the app's filter.
     expect(() => reportException(new Error('x'), {} as ArgumentsHost)).not.toThrow();
