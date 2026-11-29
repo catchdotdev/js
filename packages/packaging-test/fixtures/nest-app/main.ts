@@ -27,7 +27,12 @@ async function main() {
     { logger: false },
   );
   app.useGlobalFilters(
-    new CatchGlobalExceptionFilter('test-key', '1.0.0', 'test', process.env.SINK),
+    new CatchGlobalExceptionFilter(app.getHttpAdapter(), {
+      key: 'test-key',
+      version: '1.0.0',
+      environment: 'test',
+      url: process.env.SINK,
+    }),
   );
   await app.init();
   await app.getHttpAdapter().getInstance().ready();
@@ -41,7 +46,8 @@ async function main() {
     JSON.stringify({
       oneNest:
         forTheFilter.resolve('@nestjs/common') ===
-        require.resolve('@nestjs/common'),
+          require.resolve('@nestjs/common') &&
+        forTheFilter.resolve('@nestjs/core') === require.resolve('@nestjs/core'),
       status: response.statusCode,
       body: response.json(),
     }),

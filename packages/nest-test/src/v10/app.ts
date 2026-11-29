@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { NestFactory } from '@nestjs/core';
+import { APP_FILTER, NestFactory } from '@nestjs/core';
 import * as nest from '@nestjs/common';
 import {
   BadRequestException,
@@ -15,6 +15,7 @@ import {
   NestModule,
   NotFoundException,
   Res,
+  Type,
 } from '@nestjs/common';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import { FastifyAdapter } from '@nestjs/platform-fastify';
@@ -214,19 +215,66 @@ export function middlewareLoads(platform: Platform): boolean {
 }
 
 /**
- * The app, ready for requests. With `filter` false it is plain Nest, to
- * compare answers against.
+ * How the filter is put into the app:
+ * - `plain`: not at all. What Nest answers on its own, to compare against.
+ * - `adapter`: `app.useGlobalFilters(new CatchGlobalExceptionFilter(app.getHttpAdapter()))`.
+ * - `provider`: an `APP_FILTER` provider in a module, created by Nest.
+ * - `bare`: `new CatchGlobalExceptionFilter(key)`, with no adapter.
+ */
+export type Style = 'plain' | 'adapter' | 'provider' | 'bare';
+
+/** The same module with the filter registered as a provider. */
+function withProvider(base: Type<unknown>): Type<unknown> {
+  @Module({
+    imports: [base],
+    providers: [{ provide: APP_FILTER, useClass: CatchGlobalExceptionFilter }],
+  })
+  class WithFilter {}
+  return WithFilter;
+}
+
+/** How often the slow hook of an app has run (see `slowHook` below). */
+export const hookRuns = new WeakMap<INestApplication, { count: number }>();
+
+/**
+ * The app, ready for requests.
+ *
+ * With `slowHook`, a Fastify app gets an `onSend` hook that takes 20 ms, as a
+ * session store or a compression plugin does: a reply is then still on its
+ * way a turn of the event loop after it was sent.
  */
 async function bootstrap(
-  filter = true,
+  style: Style = 'adapter',
   platform: Platform = 'fastify',
+  { slowHook = false }: { slowHook?: boolean } = {},
 ): Promise<INestApplication> {
+  const base: Type<unknown> = middlewareLoads(platform)
+    ? AppModule
+    : AppModuleWithoutMiddleware;
   const app = await NestFactory.create(
-    middlewareLoads(platform) ? AppModule : AppModuleWithoutMiddleware,
+    style === 'provider' ? withProvider(base) : base,
     platform === 'fastify' ? new FastifyAdapter() : new ExpressAdapter(),
     { logger: false },
   );
-  if (filter) app.useGlobalFilters(new CatchGlobalExceptionFilter('test-key'));
+  if (style === 'adapter') {
+    app.useGlobalFilters(
+      new CatchGlobalExceptionFilter(app.getHttpAdapter(), { key: 'test-key' }),
+    );
+  } else if (style === 'bare') {
+    app.useGlobalFilters(new CatchGlobalExceptionFilter('test-key'));
+  }
+  if (slowHook && platform === 'fastify') {
+    const runs = { count: 0 };
+    hookRuns.set(app, runs);
+    app
+      .getHttpAdapter()
+      .getInstance()
+      .addHook('onSend', async (_request: unknown, _reply: unknown, payload: unknown) => {
+        runs.count += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return payload;
+      });
+  }
   await app.init();
   if (platform === 'fastify') {
     await app.getHttpAdapter().getInstance().ready();

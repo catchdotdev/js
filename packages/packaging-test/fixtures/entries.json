@@ -18,8 +18,7 @@
     "Catch"
   ],
   "@catch.dev/nest": [
-    "CatchGlobalExceptionFilter",
-    "answerFor"
+    "CatchGlobalExceptionFilter"
   ],
   "@catch.dev/react": [
     "ErrorBoundary",
