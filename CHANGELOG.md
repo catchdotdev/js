@@ -80,9 +80,12 @@ Node.js
   that code emits by hand (`process.emit`) is left alone.
 - On Bun, which ends a process over an unhandled rejection without raising an
   exception first, the SDK holds the rejection until its report has left, then steps
-  aside and gives it back to Bun. Started with `--unhandled-rejections`, Bun does
-  what Node does in that mode, and so does the SDK; where Bun only warns, a rejection
-  is reported when something listens for it.
+  aside and gives it back to Bun. Started with `--unhandled-rejections`, Bun raises,
+  warns or ends the process as Node does in that mode, and the SDK does what it does
+  on Node, except that Bun never says that a listener has been removed: once the
+  app's listener for rejections has gone, the SDK finds out at the next rejection,
+  reports it, and gives it back to Bun. Where Bun only warns, a rejection is reported
+  when something listens for it.
 - **changed** `identify()` does nothing on a server. It used to send a `ping` event,
   which counted nobody: an event from a server has no visitor.
 - `CATCH_API_KEY`, `CATCH_VERSION`, `CATCH_ENVIRONMENT` and `CATCH_BASE_URL` are read

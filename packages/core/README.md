@@ -205,11 +205,25 @@ passing. What the SDK does there:
   has left, then steps aside and gives it back to Bun. The process ends with exit
   code 1 and the error is reported.
 - **Started with `--unhandled-rejections`** (on the command line or in `BUN_OPTIONS`;
-  Bun does not read `NODE_OPTIONS`), Bun does what Node does in that mode, and the SDK
-  does what it does on Node. One thing is missing: where Bun only warns (`warn`,
-  `warn-with-error-code`), a rejection is reported only when something listens for
-  it. Bun prints a warning only while nothing listens for warnings, so the SDK does
-  not listen for them there.
+  Bun does not read `NODE_OPTIONS`), Bun raises, warns or ends the process as Node
+  does in that mode, and the SDK does what it does on Node, with these differences:
+  - Bun never says that a listener has been removed (it has no `removeListener`
+    event). When your listener for `unhandledRejection` goes (taken away, or added
+    with `once()` and called), the SDK finds out at the next rejection: it reports
+    that one and gives it back to Bun, which then does what it does when nobody
+    listens. Until then, code that asks who listens (a promise library,
+    `process.listeners()`) counts the SDK's listener, and a promise library's
+    rejection in that time is reported and not printed by the library. A listener
+    that your code puts in front of the SDK's (`prependListener`) and then takes away
+    is noticed one rejection late: that rejection is reported, and not given back.
+  - Where Bun only warns (`warn`, `warn-with-error-code`), a rejection is reported
+    only when something listens for it. Bun prints a warning only while nothing
+    listens for warnings, so the SDK does not listen for them there.
+  - With `strict`, Bun tells your listener for rejections about a rejection after
+    raising it, also when nothing listens for `uncaughtException`. Node ends the
+    process first in that case; Bun ends it once your listener has run, and the
+    report may not have left by then. If your listener throws the rejection again,
+    it is reported once.
 
 What Bun prints can differ from what it prints without the SDK: above an error it
 shows where the SDK handed it back and not your own frames, and of two rejections in

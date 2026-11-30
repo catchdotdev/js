@@ -207,8 +207,8 @@ function isOwnPromise(value: unknown): boolean {
  * whatever the global `Promise` is by now: a library's promise would tell the
  * library, which prints the rejection and lets the process run on.
  */
-function rejectForTheRuntime(error: unknown): void {
-  void (async () => {
+function rejectForTheRuntime(error: unknown): Promise<never> {
+  return (async () => {
     throw error;
   })();
 }
@@ -317,15 +317,23 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // exceptions: an app's own listener for rejections may throw the reason
   // again. The exception is then the same event as the rejection.
   const thrownAgain = forTwoTurns();
+  // Rejections that this package gave back to Bun (see onRejection), which Bun
+  // raises as uncaught exceptions where it was told to. They were reported
+  // when they came.
+  const givenBack = forTwoTurns();
 
   /** Report what the runtime has raised as an uncaught exception. */
   const report = (error: unknown, origin: string, last: boolean): Promise<unknown> => {
     const rejection = origin === "unhandledRejection";
     const what = rejection ? reasonOf(error) : error;
     // A rejection raised by the runtime is an event of its own, also when it
-    // has the reason of one reported a moment ago: one error can be rejected
-    // twice. Only an exception is taken for a rejection thrown again.
-    const already = rejection ? undefined : thrownAgain.take(error);
+    // has the reason of one reported a moment ago (one error can be rejected
+    // twice), unless it is one that this package gave back. Only an exception
+    // is taken for a rejection thrown again. (For a reason that is no error,
+    // the runtime raises an error of its own, which says what the reason was.)
+    const already = rejection
+      ? (givenBack.take(error) ?? (what === error ? undefined : givenBack.take(what)))
+      : thrownAgain.take(error);
     if (already) return already;
     if (rejection || mode === "strict") {
       // The runtime raised a rejection as this exception, or (in "strict"
@@ -358,7 +366,11 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // Bun does what Node does in that mode (raises an exception first where the
   // mode says so, warns where it says so), and what is right for Node is
   // right there: a listener that is always on would take every rejection that
-  // the app's own listener for exceptions is waiting for.
+  // the app's own listener for exceptions is waiting for. With one
+  // difference: Bun never says when a listener goes (it has no
+  // `removeListener` event), so this package can be left as the only
+  // listener, and finds that out only when a rejection comes (see
+  // onRejection).
   const bun = typeof process.versions?.bun === "string";
   const holdsRejections = bun && !rejectionModeGiven();
   let always = holdsRejections;
@@ -605,6 +617,31 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // in its own list and on the process).
   const heard = new WeakSet<object>();
 
+  // On Bun: whether a rejection that this package's listener was left alone
+  // to hear goes back to Bun (see onRejection). Only where a listener being
+  // there changes what Bun does with one: left to itself it ends the process,
+  // with `throw` it raises the rejection as an exception, with
+  // `warn-with-error-code` it warns and sets the exit code. With `warn` it
+  // warns either way (given back, a second time), and with `none` it does
+  // nothing either way.
+  const givesBack = holdsRejections || mode === "throw" || mode === "warn-with-error-code";
+
+  // On Bun: whether a listener of somebody else's may be in front of this
+  // package's (put there with `prependListener` after it). Such a listener is
+  // told of a rejection before this one is, and one added with
+  // `prependOnceListener` has gone again by then: finding nobody else there
+  // does not mean that nobody heard. Looked at once a new listener is in place
+  // and at each rejection, and taken to be so in between.
+  let inFront = false;
+  const lookWhereItIs = (): void => {
+    try {
+      inFront =
+        (process.listeners("unhandledRejection") as Listener[]).indexOf(onRejection) > 0;
+    } catch {
+      inFront = true;
+    }
+  };
+
   const onRejection: Listener = (reason: unknown, promise?: unknown): void => {
     // An event with nothing in it. zone.js raises these (0.14 and later).
     if (reason === undefined && promise === undefined) return;
@@ -626,6 +663,43 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
         // To Bun as the rejection it was, unless something has come to
         // listen for rejections meanwhile, which Bun never told of this one.
         return othersForRejections() === 0;
+      });
+      return;
+    }
+
+    // Bun never says when a listener goes, so this one can be the only
+    // listener left once the app's has gone (taken away, or added with
+    // `once` and called). Bun then took this rejection for handled, by this
+    // package, and did nothing of what it was told to do with one that nobody
+    // handles: end the process, warn, set the exit code. Who is there is
+    // asked here, at each rejection, and not left to an event that never
+    // comes.
+    const leftAlone =
+      bun && !always && others.length === 0 && !inFront && isOwnPromise(promise);
+    if (bun) lookWhereItIs();
+    if (leftAlone) {
+      // Reported, and given back to Bun as the rejection it was, once this
+      // listener has stepped aside: Bun does with it what it does with a
+      // rejection that nobody listens for, in the mode it was told. Given
+      // back in the next turn: Bun deals with a rejection made now after the
+      // others of this turn, and of several crashes, the first is the one a
+      // process ends with.
+      const sent = reportAll(reason, false);
+      setImmediate(() => {
+        settle();
+        if (!givesBack) return;
+        if (mode !== "warn-with-error-code" && othersForRejections() > 0) {
+          // Something has begun to listen for rejections since, which Bun
+          // never told of this one: given back as a rejection, it went to
+          // that listener, and the process lived on. Bun had raised it, or
+          // ended the process over it, and so it is thrown. (Where Bun warns
+          // and sets the exit code instead, it goes to that listener: the
+          // only thing to give it back as.)
+          thrownAgain.keep(reason, sent);
+          throw reason;
+        }
+        givenBack.keep(reason, sent);
+        heard.add(rejectForTheRuntime(reason));
       });
       return;
     }
@@ -730,10 +804,19 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       return;
     }
     // Something else is about to listen for rejections (Node says so before
-    // the listener is added): from then on this package can, too.
-    if (!listening) {
+    // the listener is added): from then on this package can, too. On Bun
+    // asked of what is registered, and not only of what this package last
+    // did: Bun never says when a listener goes, and `removeAllListeners` may
+    // have taken this one away unseen.
+    if (!listening || (bun && copies() === 0)) {
       add();
       listening = true;
+    }
+    if (bun) {
+      // Whether the new one goes in front of this package's listener is seen
+      // once it is in place.
+      inFront = true;
+      process.nextTick(lookWhereItIs);
     }
   });
   process.on("removeListener", (event: unknown, listener: unknown) => {

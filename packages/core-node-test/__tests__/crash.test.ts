@@ -1873,6 +1873,164 @@ describe('a crashing process (node)', () => {
     expect(messages()).toEqual(['only warned about']);
   });
 
+  (bun ? it : it.skip)('on Bun, ends over a rejection once the app has stopped listening, where it was told a mode', async () => {
+    // Bun never says that a listener has gone: it has no `removeListener`
+    // event. The package, a listener while the app has one, stayed when the
+    // app's had gone, and the next rejection was taken for handled: the
+    // process ran on, to exit code 0, where without the package it ended
+    // (with `throw`) or ended with exit code 1 (`warn-with-error-code`).
+    const both = ['after it stopped', 'while the app listened'];
+    const shapes: Record<string, [string, string[]]> = {
+      'taken away': [
+        `const mine = ${saw};\n` +
+          `process.on('unhandledRejection', mine);\n` +
+          `Promise.reject(new Error('while the app listened'));\n` +
+          `setTimeout(() => { process.off('unhandledRejection', mine); Promise.reject(new Error('after it stopped')); }, 50);\n`,
+        both,
+      ],
+      'taken away before anything was rejected': [
+        `const mine = ${saw};\n` +
+          `process.on('unhandledRejection', mine);\n` +
+          `setTimeout(() => { process.off('unhandledRejection', mine); Promise.reject(new Error('after it stopped')); }, 50);\n`,
+        ['after it stopped'],
+      ],
+      'added with once()': [
+        `process.once('unhandledRejection', ${saw});\n` +
+          `Promise.reject(new Error('while the app listened'));\n` +
+          `setTimeout(() => Promise.reject(new Error('after it stopped')), 50);\n`,
+        both,
+      ],
+      'added with once(), two in one turn': [
+        `process.once('unhandledRejection', ${saw});\n` +
+          `setTimeout(() => { Promise.reject(new Error('while the app listened')); Promise.reject(new Error('after it stopped')); }, 20);\n`,
+        both,
+      ],
+      // What Bun raises for a reason that is no error is an error of its own:
+      // still the rejection that was reported.
+      'added with once(), reasons that are no errors': [
+        `process.once('unhandledRejection', (reason) => console.log('app saw: ' + reason));\n` +
+          `Promise.reject('while the app listened');\n` +
+          `setTimeout(() => Promise.reject('after it stopped'), 50);\n`,
+        both,
+      ],
+    };
+    for (const mode of ['throw', 'warn-with-error-code']) {
+      for (const [shape, [program, reports]] of Object.entries(shapes)) {
+        received = [];
+        const script = setUp() + program + `setTimeout(() => console.log('still here'), 500);\n`;
+        const flags = [`--unhandled-rejections=${mode}`];
+        const result = await run(script, flags, {}, bun);
+        const plain = await run(without(script), flags, {}, bun);
+
+        expect({ mode, shape, code: plain.code }).toEqual({ mode, shape, code: 1 });
+        expect({ mode, shape, code: result.code, stdout: result.stdout }).toEqual({
+          mode,
+          shape,
+          code: plain.code,
+          stdout: plain.stdout,
+        });
+        expect({ mode, shape, reported: messages().sort() }).toEqual({
+          mode,
+          shape,
+          reported: reports,
+        });
+      }
+    }
+  });
+
+  (bun ? it : it.skip)("on Bun, leaves a rejection to a listener put in front, and listens again beside the app's", async () => {
+    // A listener put in front of the package's (prependOnceListener) has
+    // been told of a rejection by the time the package is, and has gone
+    // again. Finding nobody else there is then not being left alone.
+    const flags = ['--unhandled-rejections=throw'];
+    const handledInFront =
+      setUp() +
+      `process.prependOnceListener('unhandledRejection', ${saw});\n` +
+      `Promise.reject(new Error('handled in front'));\n` +
+      `setTimeout(() => console.log('still here'), 300);\n`;
+    const handled = await run(handledInFront, flags, {}, bun);
+    const handledPlain = await run(without(handledInFront), flags, {}, bun);
+    expect(handledPlain.code).toBe(0);
+    expect(handled.code).toBe(0);
+    expect(handled.stdout).toBe(handledPlain.stdout);
+    expect(messages()).toEqual(['handled in front']);
+
+    // Once it has gone, the next rejection is nobody's.
+    received = [];
+    const goneFromFront =
+      setUp() +
+      `process.prependOnceListener('unhandledRejection', ${saw});\n` +
+      `Promise.reject(new Error('handled in front'));\n` +
+      `setTimeout(() => Promise.reject(new Error('nobody listens now')), 100);\n` +
+      `setTimeout(() => console.log('still here'), 400);\n`;
+    const gone = await run(goneFromFront, flags, {}, bun);
+    const gonePlain = await run(without(goneFromFront), flags, {}, bun);
+    expect(gonePlain.code).toBe(1);
+    expect(gone.code).toBe(1);
+    expect(gone.stdout).toBe(gonePlain.stdout);
+    expect(messages()).toEqual(['handled in front', 'nobody listens now']);
+
+    // A listener that the app adds once the package has heard such a
+    // rejection, and before it is given back, was never told of it by Bun,
+    // and is not told by the package either: the process still ends.
+    received = [];
+    const lateListener =
+      setUp() +
+      `process.once('unhandledRejection', ${saw});\n` +
+      `Promise.reject(new Error('handled'));\n` +
+      `setTimeout(() => {\n` +
+      `  Promise.reject(new Error('nobody listened yet'));\n` +
+      `  setImmediate(() => process.on('unhandledRejection', (reason) => console.log('late listener: ' + reason.message)));\n` +
+      `}, 50);\n` +
+      `setTimeout(() => console.log('still here'), 500);\n`;
+    const late = await run(lateListener, flags, {}, bun);
+    const latePlain = await run(without(lateListener), flags, {}, bun);
+    expect(latePlain.code).toBe(1);
+    expect(late.code).toBe(1);
+    expect(late.stdout).toBe(latePlain.stdout);
+    expect(messages()).toEqual(['handled', 'nobody listened yet']);
+
+    // Where Bun warns about every rejection, whoever listens, the package
+    // left alone steps aside and gives nothing back: given back, the
+    // rejection was warned about twice.
+    received = [];
+    const warns =
+      setUp() +
+      `process.once('unhandledRejection', ${saw});\n` +
+      `Promise.reject(new Error('heard by the app'));\n` +
+      `setTimeout(() => Promise.reject(new Error('only warned about')), 50);\n` +
+      `setTimeout(() => console.log('still here'), 300);\n`;
+    const warned = await run(warns, ['--unhandled-rejections=warn'], {}, bun);
+    const warnedPlain = await run(without(warns), ['--unhandled-rejections=warn'], {}, bun);
+    expect(warnedPlain.stderr).toContain('only warned about');
+    expect(steady(warned.stderr)).toBe(steady(warnedPlain.stderr));
+    expect(warned.stdout).toBe(warnedPlain.stdout);
+    expect(messages().sort()).toEqual(['heard by the app', 'only warned about']);
+
+    // `removeAllListeners` takes the package's listener away too, and Bun
+    // does not say so: when the app listened again, the package did not,
+    // and what the app's listener handled went unreported.
+    for (const mode of [[], ['--unhandled-rejections=throw']]) {
+      received = [];
+      const cleared = await run(
+        setUp() +
+          `process.on('unhandledRejection', () => {});\n` +
+          `process.removeAllListeners('unhandledRejection');\n` +
+          `process.on('unhandledRejection', ${saw});\n` +
+          `Promise.reject(new Error('heard by the listener put back'));\n` +
+          `setTimeout(() => { console.log('still here'); process.exit(0); }, 300);\n`,
+        mode,
+        {},
+        bun,
+      );
+      expect(cleared.stdout).toBe('app saw: heard by the listener put back\nstill here\n');
+      expect({ mode, reported: messages() }).toEqual({
+        mode,
+        reported: ['heard by the listener put back'],
+      });
+    }
+  });
+
   (bun ? it : it.skip)("on Bun, reports once a strict-mode rejection that the app's own listener throws again", async () => {
     // Bun tells the listeners for rejections after it has raised one, also
     // where nothing listens for exceptions (Node ends the process first).
