@@ -58,7 +58,8 @@ Node.js
   the global `Promise` is such a library's (zone.js, or Bluebird set as the global
   one), a process still ends over a rejection of one of Node's own promises.
 - With `--unhandled-rejections=strict` a rejection ends the process, or goes to the
-  app's own `uncaughtException` listener, as it does without the SDK. Reports are sent
+  app's own `uncaughtException` listener, as it does without the SDK. One that the
+  app's own listener for rejections then throws again is reported once. Reports are sent
   with Node's own http client where there is one to be had (Node 20.16 and 22.3
   onwards): in that mode, on Node 22.13 and later, `fetch` stops working in a process
   once a rejection has been raised.

@@ -214,6 +214,18 @@ function rejectForTheRuntime(error: unknown): void {
 }
 
 /**
+ * What a reason is remembered by: the value itself, and for one that is no
+ * object (a number, nothing at all) its text. The text is all the runtime
+ * keeps of such a reason when it raises the rejection as an uncaught
+ * exception ('The promise rejected with the reason "503"'), and the value is
+ * what an app's listener throws again.
+ */
+const keyOf = (value: unknown): unknown =>
+  isObject(value) || typeof value === "function" || typeof value === "string"
+    ? value
+    : String(value);
+
+/**
  * What Node's warning about an unhandled rejection said, as something to
  * report: an error's stack, or what kind of thing the reason was.
  */
@@ -258,60 +270,80 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // Whether `hold` is a listener right now.
   let holding = false;
 
+  /**
+   * Reports on their way, each kept for two turns of the event loop under
+   * what it reported, for when the same event turns up again in another
+   * shape. It is then not reported a second time, and the report already on
+   * its way is the one that is waited for.
+   *
+   * Kept by what was reported, whatever it is (see keyOf): a string or a
+   * number that turns up again is taken for the one just reported. (Two
+   * unrelated crashes with the same text in the same turn then count as one,
+   * which is the cheaper mistake: kept by object only, every such reason was
+   * reported twice.)
+   */
+  const forTwoTurns = () => {
+    const kept = new Map<unknown, Promise<unknown>[]>();
+    return {
+      keep(value: unknown, sent: Promise<unknown>): void {
+        const key = keyOf(value);
+        const list = kept.get(key);
+        if (list) list.push(sent);
+        else kept.set(key, [sent]);
+        // Whatever brings it round again does so within this turn of the
+        // event loop or the next. After that the same error object turning up
+        // is a new event: an app may well throw one error twice.
+        setImmediate(() =>
+          setImmediate(() => {
+            const left = kept.get(key);
+            if (!left) return;
+            const at = left.indexOf(sent);
+            if (at >= 0) left.splice(at, 1);
+            if (left.length === 0) kept.delete(key);
+          }),
+        );
+      },
+      take(value: unknown): Promise<unknown> | undefined {
+        const key = keyOf(value);
+        const list = kept.get(key);
+        if (!list) return undefined;
+        const sent = list.shift();
+        if (list.length === 0) kept.delete(key);
+        return sent;
+      },
+    };
+  };
   // Rejections that were reported and may yet come round as uncaught
-  // exceptions: an app's own listener may throw the reason again. The
-  // exception is then the same event as the rejection. It is not reported a
-  // second time, and the report already on its way is the one that is waited
-  // for.
-  //
-  // Remembered by what it is, whatever it is: a string or a number thrown
-  // again is taken for the one just reported. (Two unrelated crashes with the
-  // same text in the same turn then count as one, which is the cheaper
-  // mistake: remembered by object only, every such reason was reported twice.)
-  type Expected = { sent: Promise<unknown> };
-  const comingRound = new Map<unknown, Expected[]>();
-  const expectAgain = (error: unknown, sent: Promise<unknown>): void => {
-    const expected: Expected = { sent };
-    const list = comingRound.get(error);
-    if (list) list.push(expected);
-    else comingRound.set(error, [expected]);
-    // Whatever throws it again does so within this turn of the event loop or
-    // the next. After that the same error object turning up is a new event: an
-    // app may well throw one error twice.
-    setImmediate(() =>
-      setImmediate(() => {
-        const left = comingRound.get(error);
-        if (!left) return;
-        const at = left.indexOf(expected);
-        if (at >= 0) left.splice(at, 1);
-        if (left.length === 0) comingRound.delete(error);
-      }),
-    );
-  };
-  const cameRound = (error: unknown): Promise<unknown> | undefined => {
-    const list = comingRound.get(error);
-    if (!list) return undefined;
-    const expected = list.shift();
-    if (list.length === 0) comingRound.delete(error);
-    return expected?.sent;
-  };
+  // exceptions: an app's own listener for rejections may throw the reason
+  // again. The exception is then the same event as the rejection.
+  const thrownAgain = forTwoTurns();
 
-  /** Report what Node has raised as an uncaught exception. */
+  /** Report what the runtime has raised as an uncaught exception. */
   const report = (error: unknown, origin: string, last: boolean): Promise<unknown> => {
-    const already = cameRound(error);
+    const rejection = origin === "unhandledRejection";
+    const what = rejection ? reasonOf(error) : error;
+    // A rejection raised by the runtime is an event of its own, also when it
+    // has the reason of one reported a moment ago: one error can be rejected
+    // twice. Only an exception is taken for a rejection thrown again.
+    const already = rejection ? undefined : thrownAgain.take(error);
     if (already) return already;
-    if (origin === "unhandledRejection" || mode === "strict") {
-      // Node raised a rejection as this exception, or (in "strict" mode) may
-      // be in the middle of dealing with one: an exception thrown by the
-      // app's own listener for rejections comes from in there too, with the
-      // origin of any other exception. A request started from inside Node's
-      // handling of rejections can end the process with a failed assertion
-      // (Node 22.13 to 22.19, in "strict" mode). So the report starts a turn
-      // later.
-      const what = origin === "unhandledRejection" ? reasonOf(error) : error;
-      return new Promise((resolve) => {
+    if (rejection || mode === "strict") {
+      // The runtime raised a rejection as this exception, or (in "strict"
+      // mode) may be in the middle of dealing with one: an exception thrown
+      // by the app's own listener for rejections comes from in there too,
+      // with the origin of any other exception. A request started from inside
+      // Node's handling of rejections can end the process with a failed
+      // assertion (Node 22.13 to 22.19, in "strict" mode). So the report
+      // starts a turn later.
+      const sent = new Promise<unknown>((resolve) => {
         setImmediate(() => resolve(reportAll(what, last)));
       });
+      // In "strict" mode the runtime goes on to tell the listeners for
+      // rejections about one it has raised: Bun always, Node when the process
+      // lived through it (an app's listener for exceptions). One of them may
+      // throw the reason again, and that is this same event.
+      if (rejection && mode === "strict") thrownAgain.keep(what, sent);
+      return sent;
     }
     return reportAll(error, last);
   };
@@ -600,7 +632,7 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
 
     // Somebody else is listening: what becomes of the process is theirs to
     // decide.
-    expectAgain(reason, reportAll(reason, false));
+    thrownAgain.keep(reason, reportAll(reason, false));
     // Told to warn, Node warns about this rejection as well as telling the
     // listeners. That warning is not a second event (see the end of this file).
     if (fromWarnings && mode === "warn" && isOwnPromise(promise)) heardAndWarned += 1;

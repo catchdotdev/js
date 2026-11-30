@@ -818,17 +818,27 @@ describe('a crashing process (node)', () => {
   });
 
   it('reports a rejection as often as it happened, when one error is rejected twice', async () => {
-    const result = await run(
-      setUp() +
-        `process.on('uncaughtException', ${saw});\n` +
-        `const failed = Promise.reject(new Error('one error, two branches'));\n` +
-        `failed.then(() => {});\n` +
-        `failed.then(() => {});\n` +
-        `setTimeout(() => process.exit(0), 600);\n`,
-    );
+    // Also in "strict" mode, where a rejection that was raised is kept for a
+    // moment, in case the app's listener for rejections throws it again: a
+    // second rejection with the same error is not that.
+    for (const flags of [[], ['--unhandled-rejections=strict']]) {
+      received = [];
+      const result = await run(
+        setUp() +
+          `process.on('uncaughtException', ${saw});\n` +
+          `const failed = Promise.reject(new Error('one error, two branches'));\n` +
+          `failed.then(() => {});\n` +
+          `failed.then(() => {});\n` +
+          `setTimeout(() => process.exit(0), 600);\n`,
+        flags,
+      );
 
-    expect(result.stdout.match(/app saw: one error, two branches/g)).toHaveLength(2);
-    expect(messages()).toEqual(['one error, two branches', 'one error, two branches']);
+      expect(result.stdout.match(/app saw: one error, two branches/g)).toHaveLength(2);
+      expect({ flags, reported: messages() }).toEqual({
+        flags,
+        reported: ['one error, two branches', 'one error, two branches'],
+      });
+    }
   });
 
   it('reports a crash with an error that was rejected, and handled, a while before', async () => {
@@ -1488,6 +1498,31 @@ describe('a crashing process (node)', () => {
     expect(messages()).toEqual(['strict, heard twice by the app']);
   });
 
+  /** In "strict" mode: an app that listens for both events, and throws the rejection again. */
+  const strictRethrown =
+    `process.on('uncaughtException', (error, origin) => console.log('app saw: ' + origin));\n` +
+    `process.on('unhandledRejection', (reason) => { throw reason; });\n` +
+    `Promise.reject(new Error('thrown again in strict mode'));\n` +
+    `setTimeout(() => Promise.reject('timeout'), 100);\n` +
+    `setTimeout(() => Promise.reject(503), 200);\n` +
+    `setTimeout(() => process.exit(0), 600);\n`;
+
+  it("reports once a strict-mode rejection that the app's own listener throws again", async () => {
+    // In "strict" mode the runtime raises a rejection first, and tells the
+    // listeners for rejections afterwards: Node when the process lived
+    // through the raise, Bun always. One that throws the reason again raises
+    // the same event a second time, and it was reported twice.
+    const flag = ['--unhandled-rejections=strict'];
+    const result = await run(setUp() + strictRethrown, flag);
+    const plain = await run(strictRethrown, flag);
+
+    expect(plain.stdout).toBe(
+      'app saw: unhandledRejection\napp saw: uncaughtException\n'.repeat(3),
+    );
+    expect(result.stdout).toBe(plain.stdout);
+    expect(messages()).toEqual(['thrown again in strict mode', 'timeout', '503']);
+  });
+
   it("does not take a promise library's rejection for one that Node warns about", async () => {
     // Where Node warns and tells the listeners too, the warning for a
     // rejection this package was told of is not a second event. That count is
@@ -1836,6 +1871,32 @@ describe('a crashing process (node)', () => {
     expect(notTold.stderr).toContain('a warning of the app');
     expect(notTold.stdout).toBe(notToldPlain.stdout);
     expect(messages()).toEqual(['only warned about']);
+  });
+
+  (bun ? it : it.skip)("on Bun, reports once a strict-mode rejection that the app's own listener throws again", async () => {
+    // Bun tells the listeners for rejections after it has raised one, also
+    // where nothing listens for exceptions (Node ends the process first).
+    const flag = ['--unhandled-rejections=strict'];
+    const result = await run(setUp() + strictRethrown, flag, {}, bun);
+    const plain = await run(strictRethrown, flag, {}, bun);
+    expect(result.stdout).toBe(plain.stdout);
+    expect(messages()).toEqual(['thrown again in strict mode', 'timeout', '503']);
+
+    // Nothing listens for exceptions: Bun ends the process once the listener
+    // for rejections has run. Reported once at most (the report may not be
+    // out by then), never twice.
+    received = [];
+    const alone =
+      setUp() +
+      `setInterval(() => {}, 60000);\n` +
+      `process.on('unhandledRejection', (reason) => { throw reason; });\n` +
+      `Promise.reject(new Error('thrown again, nobody else listens'));\n`;
+    const ended = await run(alone, flag, {}, bun);
+    const endedPlain = await run(without(alone), flag, {}, bun);
+    expect(endedPlain.code).toBe(1);
+    expect(ended.code).toBe(1);
+    expect(ended.stdout).toBe(endedPlain.stdout);
+    expect(messages().length).toBeLessThanOrEqual(1);
   });
 
   it('keeps to the per-minute limit in a process that something else keeps alive', async () => {
