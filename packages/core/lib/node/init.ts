@@ -207,8 +207,8 @@ function isOwnPromise(value: unknown): boolean {
  * whatever the global `Promise` is by now: a library's promise would tell the
  * library, which prints the rejection and lets the process run on.
  */
-function rejectForTheRuntime(error: unknown): void {
-  void (async () => {
+function rejectForTheRuntime(error: unknown): Promise<never> {
+  return (async () => {
     throw error;
   })();
 }
@@ -769,12 +769,16 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // app added in one of them was handed the crash, which Bun never gives
       // it. The price: of several rejections nobody listens for in one turn,
       // Bun deals with this one after the others, where it would have been
-      // first, and a process that ends over them prints another of them.
+      // first. (A listener added with once() is not found out this way, see
+      // below; one that the app took away with off() is.)
       const sent = reportAll(reason, false);
       settle();
       if (givesBack) {
         givenBack.keep(reason, sent);
-        rejectForTheRuntime(reason);
+        // Should something come to listen beside this listener before Bun
+        // deals with it (an app's listener for exceptions that starts to
+        // listen for rejections), this one has heard of it already.
+        heard.add(rejectForTheRuntime(reason));
       }
       return;
     }
@@ -782,6 +786,22 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     // Somebody else is listening: what becomes of the process is theirs to
     // decide.
     thrownAgain.keep(reason, reportAll(reason, false));
+    if (bun && !always && mode === "throw") {
+      // A listener added with once() goes as it is called, which Bun does not
+      // say either. Looked at once Bun is done with this rejection, and before
+      // the next: alone then, this listener steps aside, and Bun deals with
+      // the next rejection itself, in its turn and as the rejection it is.
+      // (Found alone only at that rejection, it was given back, and Bun dealt
+      // with it after the others of its turn: an app's listener for
+      // exceptions was handed them in another order.) With `throw` only,
+      // where Bun reports what it raises to this package anyway: where Bun
+      // only warns, this listener stays, to report the next rejection.
+      try {
+        queueMicrotask(() => settle());
+      } catch {
+        // Then it is found out at the next rejection.
+      }
+    }
     // Told to warn, Node warns about this rejection as well as telling the
     // listeners. That warning is not a second event (see the end of this file).
     if (fromWarnings && mode === "warn" && isOwnPromise(promise)) heardAndWarned += 1;

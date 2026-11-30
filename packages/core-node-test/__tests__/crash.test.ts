@@ -2198,6 +2198,77 @@ describe('a crashing process (node)', () => {
     }
   });
 
+  (bun ? it : it.skip)("on Bun, keeps the order of rejections once the app's once() listener has had one", async () => {
+    // The app's listener, added with once(), has gone, which Bun does not
+    // say. Found alone at the next rejection, the package gave it back to
+    // Bun, which dealt with it after the other rejections of that turn: an
+    // app's listener for exceptions was handed them in another order, and
+    // one that ends the process with a code taken from the first ended it
+    // with another code. The package now steps aside as soon as that
+    // listener has gone, and Bun deals with each rejection in its turn.
+    const errors =
+      `const R2 = Object.assign(new Error('R2'), { exitCode: 78 });\n` +
+      `const R3 = Object.assign(new Error('R3'), { exitCode: 69 });\n`;
+    const start = `process.once('unhandledRejection', ${saw});\n` + `Promise.reject(new Error('R1'));\n`;
+    const twoInOneTurn = `setTimeout(() => { Promise.reject(R2); Promise.reject(R3); }, 50);\n`;
+    const shapes: Record<string, [string, string[] | undefined]> = {
+      'the app logs every exception': [
+        `process.on('uncaughtException', (error, origin) => console.log('app saw ' + error.message + ' (' + origin + ')'));\n` +
+          `setTimeout(() => console.log('still here'), 400);\n`,
+        ['R1', 'R2', 'R3'],
+      ],
+      // (It ends the process at once: what has been reported by then varies.)
+      'the app ends with a code taken from the first exception': [
+        `process.on('uncaughtException', (error) => { console.log('fatal: ' + error.message); process.exit(error.exitCode); });\n`,
+        undefined,
+      ],
+      'the app starts listening for rejections at its first exception': [
+        `process.once('uncaughtException', (error) => { console.log('first: ' + error.message); process.on('unhandledRejection', (reason) => console.log('listener got: ' + reason.message)); });\n` +
+          `setTimeout(() => console.log('still here'), 400);\n`,
+        ['R1', 'R2', 'R3'],
+      ],
+    };
+    for (const [shape, [program, reports]] of Object.entries(shapes)) {
+      received = [];
+      const script = setUp() + errors + start + program + twoInOneTurn;
+      const flags = ['--unhandled-rejections=throw'];
+      const result = await run(script, flags, {}, bun);
+      const plain = await run(without(script), flags, {}, bun);
+
+      expect({ shape, code: result.code, stdout: result.stdout }).toEqual({
+        shape,
+        code: plain.code,
+        stdout: plain.stdout,
+      });
+      if (reports) {
+        expect({ shape, reported: messages().sort() }).toEqual({ shape, reported: reports });
+      }
+    }
+  });
+
+  (bun ? it : it.skip)('on Bun, reports once a rejection it gave back that a listener added meanwhile takes', async () => {
+    // Taken away with off(), the app's listener is noticed at the next
+    // rejection, which is given back to Bun, and dealt with after the other
+    // rejections of that turn. A listener that the app adds at the first of
+    // those is handed it, and the package, listening beside it again, was
+    // told of it once more and reported it twice.
+    const result = await run(
+      setUp() +
+        `const mine = ${saw};\n` +
+        `process.on('unhandledRejection', mine);\n` +
+        `process.once('uncaughtException', () => process.on('unhandledRejection', (reason) => console.log('listener got: ' + reason.message)));\n` +
+        `setTimeout(() => { process.off('unhandledRejection', mine); Promise.reject(new Error('R2')); Promise.reject(new Error('R3')); }, 50);\n` +
+        `setTimeout(() => console.log('still here'), 400);\n`,
+      ['--unhandled-rejections=throw'],
+      {},
+      bun,
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('still here');
+    expect(messages().sort()).toEqual(['R2', 'R3']);
+  });
+
   (bun ? it : it.skip)('on Bun left to itself, does not end a process over a rejection that a listener in front handled', async () => {
     // Left to itself, Bun ends a process over a rejection that nobody listens
     // for, and the package holds back one that it finds nobody else listening

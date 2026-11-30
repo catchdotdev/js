@@ -85,9 +85,10 @@ Node.js
   SDK's has handled (`prependOnceListener`, a test runner passing it on) is left to
   it. Started with `--unhandled-rejections`, Bun raises,
   warns or ends the process as Node does in that mode, and the SDK does what it does
-  on Node, except that Bun never says that a listener has been removed: once the
-  app's listener for rejections has gone, the SDK finds out at the next rejection,
-  reports it, and gives it back to Bun at once, which deals with it as it does when
+  on Node, except that Bun never says that a listener has been removed. Once the
+  app's listener for rejections has gone, the SDK steps aside: with `throw`, as soon
+  as one added with `once()` has been called; otherwise at the next rejection, which
+  it reports and gives back to Bun at once, for Bun to deal with as it does when
   nobody listens. Where Bun only warns, a rejection is reported when something
   listens for it.
 - **changed** `identify()` does nothing on a server. It used to send a `ping` event,

@@ -215,12 +215,17 @@ passing. What the SDK does there:
   Bun does not read `NODE_OPTIONS`), Bun raises, warns or ends the process as Node
   does in that mode, and the SDK does what it does on Node, with these differences:
   - Bun never says that a listener has been removed (it has no `removeListener`
-    event). When your listener for `unhandledRejection` goes (taken away, or added
-    with `once()` and called), the SDK finds out at the next rejection: it reports
-    that one and gives it back to Bun at once, which then does with it what it does
-    when nobody listens (a listener of yours added after it is not handed it). Bun
-    deals with it after the other rejections of that turn, so a listener of yours
-    for `uncaughtException` may be handed those first. Until then, code that asks who listens (a promise library,
+    event). With `throw`, a listener of yours for `unhandledRejection` added with
+    `once()` is seen to have gone as soon as Bun is done with the rejection it was
+    called for, and Bun deals with the next ones itself. Otherwise (one taken away
+    with `off()` or `removeAllListeners()`, or added with `once()` in another mode)
+    the SDK finds out at the next rejection: it reports that one and gives it back
+    to Bun at once, which then does with it what it does when nobody listens (a
+    listener of yours added after it is not handed it). Bun deals with the one given
+    back after the other rejections of that turn. With `throw`, a listener of yours
+    for `uncaughtException` is then handed those first, and one that ends the
+    process with a code taken from the first error it is handed can end it with
+    another code. Until then, code that asks who listens (a promise library,
     `process.listeners()`) counts the SDK's listener, and a promise library's
     rejection in that time is reported and not printed by the library. A listener
     that your code puts in front of the SDK's (`prependListener`) and then takes away
