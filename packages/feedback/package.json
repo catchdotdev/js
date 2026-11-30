@@ -7,6 +7,8 @@
   "main": "./dist/cjs/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "unpkg": "dist/feedback.iife.js",
+  "jsdelivr": "dist/feedback.iife.js",
   "exports": {
     ".": {
       "import": {
@@ -17,7 +19,9 @@
         "types": "./dist/cjs/index.d.ts",
         "default": "./dist/cjs/index.js"
       }
-    }
+    },
+    "./dist/feedback.iife.js": "./dist/feedback.iife.js",
+    "./package.json": "./package.json"
   },
   "files": [
     "dist/"
