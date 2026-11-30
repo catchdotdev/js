@@ -1,0 +1,175 @@
+# Release: publishes the packages to npm once CI has passed on main.
+#
+# Raising a package's version in a change merged to main is the decision to
+# release it. When the "CI" workflow passes for a push to main, this publishes
+# every package whose version npm doesn't have yet, dependencies first, waits
+# until npm serves each one, and tags the commit <name>@<version>
+# (@catch.dev/core@1.0.5). README.md, "Releasing", has the rest.
+#
+# Two jobs, so that the one holding credentials runs none of the
+# dependencies' code:
+#   plan     installs, builds, decides (scripts/release.mjs plan), packs each
+#            package with `yarn pack` and checks the tarballs. Read-only.
+#   publish  publishes those exact tarballs with provenance, checks that npm
+#            serves them, pushes the tags. Installs nothing.
+#
+# A run that fails partway can be re-run: what npm has already is skipped, and
+# a version npm has without its tag gets the tag.
+#
+# Dry run: Actions > Release > Run workflow (dry run is on by default), or
+#   gh workflow run release.yml --ref <branch> -f dry_run=true
+# It runs every check, packs every tarball, lists what would be published and
+# tagged, and keeps the tarballs as the run's "release" artifact.
+#
+# Publishing waits, with a notice and without failing, until
+#   - the NPM_TOKEN secret is set: an npm granular access token made on the
+#     catch.dev account (npm shows the publishing account on each package's
+#     page), with read and write access to @catch.dev, allowed to bypass 2FA;
+#   - the repository is public: npm takes provenance only from public ones.
+#
+# Later: npm's trusted publishing (OIDC, no token) can replace NPM_TOKEN once
+# the packages exist on npm, and has to before about January 2027, when npm
+# plans to stop direct publishing with 2FA-bypass tokens. For each package on
+# npmjs.com: Settings > Trusted publisher > GitHub Actions, catchdotdev / js /
+# release.yml. Then publish with npm 11.5.1 or later (Node 22.14 or later),
+# drop NODE_AUTH_TOKEN and NPM_TOKEN_SET, and delete the secret.
+
+name: Release
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run: check and pack everything, publish nothing'
+        type: boolean
+        default: true
+
+# One release at a time, and never cancel one that has started. Each dry run
+# has a group of its own, so it never takes the place of a release that waits.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && format('release-dry-run-{0}', github.run_id) || 'release' }}
+  cancel-in-progress: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    # After CI passed on a push to main in this repository, or by hand. (A pull
+    # request from a fork's own branch named main runs CI as a pull_request.)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # whether CI passed, for a release started by hand
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      publish: ${{ steps.plan.outputs.publish }}
+    env:
+      # The commit CI passed on, or the one this run was started on.
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      RELEASE_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          # main and the tags: whether the commit is on main, what is tagged.
+          fetch-depth: 0
+          # This job runs the dependencies' code: no token stays behind.
+          persist-credentials: false
+
+      - name: Check that CI passed on this commit
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::A release runs from main. Start it on main, or as a dry run."
+            exit 1
+          fi
+          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?head_sha=$RELEASE_SHA&event=push&per_page=1" \
+            --jq '.workflow_runs[0].conclusion // "none"')
+          if [ "$conclusion" != success ]; then
+            echo "::error::CI has not passed on ${RELEASE_SHA::7} (its last run: $conclusion)."
+            exit 1
+          fi
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Enable Corepack (Yarn 4)
+        run: corepack enable
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Build
+        run: yarn build
+
+      - name: Decide, pack and check
+        id: plan
+        env:
+          # After CI: main's newest commit when this run began. If main has
+          # moved past the commit CI passed on, that newer commit's own CI run
+          # releases it. (npm's provenance names this run's commit, which is
+          # main's newest, so it must be the commit that gets built.)
+          RELEASE_MAIN_HEAD: ${{ github.event_name == 'workflow_run' && github.sha || '' }}
+          NPM_TOKEN_SET: ${{ secrets.NPM_TOKEN != '' }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: node scripts/release.mjs plan --out "$RUNNER_TEMP/release"
+
+      - name: Keep the tarballs
+        uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  publish:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # push the tags
+      id-token: write # sign npm's provenance statement
+    steps:
+      # The token the checkout leaves behind is what pushes the tags. Nothing
+      # in this job runs the dependencies' code: it installs nothing.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          registry-url: https://registry.npmjs.org
+
+      - name: Fetch the tarballs the plan checked
+        uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+
+      - name: Publish, check what npm serves, tag
+        env:
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node scripts/release.mjs publish --dir "$RUNNER_TEMP/release"

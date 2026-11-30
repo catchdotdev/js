@@ -46,24 +46,55 @@ The feedback widget's browser tests are separate:
 yarn workspace @catch.dev/feedback-test run test:e2e
 ```
 
-## Publishing
+## Releasing
 
-See [CHANGELOG.md](CHANGELOG.md) for what has changed since the last release.
+Raising a package's version in a change merged to `main` is the decision to release it.
+Once CI passes on `main`, the [Release workflow](.github/workflows/release.yml)
+publishes every package whose version npm doesn't have yet. Several can go out
+together.
 
 1. Bump the version in the package's `package.json`, and set the range the other
-   packages ask for to the version you are publishing (`"@catch.dev/core": "^1.1.0"`
-   in theirs), then run `yarn install`. The packages are built to work with each
+   packages ask for to the version you are releasing (`"@catch.dev/core": "^1.1.0"`
+   in theirs), then run `yarn install`. The packages are built and tested with each
    other as they are in this repository: a range that still admits an older release
-   lets an app end up with a pair that does not load.
-2. Publish in dependency order: `@catch.dev/core` first, then `@catch.dev/react`, then
-   the rest. In each package's directory:
+   lets an app end up with a pair that does not load, so the release refuses one.
+2. Say what changed in [CHANGELOG.md](CHANGELOG.md).
+3. Merge. Nothing else.
 
-   ```bash
-   npm publish
-   ```
+The workflow takes the packages dependencies first (`@catch.dev/core`, then
+`@catch.dev/react`, then `@catch.dev/next`, ...), with
+[`scripts/release.mjs`](scripts/release.mjs):
 
-   `prepublishOnly` builds the package first. `npm pack --dry-run` shows what would be
-   published without publishing it.
+- **Decides.** A version npm doesn't have is published; one it has is left alone; one
+  lower than the newest on npm stops the release. A prerelease (`1.1.0-beta.0`) goes
+  out under the `next` dist-tag, and `latest` only ever moves up.
+- **Packs and checks.** `yarn pack` writes `workspace:` ranges out as versions. The
+  tarball must hold `LICENSE`, `README.md`, `dist/` and every file `package.json`
+  names, and nothing else; no `workspace:` range left; source maps that name their
+  sources by relative paths; no email address but catch.dev's and no path inside a
+  home folder; catch.dev as the author and this repository as `repository`.
+- **Publishes** that tarball with
+  [provenance](https://docs.npmjs.com/generating-provenance-statements), waits until
+  npm serves exactly it, then tags the commit `<name>@<version>`
+  (`@catch.dev/core@1.0.5`).
+
+It publishes nothing, and says why, until the `NPM_TOKEN` secret is set and the
+repository is public: npm takes provenance only from public repositories. A run that
+fails partway can be re-run: what npm has is skipped, and a version npm has without
+its tag gets the tag.
+
+**Dry run**: Actions → Release → Run workflow (dry run is on by default), or
+`gh workflow run release.yml --ref <branch> -f dry_run=true`. It runs every check,
+lists what would be published and tagged, and keeps the tarballs as the run's
+`release` artifact. The release script's own tests run in CI, and locally after
+`yarn build` with `node --test scripts/release.test.mjs`.
+
+**Next: trusted publishing.** Once the packages exist on npm, npm's trusted
+publishing (OIDC, no token) can replace `NPM_TOKEN`, and has to before about January
+2027, when npm plans to stop direct publishing with 2FA-bypass tokens. For each package
+on npmjs.com: Settings → Trusted publisher → GitHub Actions, `catchdotdev` / `js` /
+`release.yml`. Then the publish job needs npm 11.5.1 or later (Node 22.14 or later),
+and no `NODE_AUTH_TOKEN` or token check, and the secret can go.
 
 ## License
 
