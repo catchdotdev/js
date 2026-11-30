@@ -50,6 +50,12 @@ jobs:
       - name: Build
         run: yarn build
 
+      # The Release workflow's decisions (scripts/release.mjs). After the
+      # build: one of them packs every package and runs the release's checks
+      # on the tarballs, so a package that couldn't be released fails here.
+      - name: Release script
+        run: node --test scripts/release.test.mjs
+
       - name: Run tests
         run: yarn test
 
