@@ -557,17 +557,19 @@ test.describe('what a report carries', () => {
     await expect(page.locator(SEL.send)).toHaveCount(0);
     expect(field(reports[0].body, 'email')).toBe('user-1@example.test');
 
-    // Typed in: what the user typed, in place of the app's. From the note, the
-    // keyboard goes to the field next.
+    // Typed in: what the user typed, in place of the app's, and as they typed it (a
+    // domain in its own script is not rewritten as punycode, as an <input
+    // type="email"> would have it in Chrome). From the note, the keyboard goes to
+    // the field next.
     await page.click('#report-a-problem');
     await page.fill(SEL.message, 'Please answer me at another address');
     await page.keyboard.press('Tab');
     expect(await focused(page)).toBe('catchdev.reporter.contact');
-    await page.keyboard.type('reply-here@example.test');
+    await page.keyboard.type('reply-here@münchen.example');
     await page.click(SEL.send);
     await expect(page.locator(SEL.send)).toHaveCount(0);
     expect(reports).toHaveLength(2);
-    expect(field(reports[1].body, 'email')).toBe('reply-here@example.test');
+    expect(field(reports[1].body, 'email')).toBe('reply-here@münchen.example');
     // The user is still named by the id the app set.
     expect(field(reports[1].body, 'userId')).toBe('user-1');
   });
