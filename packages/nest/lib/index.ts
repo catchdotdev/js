@@ -242,14 +242,19 @@ function reportByTheAnswer(
 // Outside HTTP there is no response to tell one request from the next, but
 // Nest makes something new for each message it hands to a handler, and every
 // filter that is asked about a failure sees the same one (see `messageOf`).
-// An exception is reported once per message, whoever reports it and however
-// long after the first: a filter of the app's own may report after an await.
-// (Remembered for two turns of the event loop instead, such a filter's report
-// came too late to be known, and every failure was reported twice; remembered
-// by the exception, a string thrown was reported twice too.) An error object
-// that the app keeps and throws for every message (a stored "could not
-// connect") is reported for each message.
-const reportedMessages = new WeakSet<object>();
+// An exception is reported once for each message, whoever reports it and
+// however long after the first: a filter of the app's own may report after
+// an await. (Remembered for two turns of the event loop instead, such a
+// filter's report came too late to be known, and every failure was reported
+// twice; remembered by the exception, a string thrown was reported twice
+// too.) An error object that the app keeps and throws for every message (a
+// stored "could not connect") is reported for each message.
+//
+// The message and the exception, together: Nest calls every handler of an
+// event with the same arguments, so the handlers of one event share its
+// context, and each that fails has failed. Remembered by the message alone,
+// the second handler's failure was taken for the first's.
+const reportedMessages = new WeakMap<object, Set<unknown>>();
 
 /**
  * What stands for one message outside HTTP: an object that Nest makes for
@@ -287,8 +292,10 @@ export function reportException(exception: unknown, host: ArgumentsHost): void {
       if (!isServerError(exception, false)) return;
       const message = messageOf(host);
       if (message) {
-        if (reportedMessages.has(message)) return;
-        reportedMessages.add(message);
+        const reported = reportedMessages.get(message);
+        if (reported?.has(exception)) return;
+        if (reported) reported.add(exception);
+        else reportedMessages.set(message, new Set([exception]));
       }
       report(exception, {});
       return;

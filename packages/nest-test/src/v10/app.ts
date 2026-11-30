@@ -23,6 +23,7 @@ import {
 } from '@nestjs/common';
 import {
   ClientProxyFactory,
+  EventPattern,
   MessagePattern,
   RpcException,
   Transport,
@@ -31,7 +32,7 @@ import { ExpressAdapter } from '@nestjs/platform-express';
 import { FastifyAdapter } from '@nestjs/platform-fastify';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { firstValueFrom, from, throwError, timeout } from 'rxjs';
+import { firstValueFrom, from, lastValueFrom, throwError, timeout } from 'rxjs';
 import { CatchGlobalExceptionFilter, reportException } from '@catch.dev/nest';
 
 // The text of an error the app never meant to show anyone.
@@ -527,6 +528,18 @@ function handlers(bound: boolean): Type<unknown> {
     text() {
       throw 'the handler failed, in words';
     }
+
+    // Two handlers of one event, which Nest calls one after the other, with
+    // the same arguments.
+    @EventPattern('order_placed')
+    charge() {
+      throw new Error('the first handler of the event failed');
+    }
+
+    @EventPattern('order_placed')
+    ship() {
+      throw new Error('the second handler of the event failed');
+    }
   }
   if (bound) UseFilters(CatchGlobalExceptionFilter)(Handlers);
   return Handlers;
@@ -556,6 +569,8 @@ export type Answer = { ok: unknown } | { error: unknown } | 'no answer';
 export type Rpc = {
   /** Send a message to a handler, and say what came back. */
   send(pattern: string): Promise<Answer>;
+  /** Send an event, to which nothing comes back. */
+  emit(pattern: string): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -625,6 +640,9 @@ export async function bootstrapRpc({ beside, ours, own }: RpcSetUp): Promise<Rpc
         (error): Answer =>
           error?.name === 'TimeoutError' ? 'no answer' : { error },
       ),
+    emit: async (pattern) => {
+      await lastValueFrom(client.emit(pattern, {}), { defaultValue: undefined });
+    },
     close: async () => {
       await client.close();
       await running.close();

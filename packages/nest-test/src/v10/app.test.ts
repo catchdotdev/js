@@ -763,6 +763,31 @@ describe('in a microservice', () => {
     }
   });
 
+  it('by itself: reports the failure of each handler of an event', async () => {
+    // Nest calls each handler of an event with the same arguments, and so the
+    // same context of the message. Remembered by the message alone, the
+    // second handler's failure was taken for the first's, and not reported.
+    const both = ['the first handler of the event failed', 'the second handler of the event failed'];
+    for (const own of [undefined, 'for-all, reporting', 'for-all, reporting later'] as const) {
+      const app = await bootstrapRpc({ beside: 'nothing', ours: 'global', own });
+      try {
+        fetchMock.clearHistory();
+        await app.emit('order_placed');
+        for (let wait = 0; wait < 100 && reported().length < both.length; wait++) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        // Long enough for a report that is one too many.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect({ own, reported: reported().map((event) => event.message).sort() }).toEqual({
+          own,
+          reported: both,
+        });
+      } finally {
+        await app.close();
+      }
+    }
+  });
+
   it("by itself, bound to the controller: hands on to the microservice's own filters", async () => {
     expect(await compare({ beside: 'nothing', ours: 'bound', own: 'for-one-kind' })).toEqual({
       ...failures,
@@ -1042,16 +1067,15 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     reportException(new NotFoundException(), graphqlHost);
     expect(reported().map((event) => event.message)).toEqual(['resolver failed']);
 
-    // Not by the exception: a string is once for its message too, and an
-    // error object that the app keeps and throws for every call is reported
-    // for each. (Remembered for good, a stored error was reported once per
-    // process.)
+    // Not by the exception alone: a string is once for its message too, and
+    // an error object that the app keeps and throws for every call is
+    // reported for each. (Remembered for good, a stored error was reported
+    // once per process.)
     fetchMock.clearHistory();
     const stored = new Error('could not connect');
     for (const call of [resolverCall(), resolverCall()]) {
       reportException(stored, call);
       reportException(stored, call);
-      reportException('a string', call);
     }
     const another = resolverCall();
     reportException('a string', another);
@@ -1068,12 +1092,24 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     const context = { getPattern: () => 'orders' };
     const rpcArgs = (args: unknown[]) =>
       ({ getType: () => 'rpc', getArgs: () => args }) as unknown as ArgumentsHost;
-    reportException(new Error('handler failed'), rpcArgs([{}, context]));
-    reportException(new Error('handler failed'), rpcArgs([{}, context]));
-    reportException(new Error('handler failed'), rpcArgs([{}, { getPattern: () => 'orders' }]));
+    const handlerFailed = new Error('handler failed');
+    reportException(handlerFailed, rpcArgs([{}, context]));
+    reportException(handlerFailed, rpcArgs([{}, context]));
+    reportException(handlerFailed, rpcArgs([{}, { getPattern: () => 'orders' }]));
     expect(reported().map((event) => event.message)).toEqual([
       'handler failed',
       'handler failed',
+    ]);
+
+    // Not by the message alone: the handlers of one event share its context,
+    // and two of them failing are two failures.
+    fetchMock.clearHistory();
+    const eventContext = { getPattern: () => 'order_placed' };
+    reportException(new Error('the first handler failed'), rpcArgs([{}, eventContext]));
+    reportException(new Error('the second handler failed'), rpcArgs([{}, eventContext]));
+    expect(reported().map((event) => event.message)).toEqual([
+      'the first handler failed',
+      'the second handler failed',
     ]);
 
     // Whatever it is handed, it does not throw into the app's filter.

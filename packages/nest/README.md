@@ -105,10 +105,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
 ```
 
 `reportException` follows the same rule as the filter (by the status the request ends
-with), and reports a request (outside HTTP, a message) once however many filters call
-it, and whenever they do: a filter that answers after an `await` may call it then. It
-needs the SDK set up: `CATCH_API_KEY` in the environment, or the filter registered as
-well.
+with), and reports a failure once however many filters call it: a request once, and
+outside HTTP each exception once for each message (the handlers of one event share
+its message, and each that fails is reported). Filters may call it whenever they like:
+one that answers after an `await` may call it then. It needs the SDK set up:
+`CATCH_API_KEY` in the environment, or the filter registered as well.
 
 ## What it does not see
 
@@ -141,8 +142,8 @@ Where a global filter of your own would have had the exception, it gets it, as f
 HTTP. What a filter declared for that kind of exception answers
 (`@Catch(PaymentDeclined)`) is your app answering, and is not reported. What a filter
 that catches everything answers is reported as above. `reportException` in a filter of
-your own reports either, once for each message, also where this filter has reported
-it already.
+your own reports either, each exception once for each message, also where this filter
+has reported it already.
 
 **A microservice connected to an HTTP app** (`app.connectMicroservice()`) has global
 filters of its own, as Nest has it: the app's are not asked, this one included, and
