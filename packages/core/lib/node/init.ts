@@ -258,6 +258,9 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
 
   const mode = rejectionMode();
   const NOTHING = {};
+  // What a crash waits for where no report of it could be started. An async
+  // function's promise, so the runtime's own whatever `Promise` is by now.
+  const nothingToWaitFor: Promise<unknown> = (async () => undefined)();
   // True from the moment a crash is being handed back (see handBack).
   let ending = false;
   // The error that was handed back, while it is on its way round again, and
@@ -369,12 +372,20 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       if (rejection && mode === "strict") {
         thrownAgain.keep(what, sent);
         if (what !== error) {
-          // The runtime tells the listeners right after the raise, before
-          // anything else runs: until then.
-          raisedJustNow = sent;
-          queueMicrotask(() => {
-            if (raisedJustNow === sent) raisedJustNow = undefined;
-          });
+          // Until the runtime has told the listeners, which it does before it
+          // runs anything queued with process.nextTick. Not queueMicrotask:
+          // Node 22.13 and later throw from it (ERR_INVALID_ASYNC_ID) where
+          // they raise the second and later rejections of one turn, and a
+          // report that throws is a crash that is not handed back. Set only
+          // once its end is on its way.
+          try {
+            process.nextTick(() => {
+              if (raisedJustNow === sent) raisedJustNow = undefined;
+            });
+            raisedJustNow = sent;
+          } catch {
+            // Then not at all.
+          }
         }
       }
       return sent;
@@ -538,9 +549,18 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       void report(error, origin, false);
       return;
     }
+    // Handed back whatever becomes of the report. A report that could not be
+    // started kept this listener in place, and the crash was taken for
+    // handled: the process ran on.
+    let sent: Promise<unknown> | undefined;
+    try {
+      sent = report(error, origin, true);
+    } catch {
+      // Nothing to wait for, then.
+    }
     handBack(
       error,
-      report(error, origin, true),
+      sent ?? nothingToWaitFor,
       () => origin === "unhandledRejection" && raisedAgain(error),
     );
   };

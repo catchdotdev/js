@@ -1557,6 +1557,71 @@ describe('a crashing process (node)', () => {
     expect(messages()).toEqual(['#<Object>', 'thrown a moment later']);
   });
 
+  it('ends a strict-mode process over a second rejection in one turn after a crash handler took the first', async () => {
+    // Node 22.13 and later throw from queueMicrotask (ERR_INVALID_ASYNC_ID)
+    // where they raise the second and later rejections of one turn. The
+    // report of such a crash threw with it, the package stayed a listener for
+    // uncaught exceptions, and Node took the crash for handled: the process
+    // ran on, to exit code 0.
+    for (const reason of [`{ code: 'second' }`, `'second'`]) {
+      received = [];
+      const script =
+        setUp() +
+        `process.once('uncaughtException', (error) => console.log('handled the first crash: ' + error.message));\n` +
+        `setTimeout(() => { Promise.reject(new Error('first')); Promise.reject(${reason}); }, 20);\n` +
+        `setTimeout(() => console.log('still here'), 500);\n`;
+      const flag = ['--unhandled-rejections=strict'];
+      const result = await run(script, flag);
+      const plain = await run(without(script), flag);
+
+      expect({ reason, code: plain.code }).toEqual({ reason, code: 1 });
+      expect({ reason, code: result.code, stdout: result.stdout }).toEqual({
+        reason,
+        code: 1,
+        stdout: plain.stdout,
+      });
+      expect({ reason, reported: messages().length }).toEqual({ reason, reported: 2 });
+    }
+
+    // Beside a crash handler that stays and a listener for rejections, the
+    // report threw after it had begun to take what comes next for the
+    // rejection, and went on taking: an object thrown much later was not
+    // reported.
+    received = [];
+    const lasting =
+      setUp() +
+      `process.on('uncaughtException', (error, origin) => console.log('app saw: ' + origin));\n` +
+      `process.on('unhandledRejection', () => {});\n` +
+      `setTimeout(() => { Promise.reject({ code: 'one' }); Promise.reject({ code: 'two' }); }, 20);\n` +
+      `setTimeout(() => { throw { message: 'thrown much later' }; }, 220);\n` +
+      `setTimeout(() => process.exit(0), 500);\n`;
+    const flag = ['--unhandled-rejections=strict'];
+    const kept = await run(lasting, flag);
+    const keptPlain = await run(without(lasting), flag);
+    expect(kept.stdout).toBe(keptPlain.stdout);
+    expect(messages()).toHaveLength(3);
+    expect(messages()[2]).toBe('thrown much later');
+  });
+
+  it('ends the process over a crash whose report cannot even be started', async () => {
+    // Whatever becomes of the report, the crash is handed back. When the
+    // report threw (a broken Promise.all here; queueMicrotask on Node 22.13
+    // and later in strict mode, before), the package stayed a listener for
+    // uncaught exceptions, and Node took the crash for handled.
+    const script =
+      setUp() +
+      `Promise.all = () => { throw new Error('Promise.all is broken here'); };\n` +
+      `setTimeout(() => { throw new Error('crashed'); }, 20);\n` +
+      `setTimeout(() => console.log('still here'), 400);\n`;
+    const result = await run(script);
+    const plain = await run(without(script));
+
+    expect(plain.code).toBe(1);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe(plain.stdout);
+    expect(result.stderr).toContain('Error: crashed');
+  });
+
   it("does not take a promise library's rejection for one that Node warns about", async () => {
     // Where Node warns and tells the listeners too, the warning for a
     // rejection this package was told of is not a second event. That count is
