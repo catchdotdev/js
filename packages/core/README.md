@@ -232,7 +232,7 @@ passing. What the SDK does there:
     raising it, also when nothing listens for `uncaughtException`. Node ends the
     process first in that case; Bun ends it once your listener has run, and the
     report may not have left by then. If your listener throws the rejection again,
-    it is reported once.
+    it is reported once, whatever it was rejected with.
 
 What Bun prints can differ from what it prints without the SDK: above an error it
 shows where the SDK handed it back and not your own frames, and of several rejections

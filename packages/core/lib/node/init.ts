@@ -322,6 +322,11 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // when they came.
   const givenBack = forTwoTurns();
 
+  // In "strict" mode: the report of a rejection that the runtime has just
+  // raised for a reason that is an object but no error, while it goes on to
+  // tell the listeners for rejections about it (see report).
+  let raisedJustNow: Promise<unknown> | undefined;
+
   /** Report what the runtime has raised as an uncaught exception. */
   const report = (error: unknown, origin: string, last: boolean): Promise<unknown> => {
     const rejection = origin === "unhandledRejection";
@@ -331,9 +336,20 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     // twice), unless it is one that this package gave back. Only an exception
     // is taken for a rejection thrown again. (For a reason that is no error,
     // the runtime raises an error of its own, which says what the reason was.)
-    const already = rejection
-      ? (givenBack.take(error) ?? (what === error ? undefined : givenBack.take(what)))
-      : thrownAgain.take(error);
+    let already: Promise<unknown> | undefined;
+    if (rejection) {
+      already = givenBack.take(error) ?? (what === error ? undefined : givenBack.take(what));
+    } else {
+      // Of an object reason the runtime's error keeps only what kind of
+      // thing it was ("#<Object>"), and a listener that throws the reason
+      // again throws the object: an object with no stack of its own thrown
+      // first thing after the raise is that same rejection.
+      const justNow = raisedJustNow;
+      raisedJustNow = undefined;
+      already =
+        thrownAgain.take(error) ??
+        (justNow !== undefined && isObject(error) && !isErrorLike(error) ? justNow : undefined);
+    }
     if (already) return already;
     if (rejection || mode === "strict") {
       // The runtime raised a rejection as this exception, or (in "strict"
@@ -350,7 +366,17 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // rejections about one it has raised: Bun always, Node when the process
       // lived through it (an app's listener for exceptions). One of them may
       // throw the reason again, and that is this same event.
-      if (rejection && mode === "strict") thrownAgain.keep(what, sent);
+      if (rejection && mode === "strict") {
+        thrownAgain.keep(what, sent);
+        if (what !== error) {
+          // The runtime tells the listeners right after the raise, before
+          // anything else runs: until then.
+          raisedJustNow = sent;
+          queueMicrotask(() => {
+            if (raisedJustNow === sent) raisedJustNow = undefined;
+          });
+        }
+      }
       return sent;
     }
     return reportAll(error, last);
