@@ -6,6 +6,7 @@ import {
   type FeedbackResult,
   type FeedbackUser,
 } from './config';
+import { loadUserAgentHints, userAgentHintsWithin } from './device-context';
 import { buildReport, generateReportId } from './feedback-report';
 import { sendReport, FeedbackCancelled, FeedbackError } from './feedback-client';
 import { makeLogger, type LogFn } from './logger';
@@ -13,6 +14,9 @@ import { Launcher } from './ui/launcher';
 import { deepActiveElement } from './ui/dom';
 import { Reporter } from './ui/reporter';
 import { captureFrame } from './ui/screenshot-capturer';
+
+/** The longest a report waits for the browser to say which OS version it runs on. */
+const HINTS_WAIT_MS = 500;
 
 export interface StartOptions {
   /** Ingest endpoint. Defaults to https://api.catch.dev. */
@@ -113,6 +117,8 @@ class CatchDevFacade {
         '[CatchDev] The endpoint must use https (http is accepted for localhost only). Reports will not be sent.',
       );
     }
+    // Asked for now, so that the answer is there by the time somebody sends.
+    void loadUserAgentHints();
     this.installUi();
   }
 
@@ -267,6 +273,8 @@ class CatchDevFacade {
     reportId?: string,
     contactEmail?: string,
   ): Promise<FeedbackResult> {
+    // The OS version, where the browser gives it only on request (it was asked at start).
+    await userAgentHintsWithin(HINTS_WAIT_MS);
     const report = buildReport(config, message, image, imageFilename, reportId, contactEmail);
     try {
       const outcome = await sendReport(report, config, cancelled);
