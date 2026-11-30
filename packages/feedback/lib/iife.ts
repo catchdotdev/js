@@ -9,9 +9,27 @@ declare global {
   }
 }
 
-if (typeof window !== 'undefined') {
+/** Marks a page this file has run on. A symbol: no element on the page can stand in for it. */
+const LOADED = Symbol.for('catch.dev/feedback');
+
+// Loaded twice (a tag manager that fires twice, an app that adds the tag again), the
+// second copy leaves the first in place: replacing it started a second widget, with a
+// second launcher, and the app's settings were on the first.
+if (typeof window !== 'undefined' && !alreadyOnPage()) {
+  (window as unknown as Record<symbol, boolean>)[LOADED] = true;
   window.CatchDev = CatchDev;
   autoStartFromScript();
+}
+
+/**
+ * Whether the widget already runs on this page. Not whatever `window.CatchDev` is: an
+ * element with that id or name is found there too, and would have kept the widget off.
+ */
+function alreadyOnPage(): boolean {
+  const page = window as unknown as Record<symbol, boolean> & {
+    CatchDev?: { presentReporter?: unknown };
+  };
+  return page[LOADED] === true || typeof page.CatchDev?.presentReporter === 'function';
 }
 
 function autoStartFromScript(): void {

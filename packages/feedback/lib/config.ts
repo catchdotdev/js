@@ -69,6 +69,12 @@ export interface Configuration {
   appBuild?: string;
 }
 
+/**
+ * Why a report was not sent. `Server`: the server answered with this status; 429 when
+ * it asked for a pause, and a 2xx when the answer was not the API's (a proxy's page, an
+ * empty answer), so nothing says the report was stored. `Transport`: no answer at all.
+ * `NotStarted`: `start()` was not called.
+ */
 export type CatchDevError =
   | { kind: 'NotStarted' }
   | { kind: 'Server'; status: number }

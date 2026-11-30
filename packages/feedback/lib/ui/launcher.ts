@@ -1,6 +1,6 @@
 import type { LogFn } from '../logger';
 import { A11Y } from './accessibility';
-import { h, injectStyles } from './dom';
+import { attachToPage, h, injectStyles } from './dom';
 import { LAUNCHER_ICON_PATH, LAUNCHER_STYLES } from './styles';
 
 export interface LauncherOptions {
@@ -26,9 +26,8 @@ export class Launcher {
   mount(): void {
     if (this.host || typeof document === 'undefined') return;
 
-    // The CDN <script> may execute in <head>, before <body> exists. Defer until the
-    // document is ready instead of throwing on a null document.body (which, in the
-    // auto-start path, would be swallowed and leave the widget permanently absent).
+    // The CDN <script> may execute in <head>, before <body> exists. Wait for it, so
+    // that the launcher comes after the page's content (last in the Tab order).
     if (!document.body) {
       document.addEventListener('DOMContentLoaded', () => this.mount(), { once: true });
       return;
@@ -53,7 +52,7 @@ export class Launcher {
     button.addEventListener('click', () => this.opts.onActivate());
     shadow.appendChild(button);
 
-    document.body.appendChild(host);
+    attachToPage(host);
     this.host = host;
     // Apply the current preference — covers the deferred path where setVisible() ran
     // before the host existed.
@@ -62,9 +61,10 @@ export class Launcher {
     if (this.opts.shortcut) this.installShortcut(this.opts.shortcut);
   }
 
-  /** Toggle whether the launcher is shown at all. */
+  /** Toggle whether the launcher is shown at all; shown, it is put back if the page took it away. */
   setVisible(visible: boolean): void {
     this.visible = visible;
+    if (visible && this.host && !this.host.isConnected) attachToPage(this.host);
     this.applyVisibility();
   }
 

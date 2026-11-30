@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CatchDev Feedback — a page whose body moves</title>
+    <style>
+      /* What page transitions and smooth-scrolling libraries put on the body. */
+      body { margin: 0; transform: translateZ(0); }
+      .tall { height: 3000px; background: linear-gradient(#ffffff, #cccccc); }
+    </style>
+  </head>
+  <body>
+    <div class="tall">A long page whose body has a transform</div>
+    <script src="/feedback/dist/feedback.iife.js"></script>
+    <script>
+      window.feedbackResults = [];
+      window.CatchDev.start('test-key', {
+        endpoint: location.origin,
+        screenshot: false,
+        onFeedbackSent: (result) => window.feedbackResults.push(result),
+      });
+      // What Turbo and pjax do on every navigation: a new body in place of the old.
+      window.nextPage = () => {
+        const body = document.createElement('body');
+        const content = document.createElement('div');
+        content.className = 'tall';
+        content.textContent = 'The next page';
+        body.appendChild(content);
+        document.documentElement.replaceChild(body, document.body);
+      };
+    </script>
+  </body>
+</html>

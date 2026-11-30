@@ -4,6 +4,8 @@
 export const LAUNCHER_ICON_PATH =
   'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z';
 
+export const CHECK_ICON_PATH = 'M20 6 9 17l-5-5';
+
 export const LAUNCHER_STYLES = `
 :host { all: initial; }
 .cd-launcher {
@@ -32,6 +34,20 @@ export const LAUNCHER_STYLES = `
 export const REPORTER_STYLES = `
 :host { all: initial; }
 * { box-sizing: border-box; }
+.cd-modal {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+.cd-modal::backdrop { background: transparent; }
 .cd-backdrop {
   position: fixed;
   inset: 0;
@@ -130,6 +146,26 @@ export const REPORTER_STYLES = `
   border-radius: 8px;
 }
 .cd-error.cd-visible { display: block; }
+.cd-sent {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 16px 0 8px;
+}
+.cd-sent-check {
+  width: 48px;
+  height: 48px;
+  border-radius: 9999px;
+  background: #dcfce7;
+  color: #15803d;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+.cd-sent-title { font-size: 16px; font-weight: 600; color: #18181b; }
+.cd-sent-text { margin-top: 4px; font-size: 13px; color: #52525b; }
 .cd-footer {
   display: flex;
   justify-content: flex-end;

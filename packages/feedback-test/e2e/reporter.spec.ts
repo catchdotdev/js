@@ -38,11 +38,11 @@ test.describe('when a report does not get through', () => {
     "Feedback isn't set up correctly for this app. Please contact the developer.";
   const WENT_WRONG = 'Something went wrong. Please try again.';
   const NOT_REACHED = "Couldn't reach the server. Check your connection and try again.";
+  const RATE_LIMITED = 'Too many reports were sent just now. Please try again in a moment.';
 
   for (const [status, text] of [
     [401, NOT_SET_UP],
     [403, NOT_SET_UP],
-    [429, WENT_WRONG],
     [503, WENT_WRONG],
   ] as const) {
     test(`a ${status} from the server: the user is told so in plain words, and nothing is lost`, async ({
@@ -69,6 +69,57 @@ test.describe('when a report does not get through', () => {
       expect(await results(page)).toEqual([{ ok: false, kind: 'Server', status }]);
     });
   }
+
+  test("a 429: the user is told to try again in a moment, and Send waits out the server's pause", async ({
+    page,
+  }) => {
+    let attempts = 0;
+    await page.route(REPORT, async (route) => {
+      attempts += 1;
+      await route.fulfill(
+        attempts === 1
+          ? {
+              status: 429,
+              headers: { 'retry-after': '3' },
+              contentType: 'application/json',
+              body: '{"message":"Too many reports for this key. Try again in a minute."}',
+            }
+          : { status: 200, contentType: 'application/json', body: '{"id":"fb_after_the_pause"}' },
+      );
+    });
+    await page.goto('/feedback-test/test.html');
+    await send(page, 'Sent at a busy moment');
+
+    await expect(page.locator(SEL.error)).toHaveText(RATE_LIMITED);
+    await expect(page.locator(SEL.send)).toBeDisabled();
+    await expect(page.locator(SEL.message)).toHaveValue('Sent at a busy moment');
+    expect(await results(page)).toEqual([{ ok: false, kind: 'Server', status: 429 }]);
+    // Pressed again at once (it used to go out 49 ms later): nothing goes.
+    await page.locator(SEL.send).click({ force: true });
+
+    // Once the pause is over Send works again, and nothing went out by itself.
+    await expect(page.locator(SEL.send)).toBeEnabled({ timeout: 10_000 });
+    await expect(page.locator(SEL.error)).toBeHidden();
+    expect(attempts).toBe(1);
+    await page.click(SEL.send);
+    await expect(page.locator(SEL.success)).toBeVisible();
+    expect(attempts).toBe(2);
+  });
+
+  test("an answer that is not the API's (a proxy's page) is not taken for a report that arrived", async ({
+    page,
+  }) => {
+    await page.route(REPORT, (route) =>
+      route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>Sign in</title>' }),
+    );
+    await page.goto('/feedback-test/test.html');
+    await send(page, 'Did this arrive?');
+
+    await expect(page.locator(SEL.error)).toHaveText(WENT_WRONG);
+    await expect(page.locator(SEL.message)).toHaveValue('Did this arrive?');
+    await expect(page.locator(SEL.success)).toHaveCount(0);
+    expect(await results(page)).toEqual([{ ok: false, kind: 'Server', status: 200 }]);
+  });
 
   test('no answer at all: the user is told the server could not be reached, after one more try', async ({
     page,
@@ -134,6 +185,56 @@ test.describe('when a report does not get through', () => {
     // Following it would have handed the access key and the screenshot over.
     expect(followed).toBe(0);
     expect(await results(page)).toEqual([{ ok: false, kind: 'Transport' }]);
+  });
+});
+
+test.describe('when a report gets through', () => {
+  test('the user is told so, then the reporter closes by itself', async ({ page }) => {
+    await page.route(REPORT, (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"fb_sent"}' }),
+    );
+    await page.goto('/feedback-test/test.html');
+    await send(page, 'The header overlaps the logo');
+
+    // It used to just close, and people sent the same report again.
+    const sent = page.locator(SEL.success);
+    await expect(sent).toBeVisible();
+    await expect(sent).toContainText('Report sent');
+    await expect(sent).toContainText('Thanks for helping make this better.');
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+    expect(await focused(page)).toBe('catchdev.reporter.success.done');
+    expect(await results(page)).toEqual([{ ok: true, id: 'fb_sent' }]);
+
+    await expect(sent).toHaveCount(0, { timeout: 10_000 });
+    expect(await focused(page)).toBe('catchdev.launcher');
+  });
+
+  test('the report does not carry the address of the page it was sent from', async ({ page }) => {
+    const referers: (string | null)[] = [];
+    await page.route(REPORT, async (route) => {
+      referers.push(await route.request().headerValue('referer'));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"fb_no_referer"}' });
+    });
+    // An address with something in it that is nobody else's business.
+    await page.goto('/feedback-test/test.html?invite=TOKEN123');
+    await send(page, 'Where was I?');
+    await expect(page.locator(SEL.success)).toBeVisible();
+
+    expect(referers).toEqual([null]);
+  });
+
+  test('closing the page while a report is on its way asks first', async ({ page }) => {
+    // A server that takes the request and never answers: a slow upload.
+    await page.route(REPORT, () => {});
+    await page.goto('/feedback-test/test.html');
+    await send(page, 'Sent from a train');
+    await expect(page.locator(SEL.send)).toHaveText('Sending…');
+
+    const asked = page.waitForEvent('dialog');
+    await page.close({ runBeforeUnload: true });
+    const dialog = await asked;
+    expect(dialog.type()).toBe('beforeunload');
+    await dialog.dismiss();
   });
 });
 
@@ -359,6 +460,18 @@ test.describe('inside the reporter', () => {
     await expect(page.locator(SEL.send)).toBeVisible();
   });
 
+  test('a click outside keeps a note that has been written', async ({ page }) => {
+    await page.goto('/feedback-test/test.html');
+    await page.click(SEL.launcher);
+    await page.fill(SEL.message, 'A long, careful description of the bug');
+
+    await page.mouse.click(5, 5);
+    await expect(page.locator(SEL.message)).toHaveValue('A long, careful description of the bug');
+    // Cancel is how it is thrown away.
+    await page.click(SEL.cancel);
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+  });
+
   test('a click outside does not throw away a report that is on its way', async ({ page }) => {
     // A server that takes the request and never answers.
     await page.route(REPORT, () => {});
@@ -502,6 +615,49 @@ test.describe('what a report carries', () => {
     expect(body).not.toContain('name="screenshot"');
   });
 
+  test('names the browser, and the OS version where the browser gives it', async ({ page }) => {
+    // What Chrome 131 on macOS 15.1 says when asked. Its user agent says neither: it
+    // reads "Mac OS X 10_15_7" on every macOS.
+    await page.addInitScript(() => {
+      const fullVersionList = [
+        { brand: 'Google Chrome', version: '131.0.6778.86' },
+        { brand: 'Chromium', version: '131.0.6778.86' },
+        { brand: 'Not_A Brand', version: '24.0.0.0' },
+      ];
+      Object.defineProperty(Navigator.prototype, 'userAgentData', {
+        configurable: true,
+        get: () => ({
+          platform: 'macOS',
+          mobile: false,
+          brands: fullVersionList.map(({ brand, version }) => ({ brand, version: version.split('.')[0] })),
+          getHighEntropyValues: async () => ({ platform: 'macOS', platformVersion: '15.1.0', fullVersionList }),
+        }),
+      });
+    });
+    const reports = await captureReports(page);
+    await page.goto('/feedback-test/test-host.html');
+    await page.click('#report-a-problem');
+    await page.fill(SEL.message, 'Which browser is this?');
+    await page.click(SEL.send);
+    await expect(page.locator(SEL.success)).toBeVisible();
+
+    const [{ body }] = reports;
+    expect(field(body, 'osVersion')).toBe('macOS 15.1');
+    expect(field(body, 'device')).toMatch(/^Chrome 131 · \d+x\d+@[\d.]+x$/);
+  });
+
+  test('the script tag loaded twice puts one launcher on the page: the first', async ({ page }) => {
+    const reports = await captureReports(page);
+    await page.goto('/feedback-test/test-twice.html');
+    await expect(page.locator(SEL.launcher)).toHaveCount(1);
+
+    await page.click(SEL.launcher);
+    await page.fill(SEL.message, 'Which key does this go with?');
+    await page.click(SEL.send);
+    await expect(page.locator(SEL.success)).toBeVisible();
+    expect(reports.map((report) => report.token)).toEqual(['test-key']);
+  });
+
   test('the Contact email field is shown only while the app has it turned on', async ({
     page,
   }) => {
@@ -595,5 +751,70 @@ test.describe('what a report carries', () => {
     await page.click(SEL.send);
     await expect(page.locator(SEL.send)).toHaveCount(0);
     expect(field(reports[1].body, 'email')).toBe('visitor@example.test');
+  });
+});
+
+test.describe('on pages that do things of their own', () => {
+  test("opened from the page's own modal dialog, the reporter is on top and takes the typing", async ({
+    page,
+  }) => {
+    await page.goto('/feedback-test/test-dialog.html');
+    await page.click('#open-settings');
+    await page.click('#report-a-problem');
+    await expect(page.locator(SEL.send)).toBeVisible();
+
+    // On top: what is under the middle of the note is the reporter, not the page's dialog.
+    const onTop = await page.evaluate(() => {
+      const host = document.querySelector('[data-catchdev-host="reporter"]')!;
+      const note = host.shadowRoot!.querySelector('textarea')!.getBoundingClientRect();
+      return document.elementFromPoint(note.x + note.width / 2, note.y + note.height / 2) === host;
+    });
+    expect(onTop).toBe(true);
+    // A real click into the note, and real typing: it used to go nowhere.
+    await page.locator(SEL.message).click();
+    await page.keyboard.type('help me');
+    await expect(page.locator(SEL.message)).toHaveValue('help me');
+
+    // Escape closes the reporter and nothing else: the page's dialog stays open, and the
+    // page's own Escape handling never hears of it.
+    await page.keyboard.press('Escape');
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+    await expect(page.locator('#settings')).toHaveAttribute('open', '');
+    expect(await page.evaluate(() => (window as any).pageHeardEscape)).toBe(0);
+  });
+
+  test('on a page whose body has a transform, launcher and reporter stay in the window, and the launcher stays when the body is replaced', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/feedback-test/test-transform.html');
+    /** The launcher, near the bottom right of the window (not of the 3000px body). */
+    const inTheCorner = async () => {
+      const box = (await page.locator(SEL.launcher).boundingBox())!;
+      expect(box.x + box.width).toBeGreaterThan(1280 - 80);
+      expect(box.x + box.width).toBeLessThanOrEqual(1280);
+      expect(box.y + box.height).toBeGreaterThan(720 - 80);
+      expect(box.y + box.height).toBeLessThanOrEqual(720);
+    };
+    await inTheCorner();
+    await page.evaluate(() => window.scrollTo(0, 1500));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(1000);
+    await inTheCorner();
+
+    // The reporter too, scrolled down as it is: it used to open far above the window.
+    await page.click(SEL.launcher);
+    await expect(page.locator(SEL.send)).toBeVisible();
+    const dialog = (await page.locator('.cd-dialog').boundingBox())!;
+    expect(dialog.y).toBeGreaterThanOrEqual(0);
+    expect(dialog.y + dialog.height).toBeLessThanOrEqual(720);
+    await page.keyboard.press('Escape');
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+
+    // What Turbo and pjax do on every navigation: the launcher used to go with the body.
+    await page.evaluate(() => (window as any).nextPage());
+    await expect(page.locator(SEL.launcher)).toHaveCount(1);
+    await inTheCorner();
+    await page.click(SEL.launcher);
+    await expect(page.locator(SEL.send)).toBeVisible();
   });
 });

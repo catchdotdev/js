@@ -35,12 +35,37 @@ export class FeedbackCancelled extends Error {
 /** Carries a structured {@link CatchDevError} so the reporter can branch on the cause. */
 export class FeedbackError extends Error {
   readonly detail: CatchDevError;
+  /** After a 429: how long the server asked to be left alone, in milliseconds. */
+  readonly retryAfterMs?: number;
 
-  constructor(detail: CatchDevError) {
+  constructor(detail: CatchDevError, retryAfterMs?: number) {
     super(describe(detail));
     this.name = 'FeedbackError';
     this.detail = detail;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+/** The longest pause after a 429 that is kept to, whatever the server says. */
+export const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
+/** The pause after a 429 that does not say how long (the API's own is a minute). */
+export const DEFAULT_RETRY_AFTER_MS = 60 * 1000;
+
+/**
+ * How long to wait after a 429, from its `retry-after` header: a number of seconds or
+ * a date. At least a second and at most an hour; a minute when it says nothing usable.
+ */
+export function retryAfterMs(header: string | null | undefined, now = Date.now()): number {
+  let ms = DEFAULT_RETRY_AFTER_MS;
+  const value = (header ?? '').trim();
+  if (/^\d+$/.test(value)) {
+    ms = Number(value) * 1000;
+  } else if (/^[A-Za-z]{3}, \d{1,2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(value)) {
+    // Only an HTTP date: Date.parse takes "-5" and "1.5" for days in 2001.
+    const at = Date.parse(value);
+    if (!Number.isNaN(at)) ms = at - now;
+  }
+  return Math.min(Math.max(ms, 1000), MAX_RETRY_AFTER_MS);
 }
 
 function describe(error: CatchDevError): string {
@@ -69,7 +94,9 @@ export interface SendOutcome {
 /**
  * POST the report to `<endpoint>/api/v1/feedback/report`. One automatic retry on a
  * transport error (unreachable, or no answer within {@link attemptTimeoutMs}); no
- * retry on a non-2xx response (401 etc. surface as `Server(status)`). The report's
+ * retry on a non-2xx response (401 etc. surface as `Server(status)`, a 429 with how
+ * long to wait). A 2xx that is not the API's answer (an HTML page or an empty 204 from
+ * a proxy) is a `Server(status)` too: nothing says the report was stored. The report's
  * `reportId` makes the retry idempotent server-side.
  *
  * `cancelled` is the reporter's "the user gave up" signal: aborting it stops the
@@ -125,6 +152,9 @@ async function perform(
       redirect: 'error',
       // The access key is the only identity; the page's cookies stay home.
       credentials: 'omit',
+      // Nor the page's address: with a policy of `unsafe-url` the whole of it went,
+      // query and all. The report names the page by its path (`screenName`).
+      referrerPolicy: 'no-referrer',
     });
     json = response.ok ? await safeJson(response) : undefined;
   } catch (cause) {
@@ -138,11 +168,21 @@ async function perform(
     cancelled?.removeEventListener('abort', giveUp);
   }
 
+  if (response.status === 429) {
+    // Never sent again by itself, and not before the server's pause is over.
+    throw new FeedbackError(Err.server(429), retryAfterMs(header(response, 'retry-after')));
+  }
   if (!response.ok) {
     throw new FeedbackError(Err.server(response.status));
   }
 
-  return parseOutcome(json);
+  const outcome = parseOutcome(json);
+  if (!outcome) throw new FeedbackError(Err.server(response.status));
+  return outcome;
+}
+
+function header(response: Response, name: string): string | null {
+  return typeof response.headers?.get === 'function' ? response.headers.get(name) : null;
 }
 
 async function safeJson(response: Response): Promise<unknown> {
@@ -153,12 +193,12 @@ async function safeJson(response: Response): Promise<unknown> {
   }
 }
 
-function parseOutcome(json: unknown): SendOutcome {
-  const outcome: SendOutcome = { id: '' };
-  if (json && typeof json === 'object') {
-    const { id, screenshot } = json as { id?: unknown; screenshot?: unknown };
-    if (typeof id === 'string') outcome.id = id;
-    if (typeof screenshot === 'string') outcome.screenshot = screenshot;
-  }
+/** The API's answer to a report, or undefined when the answer is not one (no `id`). */
+function parseOutcome(json: unknown): SendOutcome | undefined {
+  if (!json || typeof json !== 'object') return undefined;
+  const { id, screenshot } = json as { id?: unknown; screenshot?: unknown };
+  if (typeof id !== 'string' || id === '') return undefined;
+  const outcome: SendOutcome = { id };
+  if (typeof screenshot === 'string') outcome.screenshot = screenshot;
   return outcome;
 }

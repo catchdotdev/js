@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CatchDev Feedback — opened from the page's own dialog</title>
+  </head>
+  <body>
+    <h1>An app with dialogs of its own</h1>
+    <button id="open-settings">Account settings</button>
+    <dialog id="settings">
+      <p>Settings</p>
+      <input id="settings-name" aria-label="Name" />
+      <button id="report-a-problem">Report a problem</button>
+    </dialog>
+    <script src="/feedback/dist/feedback.iife.js"></script>
+    <script>
+      window.feedbackResults = [];
+      window.pageHeardEscape = 0;
+      window.CatchDev.start('test-key', {
+        endpoint: location.origin,
+        launcher: false,
+        screenshot: false,
+        onFeedbackSent: (result) => window.feedbackResults.push(result),
+      });
+      document.getElementById('open-settings').onclick = () =>
+        document.getElementById('settings').showModal();
+      document.getElementById('report-a-problem').onclick = () =>
+        window.CatchDev.presentReporter();
+      // A page that closes its own menus and panels on Escape.
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') window.pageHeardEscape += 1;
+      });
+    </script>
+  </body>
+</html>

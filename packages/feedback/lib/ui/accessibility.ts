@@ -12,4 +12,6 @@ export const A11Y = {
   removeScreenshot: 'catchdev.reporter.removeScreenshot',
   contact: 'catchdev.reporter.contact',
   error: 'catchdev.reporter.error',
+  success: 'catchdev.reporter.success',
+  successDone: 'catchdev.reporter.success.done',
 } as const;

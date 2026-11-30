@@ -1,15 +1,29 @@
 import type { CatchDevError, FeedbackResult } from '../config';
 import type { LogFn } from '../logger';
 import { A11Y } from './accessibility';
-import { deepActiveElement, h, injectStyles } from './dom';
-import { REPORTER_STYLES } from './styles';
+import { attachToPage, deepActiveElement, h, injectStyles } from './dom';
+import { CHECK_ICON_PATH, REPORTER_STYLES } from './styles';
 import { DrawingCanvas } from './drawing-canvas';
 import { composeAndEncode } from './image';
 
+/** What a send came to: the app's result and, after a 429, how long to wait for the next. */
+export type SendResult = FeedbackResult & { retryAfterMs?: number };
+
+/** How long "Report sent" stays up before the reporter closes by itself. */
+export const SENT_MS = 2000;
+
+/** What the user is told after a 429. Send waits until the server's pause is over. */
+export const RATE_LIMITED =
+  'Too many reports were sent just now. Please try again in a moment.';
+
 export interface ReporterOptions {
   screenshot: HTMLCanvasElement | null;
-  /** The app turned screenshots off: none was attempted, so none is missing. */
-  screenshotOff?: boolean;
+  /**
+   * The browser was asked for the screen. When it was not (the app turned screenshots
+   * off, or a browser that cannot share its screen, as on phones), nothing is said to
+   * be missing.
+   */
+  captureAttempted?: boolean;
   /** The app turned the Contact email field on. */
   contactField?: boolean;
   /**
@@ -29,7 +43,7 @@ export interface ReporterOptions {
     filename?: string,
     cancelled?: AbortSignal,
     contactEmail?: string,
-  ) => Promise<FeedbackResult>;
+  ) => Promise<SendResult>;
   onClose: () => void;
   log: LogFn;
 }
@@ -37,10 +51,17 @@ export interface ReporterOptions {
 /**
  * The Shadow-DOM reporter modal: screenshot preview + freehand annotation + message +
  * Send/Cancel. Mirrors the native ReporterViewController / ReporterActivity.
+ *
+ * It is a `<dialog>` opened with `showModal()`, so it is in the top layer: above the
+ * page's own modal dialogs (which would otherwise leave it on screen and unusable) and
+ * clear of any transform on the page.
  */
 export class Reporter {
   private readonly opts: ReporterOptions;
   private host?: HTMLElement;
+  private dialog?: HTMLDialogElement;
+  private bodyEl?: HTMLElement;
+  private footerEl?: HTMLElement;
 
   private screenshotEl?: HTMLCanvasElement;
   private drawingEl?: HTMLCanvasElement;
@@ -58,8 +79,13 @@ export class Reporter {
   private previousFocus: HTMLElement | null = null;
   private busy = false;
   private dismissed = false;
+  /** The report arrived, and "Report sent" is showing. */
+  private sent = false;
   /** Set while a report is on its way, so closing the reporter can stop it. */
   private sending?: AbortController;
+  /** Set while Send waits out a 429. */
+  private holdTimer?: ReturnType<typeof setTimeout>;
+  private closeTimer?: ReturnType<typeof setTimeout>;
 
   constructor(opts: ReporterOptions) {
     this.opts = opts;
@@ -71,18 +97,22 @@ export class Reporter {
 
     const host = document.createElement('div');
     host.setAttribute('data-catchdev-host', 'reporter');
+    // What covers the page where the dialog cannot go to the top layer.
     host.style.position = 'fixed';
     host.style.inset = '0';
     host.style.zIndex = '2147483647';
     const shadow = host.attachShadow({ mode: 'open' });
     injectStyles(shadow, REPORTER_STYLES);
-    shadow.appendChild(this.buildTree());
-    document.body.appendChild(host);
+    const dialog = this.buildTree();
+    shadow.appendChild(dialog);
+    attachToPage(host);
     this.host = host;
+    this.dialog = dialog;
+    showModal(dialog);
 
     this.setupDrawing();
     this.textarea?.focus();
-    document.addEventListener('keydown', this.onKeydown, true);
+    window.addEventListener('keydown', this.onKeydown, true);
   }
 
   dismiss(): void {
@@ -90,9 +120,13 @@ export class Reporter {
     this.dismissed = true;
     this.sending?.abort();
     this.sending = undefined;
-    document.removeEventListener('keydown', this.onKeydown, true);
+    window.removeEventListener('beforeunload', this.onBeforeUnload);
+    window.removeEventListener('keydown', this.onKeydown, true);
+    clearTimeout(this.holdTimer);
+    clearTimeout(this.closeTimer);
     this.resizeObserver?.disconnect();
     this.drawing?.destroy();
+    if (this.dialog) closeModal(this.dialog);
     this.host?.remove();
     this.host = undefined;
     try {
@@ -103,24 +137,37 @@ export class Reporter {
     this.opts.onClose();
   }
 
-  private buildTree(): HTMLElement {
-    const backdrop = h('div', { class: 'cd-backdrop' });
-    backdrop.addEventListener('pointerdown', (e) => {
-      if (e.target === backdrop && !this.busy) this.dismiss();
-    });
-
-    const dialog = h('div', {
-      class: 'cd-dialog',
-      role: 'dialog',
+  private buildTree(): HTMLDialogElement {
+    const dialog = h('dialog', {
+      class: 'cd-modal',
       'aria-modal': 'true',
       'aria-label': 'Report a problem',
     });
-    dialog.appendChild(h('div', { class: 'cd-header' }, ['Report a problem']));
+    // The browser's own ways of closing a modal dialog (the Android back gesture).
+    dialog.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      this.dismiss();
+    });
+    dialog.addEventListener('close', () => this.dismiss());
+
+    const backdrop = h('div', { class: 'cd-backdrop' });
+    backdrop.addEventListener('pointerdown', (e) => {
+      if (e.target !== backdrop || this.busy) return;
+      // A click beside the dialog closes it only while there is nothing to lose: once
+      // the user has written or drawn something, Cancel and Escape are how it is
+      // thrown away.
+      if (!this.sent && this.hasWork()) return;
+      this.dismiss();
+    });
+
+    const panel = h('div', { class: 'cd-dialog' });
+    panel.appendChild(h('div', { class: 'cd-header' }, ['Report a problem']));
 
     const body = h('div', { class: 'cd-body' });
+    this.bodyEl = body;
     if (this.opts.screenshot) {
       body.appendChild(this.buildPreview(this.opts.screenshot));
-    } else if (!this.opts.screenshotOff) {
+    } else if (this.opts.captureAttempted) {
       body.appendChild(
         h('div', { class: 'cd-hint' }, [
           "Couldn't capture a screenshot — your note will still be sent.",
@@ -149,11 +196,12 @@ export class Reporter {
     this.errorEl = error;
     body.appendChild(error);
 
-    dialog.appendChild(body);
-    dialog.appendChild(this.buildFooter());
+    panel.appendChild(body);
+    panel.appendChild(this.buildFooter());
 
-    backdrop.appendChild(dialog);
-    return backdrop;
+    backdrop.appendChild(panel);
+    dialog.appendChild(backdrop);
+    return dialog;
   }
 
   /**
@@ -263,6 +311,7 @@ export class Reporter {
 
   private buildFooter(): HTMLElement {
     const footer = h('div', { class: 'cd-footer' });
+    this.footerEl = footer;
 
     const cancel = h('button', {
       class: 'cd-btn cd-btn-secondary',
@@ -319,7 +368,17 @@ export class Reporter {
     }
   }
 
+  /** Whether closing now would throw away something the user wrote or drew. */
+  private hasWork(): boolean {
+    return Boolean(
+      this.textarea?.value.trim() ||
+        this.contactInput?.value.trim() ||
+        this.drawing?.hasStrokes(),
+    );
+  }
+
   private async onSend(): Promise<void> {
+    if (this.busy || this.sent || this.holdTimer !== undefined) return;
     const message = (this.textarea?.value ?? '').trim();
     const contactEmail = this.contactInput?.value;
     if (!message) {
@@ -332,6 +391,8 @@ export class Reporter {
     this.hideError();
     const sending = new AbortController();
     this.sending = sending;
+    // Closing the tab now would lose the report: the browser asks first.
+    window.addEventListener('beforeunload', this.onBeforeUnload);
 
     let image: Blob | undefined;
     let filename: string | undefined;
@@ -363,12 +424,66 @@ export class Reporter {
     // Closed while it was on its way: the outcome has nowhere to be shown.
     if (this.dismissed) return;
     this.sending = undefined;
+    window.removeEventListener('beforeunload', this.onBeforeUnload);
     if (result.ok) {
-      this.dismiss();
-    } else {
-      this.showError(result.error);
-      this.setBusy(false);
+      this.showSent();
+      return;
     }
+    this.showError(result.error);
+    this.setBusy(false);
+    if (result.retryAfterMs !== undefined) this.holdSend(result.retryAfterMs);
+  }
+
+  /**
+   * The report arrived: say so, then close by itself, sooner with Done, Escape or a
+   * click beside the dialog. Closing at once looked like nothing had happened, and
+   * people sent the same report again.
+   */
+  private showSent(): void {
+    this.sent = true;
+    this.busy = false;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = undefined;
+    this.drawing?.destroy();
+    this.drawing = null;
+    this.textarea = undefined;
+    this.contactInput = undefined;
+    this.sendBtn = undefined;
+    this.errorEl = undefined;
+    this.toolButtons = [];
+
+    this.bodyEl?.replaceChildren(
+      h('div', { class: 'cd-sent', role: 'status', 'data-catchdev': A11Y.success }, [
+        checkIcon(),
+        h('div', { class: 'cd-sent-title' }, ['Report sent']),
+        h('div', { class: 'cd-sent-text' }, ['Thanks for helping make this better.']),
+      ]),
+    );
+    const done = h('button', {
+      class: 'cd-btn cd-btn-primary',
+      type: 'button',
+      'data-catchdev': A11Y.successDone,
+    }) as HTMLButtonElement;
+    done.textContent = 'Done';
+    done.addEventListener('click', () => this.dismiss());
+    this.footerEl?.replaceChildren(done);
+    done.focus();
+    this.closeTimer = setTimeout(() => this.dismiss(), SENT_MS);
+  }
+
+  /**
+   * After a 429: Send stays disabled until the server's pause is over (the user is
+   * told why), and nothing is sent again by itself.
+   */
+  private holdSend(ms: number): void {
+    clearTimeout(this.holdTimer);
+    this.holdTimer = setTimeout(() => {
+      this.holdTimer = undefined;
+      if (this.dismissed || this.sent) return;
+      this.hideError();
+      this.setBusy(this.busy);
+    }, ms);
+    this.setBusy(this.busy);
   }
 
   private setBusy(busy: boolean): void {
@@ -377,7 +492,7 @@ export class Reporter {
     if (this.contactInput) this.contactInput.disabled = busy;
     for (const tool of this.toolButtons) tool.disabled = busy;
     if (this.sendBtn) {
-      this.sendBtn.disabled = busy;
+      this.sendBtn.disabled = busy || this.holdTimer !== undefined;
       this.sendBtn.textContent = busy ? 'Sending…' : 'Send';
     }
   }
@@ -402,9 +517,18 @@ export class Reporter {
     this.errorEl?.classList.remove('cd-visible');
   }
 
+  private onBeforeUnload = (e: BeforeUnloadEvent): void => {
+    e.preventDefault();
+    // What browsers from before preventDefault() did here look for.
+    e.returnValue = true;
+  };
+
   private onKeydown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !e.isComposing) {
+      // The reporter's, and not the page's as well: a page that closes its own
+      // dialogs and menus on Escape did so behind the reporter.
       e.preventDefault();
+      e.stopImmediatePropagation();
       this.dismiss();
       return;
     }
@@ -434,12 +558,62 @@ export class Reporter {
   }
 }
 
+/**
+ * Open the dialog in the top layer, above everything on the page. Where the browser
+ * cannot, it is shown in place, and its host covers the page instead.
+ */
+function showModal(dialog: HTMLDialogElement): void {
+  if (typeof dialog.showModal === 'function') {
+    try {
+      dialog.showModal();
+      return;
+    } catch {
+      // Shown in place instead.
+    }
+  }
+  dialog.setAttribute('open', '');
+}
+
+function closeModal(dialog: HTMLDialogElement): void {
+  try {
+    if (typeof dialog.close === 'function') dialog.close();
+  } catch {
+    // Already gone.
+  }
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** A check mark, built as elements (pages that require Trusted Types refuse innerHTML). */
+function checkIcon(): HTMLElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  const attrs: Record<string, string> = {
+    viewBox: '0 0 24 24',
+    width: '24',
+    height: '24',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '2.5',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  };
+  for (const name of Object.keys(attrs)) svg.setAttribute(name, attrs[name]);
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', CHECK_ICON_PATH);
+  svg.appendChild(path);
+  const wrap = h('div', { class: 'cd-sent-check' });
+  wrap.appendChild(svg);
+  return wrap;
+}
+
 function messageFor(error: CatchDevError): string {
   switch (error.kind) {
     case 'Server':
       if (error.status === 401 || error.status === 403) {
         return "Feedback isn't set up correctly for this app. Please contact the developer.";
       }
+      if (error.status === 429) return RATE_LIMITED;
       return 'Something went wrong. Please try again.';
     case 'Transport':
       return "Couldn't reach the server. Check your connection and try again.";

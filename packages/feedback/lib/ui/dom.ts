@@ -31,6 +31,16 @@ export function deepActiveElement(): HTMLElement | null {
   return active as HTMLElement | null;
 }
 
+/**
+ * Put one of the widget's hosts on the page: in <html>, after <body>, not inside it.
+ * A page that replaces its body (Turbo, pjax) took the launcher away with it, and a
+ * transform on the body made `position: fixed` mean fixed to the body, which can end
+ * far below the window.
+ */
+export function attachToPage(host: HTMLElement): void {
+  (document.documentElement || document.body).appendChild(host);
+}
+
 /** Inject scoped CSS into a shadow root (constructable stylesheet, with a <style> fallback). */
 export function injectStyles(root: ShadowRoot, css: string): void {
   try {

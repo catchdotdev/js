@@ -12,8 +12,8 @@ import { sendReport, FeedbackCancelled, FeedbackError } from './feedback-client'
 import { makeLogger, type LogFn } from './logger';
 import { Launcher } from './ui/launcher';
 import { deepActiveElement } from './ui/dom';
-import { Reporter } from './ui/reporter';
-import { captureFrame } from './ui/screenshot-capturer';
+import { Reporter, type SendResult } from './ui/reporter';
+import { captureFrame, isCaptureSupported } from './ui/screenshot-capturer';
 
 /** The longest a report waits for the browser to say which OS version it runs on. */
 const HINTS_WAIT_MS = 500;
@@ -75,6 +75,8 @@ class CatchDevFacade {
   private installed = false;
   private presenting = false;
   private launcher?: Launcher;
+  /** After a 429: no report is sent before this time (ms since the epoch), from any reporter. */
+  private quietUntil = 0;
 
   private readonly log: LogFn = makeLogger(() => this.debugEnabled);
 
@@ -217,6 +219,9 @@ class CatchDevFacade {
     try {
       // Capture BEFORE the reporter exists (so it's never in the shot); hide the launcher.
       let screenshot: HTMLCanvasElement | null = null;
+      // Phones and pages that are not secure contexts cannot share the screen: the
+      // browser is not asked, and the reporter says nothing about a missing picture.
+      const captureAttempted = this.screenshotEnabled && isCaptureSupported();
       if (this.screenshotEnabled) {
         try {
           this.launcher?.hideForCapture();
@@ -232,7 +237,7 @@ class CatchDevFacade {
       const reportId = generateReportId();
       const reporter = new Reporter({
         screenshot,
-        screenshotOff: !this.screenshotEnabled,
+        captureAttempted,
         contactField: this.contactFieldEnabled,
         returnFocusTo: opener,
         submit: (message, image, filename, cancelled, contactEmail) =>
@@ -272,7 +277,15 @@ class CatchDevFacade {
     cancelled?: AbortSignal,
     reportId?: string,
     contactEmail?: string,
-  ): Promise<FeedbackResult> {
+  ): Promise<SendResult> {
+    // The server asked for a pause (a 429) and it is not over: nothing is sent, from
+    // this reporter or another, and the reporter waits out the rest of it.
+    const waitMs = this.quietUntil - Date.now();
+    if (waitMs > 0) {
+      const result: FeedbackResult = { ok: false, error: Err.server(429) };
+      this.notify(result);
+      return { ...result, retryAfterMs: waitMs };
+    }
     // The OS version, where the browser gives it only on request (it was asked at start).
     await userAgentHintsWithin(HINTS_WAIT_MS);
     const report = buildReport(config, message, image, imageFilename, reportId, contactEmail);
@@ -283,6 +296,8 @@ class CatchDevFacade {
           `screenshot was not stored (${outcome.screenshot}) — the message was saved`,
         );
       }
+      // Taken: whatever pause the server asked for is over.
+      this.quietUntil = 0;
       const result: FeedbackResult = { ok: true, id: outcome.id };
       this.notify(result);
       return result;
@@ -296,6 +311,10 @@ class CatchDevFacade {
       const error = e instanceof FeedbackError ? e.detail : Err.transport(e);
       const result: FeedbackResult = { ok: false, error };
       this.notify(result);
+      if (e instanceof FeedbackError && e.retryAfterMs !== undefined) {
+        this.quietUntil = Date.now() + e.retryAfterMs;
+        return { ...result, retryAfterMs: e.retryAfterMs };
+      }
       return result;
     }
   }

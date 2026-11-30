@@ -2,9 +2,12 @@ import { jest } from '@jest/globals';
 import {
   sendReport,
   attemptTimeoutMs,
+  retryAfterMs,
   FeedbackCancelled,
   FeedbackError,
   ATTEMPT_TIMEOUT_MS,
+  DEFAULT_RETRY_AFTER_MS,
+  MAX_RETRY_AFTER_MS,
 } from '../../feedback/lib/feedback-client';
 import { isAllowedEndpoint } from '../../feedback/lib/config';
 import { buildReport } from '../../feedback/lib/feedback-report';
@@ -21,6 +24,12 @@ const report = () => buildReport(config, 'something broke');
 // Minimal Response-like stubs (jsdom doesn't ship fetch/Response).
 const ok = (id: string) => ({ ok: true, status: 200, json: async () => ({ id }) });
 const fail = (status: number) => ({ ok: false, status, json: async () => ({}) });
+const answer = (status: number, json: () => Promise<unknown>, headers: Record<string, string> = {}) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  headers: { get: (name: string) => headers[name.toLowerCase()] ?? null },
+  json,
+});
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -91,14 +100,72 @@ describe('sendReport', () => {
   });
 
   it('surfaces a 429 as a server error, and does not send again by itself', async () => {
-    const fetchMock = jest.fn().mockResolvedValue(fail(429));
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValue(answer(429, async () => ({}), { 'retry-after': '120' }));
     global.fetch = fetchMock as unknown as typeof fetch;
 
     await expect(sendReport(report(), config)).rejects.toMatchObject({
       detail: { kind: 'Server', status: 429 },
+      // How long the server asked to be left alone, for the reporter to wait out.
+      retryAfterMs: 120_000,
     });
     // When to try again is the user's to decide: the reporter stays open.
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    // A 429 that says nothing about when: the API's own minute.
+    global.fetch = jest.fn().mockResolvedValue(fail(429)) as unknown as typeof fetch;
+    await expect(sendReport(report(), config)).rejects.toMatchObject({
+      retryAfterMs: DEFAULT_RETRY_AFTER_MS,
+    });
+  });
+
+  it('reads how long to wait from retry-after: seconds or a date, from a second to an hour', () => {
+    const now = Date.parse('2026-11-30T12:00:00Z');
+    expect(retryAfterMs('60', now)).toBe(60_000);
+    expect(retryAfterMs(' 5 ', now)).toBe(5_000);
+    expect(retryAfterMs('Mon, 30 Nov 2026 12:02:00 GMT', now)).toBe(120_000);
+    // Never sooner than a second: a 0 or a date gone by would have it sent at once.
+    expect(retryAfterMs('0', now)).toBe(1_000);
+    expect(retryAfterMs('Mon, 30 Nov 2026 11:00:00 GMT', now)).toBe(1_000);
+    // Never longer than an hour, whatever the server says.
+    expect(retryAfterMs('86400', now)).toBe(MAX_RETRY_AFTER_MS);
+    // Nothing usable: the API's own minute.
+    expect(retryAfterMs(null, now)).toBe(DEFAULT_RETRY_AFTER_MS);
+    expect(retryAfterMs('soon', now)).toBe(DEFAULT_RETRY_AFTER_MS);
+    // Nor what Date.parse would take for a day in 2001.
+    expect(retryAfterMs('-5', now)).toBe(DEFAULT_RETRY_AFTER_MS);
+    expect(retryAfterMs('1.5', now)).toBe(DEFAULT_RETRY_AFTER_MS);
+  });
+
+  it('does not take an answer without the API\'s id for a report that arrived', async () => {
+    // A proxy's page, an empty answer, and JSON that is not the API's: nothing says the
+    // report was stored. Each used to close the reporter as if it had been.
+    for (const [status, json] of [
+      [200, async () => { throw new SyntaxError("Unexpected token '<'"); }],
+      [204, async () => { throw new SyntaxError('Unexpected end of JSON input'); }],
+      [200, async () => ({ ok: true })],
+      [200, async () => ({ id: '' })],
+      [201, async () => ({ id: 42 })],
+    ] as [number, () => Promise<unknown>][]) {
+      const fetchMock = jest.fn().mockResolvedValue(answer(status, json));
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      await expect(sendReport(report(), config)).rejects.toMatchObject({
+        detail: { kind: 'Server', status },
+      });
+      // An answer came: not a reason to send again by itself.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('never tells the server the address of the page it was sent from', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(ok('fb_referrer'));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await sendReport(report(), config);
+
+    // Whatever the page's own policy: `unsafe-url` sent all of it, query and all.
+    expect(fetchMock.mock.calls[0][1].referrerPolicy).toBe('no-referrer');
   });
 
   it('never follows a redirect and never sends the cookies of the page', async () => {

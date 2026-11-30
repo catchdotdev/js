@@ -80,7 +80,12 @@ describe('CatchDev', () => {
     expect((options!.headers as Record<string, string>)['x-access-token']).toBe('ck_object');
     expect((options!.body as FormData).get('environment')).toBe('staging');
     expect(heard).toEqual([{ ok: true, id: 'fb_object' }]);
-    // Sent: the reporter has closed.
+    // Sent: the reporter says so, and closes (at once with Done).
+    const sent = reporter.querySelector('[data-catchdev="catchdev.reporter.success"]');
+    expect(sent?.textContent).toContain('Report sent');
+    reporter
+      .querySelector<HTMLButtonElement>('[data-catchdev="catchdev.reporter.success.done"]')!
+      .click();
     expect(document.querySelector(REPORTER)).toBeNull();
   });
 
@@ -104,5 +109,76 @@ describe('CatchDev', () => {
     expect(print.mock.calls[0][0]).toBe('[CatchDev]');
     expect(String(print.mock.calls[0][1])).toContain('screenshot capture unavailable');
     CatchDev.isDebugLoggingEnabled = false;
+  });
+
+  it('on a page that cannot share its screen, says nothing about a missing screenshot', async () => {
+    // This test page is not a secure context, as a phone's browser has no screen
+    // sharing: the browser is never asked, so nothing is missing.
+    CatchDev.presentReporter();
+    await settled();
+    const reporter = document.querySelector(REPORTER)!.shadowRoot!;
+    expect(reporter.querySelector('[data-catchdev="catchdev.reporter.message"]')).not.toBeNull();
+    expect(reporter.textContent).not.toContain("Couldn't capture a screenshot");
+    reporter.querySelector<HTMLButtonElement>('[data-catchdev="catchdev.reporter.cancel"]')!.click();
+  });
+
+  // Last: it moves the clock on.
+  it('waits out a 429 in the next reporter too, without asking the server again', async () => {
+    jest.useFakeTimers();
+    try {
+      const fetchMock = jest
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 429,
+          headers: { get: (name: string) => (name === 'retry-after' ? '60' : null) },
+          json: async () => ({}),
+        } as Response)
+        .mockResolvedValue({ ok: true, status: 200, json: async () => ({ id: 'fb_later' }) } as Response);
+      global.fetch = fetchMock as unknown as typeof fetch;
+      const heard: unknown[] = [];
+      CatchDev.onFeedbackSent = (result) => heard.push(result);
+      const reporter = () => document.querySelector(REPORTER)!.shadowRoot!;
+      const sendFromANewReporter = async (note: string) => {
+        CatchDev.presentReporter();
+        await jest.advanceTimersByTimeAsync(0);
+        reporter().querySelector('textarea')!.value = note;
+        reporter().querySelector<HTMLButtonElement>('[data-catchdev="catchdev.reporter.send"]')!.click();
+        await jest.advanceTimersByTimeAsync(0);
+      };
+      const error = () => reporter().querySelector('[data-catchdev="catchdev.reporter.error"]')!.textContent;
+
+      await sendFromANewReporter('First try');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(error()).toBe('Too many reports were sent just now. Please try again in a moment.');
+      reporter().querySelector<HTMLButtonElement>('[data-catchdev="catchdev.reporter.cancel"]')!.click();
+
+      // Closed and opened again within the minute: refused here, not at the server.
+      await jest.advanceTimersByTimeAsync(20_000);
+      await sendFromANewReporter('Second try');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(error()).toBe('Too many reports were sent just now. Please try again in a moment.');
+      const sendButton = reporter().querySelector<HTMLButtonElement>(
+        '[data-catchdev="catchdev.reporter.send"]',
+      )!;
+      // For what is left of the minute.
+      expect(sendButton.disabled).toBe(true);
+      await jest.advanceTimersByTimeAsync(40_000);
+      expect(sendButton.disabled).toBe(false);
+
+      sendButton.click();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(heard).toEqual([
+        { ok: false, error: { kind: 'Server', status: 429 } },
+        { ok: false, error: { kind: 'Server', status: 429 } },
+        { ok: true, id: 'fb_later' },
+      ]);
+      reporter()
+        .querySelector<HTMLButtonElement>('[data-catchdev="catchdev.reporter.success.done"]')!
+        .click();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
