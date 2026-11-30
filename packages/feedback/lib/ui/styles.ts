@@ -98,6 +98,27 @@ export const REPORTER_STYLES = `
 }
 .cd-textarea:focus { outline: 2px solid #3b82f6; outline-offset: -1px; border-color: #3b82f6; }
 .cd-textarea.cd-invalid { border-color: #ef4444; outline-color: #ef4444; }
+.cd-field { margin-top: 12px; }
+.cd-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.cd-label { font-weight: 600; color: #52525b; }
+.cd-optional { color: #71717a; }
+.cd-input {
+  width: 100%;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 14px;
+  border: 1px solid #d4d4d8;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #18181b;
+}
+.cd-input:focus { outline: 2px solid #3b82f6; outline-offset: -1px; border-color: #3b82f6; }
 .cd-error {
   display: none;
   margin-top: 10px;

@@ -70,6 +70,10 @@ export function generateReportId(): string {
  * `reportId` is the reporter's id for this report, the same for every Send click in one
  * reporter session. A send that timed out here may have arrived all the same; sent again
  * under a new id it became a second report.
+ *
+ * `contactEmail` is what the user typed into the reporter's Contact email field. When
+ * there is anything in it, it is the report's email in place of the user's; empty, or
+ * with the field not shown, the user's email is sent (as on iOS and Android).
  */
 export function buildReport(
   config: Configuration,
@@ -77,12 +81,13 @@ export function buildReport(
   image?: Blob,
   imageFilename?: string,
   reportId: string = generateReportId(),
+  contactEmail?: string,
 ): FeedbackReport {
   const ctx = gatherDeviceContext();
   return {
     message,
     reportId,
-    email: config.user?.email,
+    email: contactEmail?.trim() || config.user?.email,
     userId: config.user?.id,
     appVersion: config.appVersion,
     appBuild: config.appBuild,

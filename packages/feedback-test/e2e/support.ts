@@ -11,6 +11,7 @@ export const SEL = {
   clear: '[data-catchdev="catchdev.reporter.clear"]',
   removeScreenshot: '[data-catchdev="catchdev.reporter.removeScreenshot"]',
   error: '[data-catchdev="catchdev.reporter.error"]',
+  contact: '[data-catchdev="catchdev.reporter.contact"]',
 };
 
 /**

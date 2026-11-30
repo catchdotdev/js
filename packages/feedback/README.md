@@ -40,8 +40,9 @@ attribute together with `crossorigin="anonymous"` (without it the browser refuse
 script checked this way), or copy the file and serve it from your own site.
 
 The script auto-starts from `data-key` and exposes `window.CatchDev`. It also reads
-`data-url` (endpoint), `data-environment` and `data-screenshot="off"`. Loaded as a
-module (`type="module"`) it does not auto-start; call `CatchDev.start()` yourself.
+`data-url` (endpoint), `data-environment`, `data-screenshot="off"` and
+`data-contact-field="on"`. Loaded as a module (`type="module"`) it does not auto-start;
+call `CatchDev.start()` yourself.
 
 ## API
 
@@ -53,6 +54,7 @@ CatchDev.putMetadata('cartId', '42'); // merge a single key
 CatchDev.setEnvironment('production');
 CatchDev.presentReporter();           // open the reporter manually (call from a click)
 CatchDev.isLauncherEnabled = false;   // hide the floating button
+CatchDev.isContactFieldEnabled = true; // show the Contact email field
 CatchDev.isDebugLoggingEnabled = true;
 CatchDev.onFeedbackSent = (r) => console.log(r);
 ```
@@ -67,6 +69,7 @@ CatchDev.onFeedbackSent = (r) => console.log(r);
 | `user` | — | `{ id?, email? }` |
 | `launcher` | `true` | show the floating button |
 | `screenshot` | `true` | capture the page when the reporter opens; `false` never asks for the screen |
+| `contactField` | `false` | show a **Contact email** field in the reporter; an address typed there is sent in place of the user's email (see [Contact email](#contact-email)) |
 | `shortcut` | `false` | e.g. `'ctrl+shift+f'` to open the reporter |
 | `debug` | `false` | console diagnostics, prefixed `[CatchDev]` |
 | `onFeedbackSent` | — | `(result) => void` delivery callback |
@@ -82,6 +85,20 @@ or mobile browsers), the reporter still sends a text-only report.
 The user sees the picture before anything is sent and can remove it with **Remove
 screenshot**. If your app shows data that must not leave it in a picture, turn capture off
 for everyone with `screenshot: false`.
+
+## Contact email
+
+The email you set with `user` or `setUser(id, email)` goes with every report. To let people
+leave an address to be answered at, for example on pages where nobody is signed in, turn on
+the reporter's **Contact email** field: `contactField: true`,
+`CatchDev.isContactFieldEnabled = true` or `data-contact-field="on"`. It is off by default
+and read each time the reporter opens. The field is marked optional and starts empty.
+
+- An address typed there is the report's email, in place of the one you set.
+- Left empty, the email you set is sent. With none set, the report has no email.
+- What is typed is sent without a format check, with spaces around it removed.
+
+The iOS and Android reporters' Contact email field works the same way.
 
 ## Sending
 

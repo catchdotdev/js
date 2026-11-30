@@ -501,4 +501,97 @@ test.describe('what a report carries', () => {
     expect(field(body, 'environment')).toBe('staging');
     expect(body).not.toContain('name="screenshot"');
   });
+
+  test('the Contact email field is shown only while the app has it turned on', async ({
+    page,
+  }) => {
+    const reports = await captureReports(page);
+    await page.goto('/feedback-test/test-host.html');
+    const turn = (on: boolean) =>
+      page.evaluate((value) => ((window as any).CatchDev.isContactFieldEnabled = value), on);
+
+    // Off unless the app asks for it: no field, and the report carries the email
+    // the app set (start() was given user-1@example.test).
+    expect(await page.evaluate(() => (window as any).CatchDev.isContactFieldEnabled)).toBe(false);
+    await page.click('#report-a-problem');
+    await expect(page.locator(SEL.send)).toBeVisible();
+    await expect(page.locator(SEL.contact)).toHaveCount(0);
+    await page.fill(SEL.message, 'From an app that does not ask for an address');
+    await page.click(SEL.send);
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+    expect(field(reports[0].body, 'email')).toBe('user-1@example.test');
+
+    // Turned on: the next reporter has it.
+    await turn(true);
+    await page.click('#report-a-problem');
+    await expect(page.locator(SEL.contact)).toBeVisible();
+    await page.click(SEL.cancel);
+
+    // Turned off again: the next one does not.
+    await turn(false);
+    await page.click('#report-a-problem');
+    await expect(page.locator(SEL.send)).toBeVisible();
+    await expect(page.locator(SEL.contact)).toHaveCount(0);
+  });
+
+  test("with the Contact email field on: left empty, the user's email is sent; typed in, the typed address is sent in its place", async ({
+    page,
+  }) => {
+    const reports = await captureReports(page);
+    await page.goto('/feedback-test/test-host.html');
+    await page.evaluate(() => ((window as any).CatchDev.isContactFieldEnabled = true));
+
+    // Named "Contact email", marked optional, and empty, as on iOS and Android: the
+    // email the app set is what an empty field stands for, not text written into it.
+    await page.click('#report-a-problem');
+    const contact = page.getByLabel('Contact email');
+    await expect(contact).toBeVisible();
+    await expect(contact).toHaveAttribute('data-catchdev', 'catchdev.reporter.contact');
+    await expect(contact).toHaveAttribute('placeholder', 'you@email.com');
+    await expect(contact).toHaveValue('');
+    await expect(page.getByText('optional', { exact: true })).toBeVisible();
+
+    // Left empty: the email the app set.
+    await page.fill(SEL.message, 'Nothing typed in the Contact email field');
+    await page.click(SEL.send);
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+    expect(field(reports[0].body, 'email')).toBe('user-1@example.test');
+
+    // Typed in: what the user typed, in place of the app's. From the note, the
+    // keyboard goes to the field next.
+    await page.click('#report-a-problem');
+    await page.fill(SEL.message, 'Please answer me at another address');
+    await page.keyboard.press('Tab');
+    expect(await focused(page)).toBe('catchdev.reporter.contact');
+    await page.keyboard.type('reply-here@example.test');
+    await page.click(SEL.send);
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+    expect(reports).toHaveLength(2);
+    expect(field(reports[1].body, 'email')).toBe('reply-here@example.test');
+    // The user is still named by the id the app set.
+    expect(field(reports[1].body, 'userId')).toBe('user-1');
+  });
+
+  test('a page set up by its script tag alone can turn the Contact email field on', async ({
+    page,
+  }) => {
+    const reports = await captureReports(page);
+    // data-contact-field="on", on a page that names no user (nobody signs in to it).
+    await page.goto('/feedback-test/test-tag.html');
+
+    await page.click(SEL.launcher);
+    await expect(page.locator(SEL.contact)).toBeVisible();
+    // Left empty, there is no email to send.
+    await page.fill(SEL.message, 'Nobody to answer');
+    await page.click(SEL.send);
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+    expect(reports[0].body).not.toContain('name="email"');
+
+    await page.click(SEL.launcher);
+    await page.fill(SEL.message, 'Write back to me');
+    await page.fill(SEL.contact, 'visitor@example.test');
+    await page.click(SEL.send);
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+    expect(field(reports[1].body, 'email')).toBe('visitor@example.test');
+  });
 });

@@ -30,6 +30,12 @@ export interface StartOptions {
    * only. Either way the user sees the picture before sending and can remove it.
    */
   screenshot?: boolean;
+  /**
+   * Show a Contact email field in the reporter. Default false: most apps name their user
+   * with `user` / `setUser()` instead of asking again. An address typed there is sent in
+   * place of the user's email; left empty, the user's email is sent.
+   */
+  contactField?: boolean;
   /** Open the reporter from a keyboard shortcut, e.g. 'ctrl+shift+f'. Default off. */
   shortcut?: string | false;
   debug?: boolean;
@@ -57,6 +63,7 @@ class CatchDevFacade {
   private appBuild?: string;
   private launcherEnabled = true;
   private screenshotEnabled = true;
+  private contactFieldEnabled = false;
   private shortcut: string | false = false;
   private debugEnabled = false;
   private feedbackSent?: (result: FeedbackResult) => void;
@@ -88,6 +95,7 @@ class CatchDevFacade {
     if (opts.user) this.user = opts.user;
     if (opts.launcher !== undefined) this.launcherEnabled = opts.launcher;
     if (opts.screenshot !== undefined) this.screenshotEnabled = opts.screenshot;
+    if (opts.contactField !== undefined) this.contactFieldEnabled = opts.contactField;
     if (opts.shortcut !== undefined) this.shortcut = opts.shortcut;
     if (opts.debug !== undefined) this.debugEnabled = opts.debug;
     if (opts.onFeedbackSent) this.feedbackSent = opts.onFeedbackSent;
@@ -141,6 +149,17 @@ class CatchDevFacade {
   set isLauncherEnabled(enabled: boolean) {
     this.launcherEnabled = enabled;
     this.launcher?.setVisible(enabled);
+  }
+
+  /**
+   * Whether the reporter shows the Contact email field. Default false. Read when the
+   * reporter opens. See {@link StartOptions.contactField}.
+   */
+  get isContactFieldEnabled(): boolean {
+    return this.contactFieldEnabled;
+  }
+  set isContactFieldEnabled(enabled: boolean) {
+    this.contactFieldEnabled = enabled;
   }
 
   get isDebugLoggingEnabled(): boolean {
@@ -208,9 +227,10 @@ class CatchDevFacade {
       const reporter = new Reporter({
         screenshot,
         screenshotOff: !this.screenshotEnabled,
+        contactField: this.contactFieldEnabled,
         returnFocusTo: opener,
-        submit: (message, image, filename, cancelled) =>
-          this.submit(config, message, image, filename, cancelled, reportId),
+        submit: (message, image, filename, cancelled, contactEmail) =>
+          this.submit(config, message, image, filename, cancelled, reportId, contactEmail),
         onClose: () => {
           this.presenting = false;
         },
@@ -245,8 +265,9 @@ class CatchDevFacade {
     imageFilename?: string,
     cancelled?: AbortSignal,
     reportId?: string,
+    contactEmail?: string,
   ): Promise<FeedbackResult> {
-    const report = buildReport(config, message, image, imageFilename, reportId);
+    const report = buildReport(config, message, image, imageFilename, reportId, contactEmail);
     try {
       const outcome = await sendReport(report, config, cancelled);
       if (outcome.screenshot && outcome.screenshot !== 'stored') {

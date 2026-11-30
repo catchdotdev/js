@@ -10,18 +10,25 @@ export interface ReporterOptions {
   screenshot: HTMLCanvasElement | null;
   /** The app turned screenshots off: none was attempted, so none is missing. */
   screenshotOff?: boolean;
+  /** The app turned the Contact email field on. */
+  contactField?: boolean;
   /**
    * What had focus when the reporter was asked for, to give it back on close. Taken
    * by the caller, at the click: by the time the reporter is built the launcher has
    * been hidden for the screenshot, and hiding a focused button drops its focus.
    */
   returnFocusTo?: HTMLElement | null;
-  /** `cancelled` is aborted when the user closes the reporter while it is sending. */
+  /**
+   * `cancelled` is aborted when the user closes the reporter while it is sending.
+   * `contactEmail` is what is in the Contact email field, as typed (undefined when the
+   * field is not shown).
+   */
   submit: (
     message: string,
     image?: Blob,
     filename?: string,
     cancelled?: AbortSignal,
+    contactEmail?: string,
   ) => Promise<FeedbackResult>;
   onClose: () => void;
   log: LogFn;
@@ -44,6 +51,7 @@ export class Reporter {
   private toolButtons: HTMLButtonElement[] = [];
 
   private textarea?: HTMLTextAreaElement;
+  private contactInput?: HTMLInputElement;
   private sendBtn?: HTMLButtonElement;
   private errorEl?: HTMLElement;
 
@@ -131,6 +139,8 @@ export class Reporter {
     this.textarea = textarea;
     body.appendChild(textarea);
 
+    if (this.opts.contactField) body.appendChild(this.buildContact());
+
     const error = h('div', {
       class: 'cd-error',
       role: 'alert',
@@ -144,6 +154,36 @@ export class Reporter {
 
     backdrop.appendChild(dialog);
     return backdrop;
+  }
+
+  /**
+   * Where the user can leave an address to be answered at, when the app asks for one.
+   * Optional and not checked, as on iOS and Android. A text field with the email
+   * keyboard, not `type="email"`: Chrome hands that one's value back with a domain
+   * typed in its own script (`münchen.de`) rewritten as punycode.
+   */
+  private buildContact(): HTMLElement {
+    const input = h('input', {
+      id: 'cd-contact',
+      class: 'cd-input',
+      type: 'text',
+      inputmode: 'email',
+      autocomplete: 'email',
+      autocapitalize: 'none',
+      autocorrect: 'off',
+      spellcheck: 'false',
+      placeholder: 'you@email.com',
+      // What the server keeps of it.
+      maxlength: '320',
+      'data-catchdev': A11Y.contact,
+    }) as HTMLInputElement;
+    this.contactInput = input;
+
+    const label = h('div', { class: 'cd-label-row' }, [
+      h('label', { class: 'cd-label', for: 'cd-contact' }, ['Contact email']),
+      h('span', { class: 'cd-optional' }, ['optional']),
+    ]);
+    return h('div', { class: 'cd-field' }, [label, input]);
   }
 
   private buildPreview(screenshot: HTMLCanvasElement): HTMLElement {
@@ -281,6 +321,7 @@ export class Reporter {
 
   private async onSend(): Promise<void> {
     const message = (this.textarea?.value ?? '').trim();
+    const contactEmail = this.contactInput?.value;
     if (!message) {
       this.markInvalid();
       this.textarea?.focus();
@@ -312,7 +353,13 @@ export class Reporter {
 
     // Closed while the image was being prepared: nothing is sent.
     if (this.dismissed) return;
-    const result = await this.opts.submit(message, image, filename, sending.signal);
+    const result = await this.opts.submit(
+      message,
+      image,
+      filename,
+      sending.signal,
+      contactEmail,
+    );
     // Closed while it was on its way: the outcome has nowhere to be shown.
     if (this.dismissed) return;
     this.sending = undefined;
@@ -327,6 +374,7 @@ export class Reporter {
   private setBusy(busy: boolean): void {
     this.busy = busy;
     if (this.textarea) this.textarea.disabled = busy;
+    if (this.contactInput) this.contactInput.disabled = busy;
     for (const tool of this.toolButtons) tool.disabled = busy;
     if (this.sendBtn) {
       this.sendBtn.disabled = busy;
@@ -368,7 +416,7 @@ export class Reporter {
     if (!root) return;
     const focusable = Array.from(
       root.querySelectorAll<HTMLElement>(
-        'button, textarea, [tabindex]:not([tabindex="-1"])',
+        'button, textarea, input, [tabindex]:not([tabindex="-1"])',
       ),
     ).filter((el) => !el.hasAttribute('disabled'));
     if (focusable.length === 0) return;

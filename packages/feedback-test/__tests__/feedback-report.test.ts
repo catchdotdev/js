@@ -89,3 +89,36 @@ describe('toFormData', () => {
     expect((file as File).name).toBe('screenshot.webp');
   });
 });
+
+describe('the email, with the Contact email field', () => {
+  /** The email field of the report built with what is in the Contact email field. */
+  const email = (overrides: Partial<Configuration>, contactEmail?: string) =>
+    toFormData(buildReport(config(overrides), 'hi', undefined, undefined, undefined, contactEmail))
+      .get('email');
+  const user = { id: 'u1', email: 'set-by-the-app@example.test' };
+
+  it('sends the address typed into the reporter in place of the one the app set', () => {
+    expect(email({ user }, 'typed@example.test')).toBe('typed@example.test');
+    // Without the spaces around it.
+    expect(email({ user }, '  typed@example.test \n')).toBe('typed@example.test');
+    // As typed otherwise: there is no format check, as on iOS and Android.
+    expect(email({ user }, 'not an address')).toBe('not an address');
+    // With no user set at all.
+    expect(email({}, 'typed@example.test')).toBe('typed@example.test');
+  });
+
+  it('sends the address the app set when the field is left empty or not shown', () => {
+    // Not shown: nothing is passed.
+    expect(email({ user })).toBe('set-by-the-app@example.test');
+    // Left empty, or with nothing but spaces in it.
+    expect(email({ user }, '')).toBe('set-by-the-app@example.test');
+    expect(email({ user }, '   ')).toBe('set-by-the-app@example.test');
+  });
+
+  it('sends no email when nothing was typed and the app set none', () => {
+    for (const contactEmail of [undefined, '', '   ']) {
+      expect(email({}, contactEmail)).toBeNull();
+      expect(email({ user: { id: 'u1' } }, contactEmail)).toBeNull();
+    }
+  });
+});

@@ -1,5 +1,6 @@
 // Entry point for the CDN <script> build. Exposes the singleton as window.CatchDev and
-// auto-starts from `<script data-key="..." data-url="..." data-environment="...">`.
+// auto-starts from `<script data-key="..." data-url="..." data-environment="...">`
+// (plus `data-screenshot="off"` and `data-contact-field="on"`).
 import { CatchDev } from './catchdev';
 
 declare global {
@@ -23,6 +24,7 @@ function autoStartFromScript(): void {
       endpoint: script.getAttribute('data-url') || undefined,
       environment: script.getAttribute('data-environment') || undefined,
       screenshot: script.getAttribute('data-screenshot') === 'off' ? false : undefined,
+      contactField: script.getAttribute('data-contact-field') === 'on' ? true : undefined,
     });
   } catch {
     // Auto-start is best-effort; integrators can always call CatchDev.start() themselves.
