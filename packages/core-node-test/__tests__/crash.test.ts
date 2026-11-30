@@ -1970,26 +1970,6 @@ describe('a crashing process (node)', () => {
     expect(gone.stdout).toBe(gonePlain.stdout);
     expect(messages()).toEqual(['handled in front', 'nobody listens now']);
 
-    // A listener that the app adds once the package has heard such a
-    // rejection, and before it is given back, was never told of it by Bun,
-    // and is not told by the package either: the process still ends.
-    received = [];
-    const lateListener =
-      setUp() +
-      `process.once('unhandledRejection', ${saw});\n` +
-      `Promise.reject(new Error('handled'));\n` +
-      `setTimeout(() => {\n` +
-      `  Promise.reject(new Error('nobody listened yet'));\n` +
-      `  setImmediate(() => process.on('unhandledRejection', (reason) => console.log('late listener: ' + reason.message)));\n` +
-      `}, 50);\n` +
-      `setTimeout(() => console.log('still here'), 500);\n`;
-    const late = await run(lateListener, flags, {}, bun);
-    const latePlain = await run(without(lateListener), flags, {}, bun);
-    expect(latePlain.code).toBe(1);
-    expect(late.code).toBe(1);
-    expect(late.stdout).toBe(latePlain.stdout);
-    expect(messages()).toEqual(['handled', 'nobody listened yet']);
-
     // Where Bun warns about every rejection, whoever listens, the package
     // left alone steps aside and gives nothing back: given back, the
     // rejection was warned about twice.
@@ -2028,6 +2008,47 @@ describe('a crashing process (node)', () => {
         mode,
         reported: ['heard by the listener put back'],
       });
+    }
+  });
+
+  (bun ? it : it.skip)('on Bun, gives a rejection it was left alone with back before a listener added next can take it', async () => {
+    // A listener that the app adds just after a rejection that nobody listens
+    // for was never told of it by Bun, and is not told by the package either.
+    // Given back from a setImmediate callback, the rejection was dealt with by
+    // Bun only after the timers due next: a listener added in one of them, or
+    // in a setImmediate of the app's, was handed the crash. Exit code 0 and
+    // nothing printed with `throw`; no warning and no exit code with
+    // `warn-with-error-code`.
+    for (const mode of ['throw', 'warn-with-error-code']) {
+      for (const later of ['setTimeout(listen, 0)', 'setImmediate(listen)']) {
+        received = [];
+        const script =
+          setUp() +
+          `const listen = () => process.on('unhandledRejection', (reason) => console.log('late listener: ' + reason.message));\n` +
+          `process.once('unhandledRejection', ${saw});\n` +
+          `Promise.reject(new Error('handled'));\n` +
+          `setTimeout(() => {\n` +
+          `  Promise.reject(new Error('nobody listened yet'));\n` +
+          `  ${later};\n` +
+          `}, 50);\n` +
+          `setTimeout(() => console.log('still here'), 500);\n`;
+        const flags = [`--unhandled-rejections=${mode}`];
+        const result = await run(script, flags, {}, bun);
+        const plain = await run(without(script), flags, {}, bun);
+
+        expect({ mode, later, code: plain.code }).toEqual({ mode, later, code: 1 });
+        expect({ mode, later, code: result.code, stdout: result.stdout }).toEqual({
+          mode,
+          later,
+          code: plain.code,
+          stdout: plain.stdout,
+        });
+        expect({ mode, later, reported: messages() }).toEqual({
+          mode,
+          later,
+          reported: ['handled', 'nobody listened yet'],
+        });
+      }
     }
   });
 

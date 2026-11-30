@@ -217,8 +217,10 @@ passing. What the SDK does there:
   - Bun never says that a listener has been removed (it has no `removeListener`
     event). When your listener for `unhandledRejection` goes (taken away, or added
     with `once()` and called), the SDK finds out at the next rejection: it reports
-    that one and gives it back to Bun, which then does what it does when nobody
-    listens. Until then, code that asks who listens (a promise library,
+    that one and gives it back to Bun at once, which then does with it what it does
+    when nobody listens (a listener of yours added after it is not handed it). Bun
+    deals with it after the other rejections of that turn, so a listener of yours
+    for `uncaughtException` may be handed those first. Until then, code that asks who listens (a promise library,
     `process.listeners()`) counts the SDK's listener, and a promise library's
     rejection in that time is reported and not printed by the library. A listener
     that your code puts in front of the SDK's (`prependListener`) and then takes away
@@ -233,8 +235,8 @@ passing. What the SDK does there:
     it is reported once.
 
 What Bun prints can differ from what it prints without the SDK: above an error it
-shows where the SDK handed it back and not your own frames, and of two rejections in
-one turn it prints the first. And if the program calls `process.exit(0)` while a report
+shows where the SDK handed it back and not your own frames, and of several rejections
+in one turn it prints one, which need not be the first. And if the program calls `process.exit(0)` while a report
 is on its way, the exit code stays 0 there.
 
 ## Settings in Node.js

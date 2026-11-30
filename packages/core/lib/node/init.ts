@@ -207,8 +207,8 @@ function isOwnPromise(value: unknown): boolean {
  * whatever the global `Promise` is by now: a library's promise would tell the
  * library, which prints the rejection and lets the process run on.
  */
-function rejectForTheRuntime(error: unknown): Promise<never> {
-  return (async () => {
+function rejectForTheRuntime(error: unknown): void {
+  void (async () => {
     throw error;
   })();
 }
@@ -693,27 +693,22 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     if (leftAlone) {
       // Reported, and given back to Bun as the rejection it was, once this
       // listener has stepped aside: Bun does with it what it does with a
-      // rejection that nobody listens for, in the mode it was told. Given
-      // back in the next turn: Bun deals with a rejection made now after the
-      // others of this turn, and of several crashes, the first is the one a
-      // process ends with.
+      // rejection that nobody listens for, in the mode it was told.
+      //
+      // Given back at once, from in here. Bun deals with a rejection made now
+      // at the end of those it is dealing with, before anything of the app's
+      // runs. Given back a turn later (from a setImmediate callback), it was
+      // dealt with only after the timers due next, and a listener that the
+      // app added in one of them was handed the crash, which Bun never gives
+      // it. The price: of several rejections nobody listens for in one turn,
+      // Bun deals with this one after the others, where it would have been
+      // first, and a process that ends over them prints another of them.
       const sent = reportAll(reason, false);
-      setImmediate(() => {
-        settle();
-        if (!givesBack) return;
-        if (mode !== "warn-with-error-code" && othersForRejections() > 0) {
-          // Something has begun to listen for rejections since, which Bun
-          // never told of this one: given back as a rejection, it went to
-          // that listener, and the process lived on. Bun had raised it, or
-          // ended the process over it, and so it is thrown. (Where Bun warns
-          // and sets the exit code instead, it goes to that listener: the
-          // only thing to give it back as.)
-          thrownAgain.keep(reason, sent);
-          throw reason;
-        }
+      settle();
+      if (givesBack) {
         givenBack.keep(reason, sent);
-        heard.add(rejectForTheRuntime(reason));
-      });
+        rejectForTheRuntime(reason);
+      }
       return;
     }
 
