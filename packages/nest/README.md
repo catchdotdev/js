@@ -124,8 +124,12 @@ one that answers after an `await` may call it then. It needs the SDK set up:
   does, and is reported if the SDK was set up before the app was: with this filter as
   an `APP_FILTER` provider (Nest makes it while it makes the app) and the key in the
   environment (`CATCH_API_KEY`). A filter made with `new` after `NestFactory.create()`
-  comes too late for that error; to have it reported, call `init()` from
-  `@catch.dev/core` before `NestFactory.create()`.
+  comes too late for that error. To have it reported, add `@catch.dev/core` to your
+  app's own dependencies (with pnpm an app can import only those) and call its
+  `init()` before `NestFactory.create()`.
+- A GraphQL field resolver (`@ResolveField()`) that fails, unless the GraphQL module
+  runs filters for field resolvers. Nest runs none there by default, this one
+  included: set `fieldResolverEnhancers: ['filters']` in `GraphQLModule.forRoot()`.
 - WebSocket gateways, and a microservice connected to an HTTP app without
   `inheritAppConfig`: see below.
 
