@@ -74,6 +74,8 @@ function describe(error: CatchDevError): string {
       return 'CatchDev.start() was not called';
     case 'Server':
       return `Server returned ${error.status}`;
+    case 'RateLimited':
+      return `Not sent: the server asked for a pause, ${Math.ceil(error.retryAfterMs / 1000)} s left`;
     case 'Transport': {
       const cause = error.cause as { message?: string } | undefined;
       return `Network error: ${cause?.message ?? String(error.cause)}`;

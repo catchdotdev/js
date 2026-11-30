@@ -279,10 +279,11 @@ class CatchDevFacade {
     contactEmail?: string,
   ): Promise<SendResult> {
     // The server asked for a pause (a 429) and it is not over: nothing is sent, from
-    // this reporter or another, and the reporter waits out the rest of it.
+    // this reporter or another, and the reporter waits out the rest of it. The app is
+    // told so as it is: not a server's answer, as no request left.
     const waitMs = this.quietUntil - Date.now();
     if (waitMs > 0) {
-      const result: FeedbackResult = { ok: false, error: Err.server(429) };
+      const result: FeedbackResult = { ok: false, error: Err.rateLimited(waitMs) };
       this.notify(result);
       return { ...result, retryAfterMs: waitMs };
     }

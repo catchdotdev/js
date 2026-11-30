@@ -38,6 +38,8 @@ const UA = {
   firefoxAndroid: 'Mozilla/5.0 (Android 15; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0',
   samsungAndroid:
     'Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/125.0.0.0 Mobile Safari/537.36',
+  webViewAndroid:
+    'Mozilla/5.0 (Linux; Android 14; SM-S918B Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.81 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/489.0.0.53.81;]',
   safariIos17:
     'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
   safariIos26:
@@ -90,8 +92,15 @@ describe('gatherDeviceContext', () => {
     expect(osFromUserAgent(UA.safariIos26)).toBe('iOS 26.1');
     // Another browser on the same phone has nothing better to go by.
     expect(osFromUserAgent(UA.chromeIos26)).toBe('iOS');
-    // Safari on an iPad asks for the desktop site: a Mac's user agent, with touch.
-    expect(osFromUserAgent(UA.safariMac, 5)).toBe('iPadOS');
+  });
+
+  it('names no OS where it cannot tell which: a Mac\'s user agent on a touch screen', () => {
+    // Safari on an iPad asks for the desktop site, and so does Safari on an iPhone when
+    // the user asks for one: both send a Mac's user agent. "iPadOS" was wrong for the
+    // iPhone, and nothing tells the two apart.
+    expect(osFromUserAgent(UA.safariMac, 5)).toBeUndefined();
+    // On a Mac (no touch) it is macOS, as before.
+    expect(osFromUserAgent(UA.safariMac, 0)).toBe('macOS');
   });
 
   it('keeps the OS versions a user agent still says truly', () => {
@@ -153,6 +162,37 @@ describe('gatherDeviceContext', () => {
     expect(browserFromUserAgent(UA.chromeIos26)).toBe('Chrome 131');
     expect(browserFromUserAgent(UA.firefoxIos)).toBe('Firefox 133');
     expect(browserFromUserAgent('curl/8.4.0')).toBeUndefined();
+  });
+
+  it("names an app's web view on Android as one, not as Chrome", () => {
+    // Facebook's and Instagram's in-app browsers.
+    expect(browserFromUserAgent(UA.webViewAndroid)).toBe('Android WebView 131');
+    expect(osFromUserAgent(UA.webViewAndroid)).toBe('Android 14');
+    expect(
+      browserFromHints({
+        brands: [
+          { brand: 'Android WebView', version: '131' },
+          { brand: 'Chromium', version: '131' },
+          { brand: 'Not_A Brand', version: '24' },
+        ],
+      }),
+    ).toBe('Android WebView 131');
+  });
+
+  it('names the most specific brand, in whatever order the brands come', () => {
+    const webView2 = { brand: 'Microsoft Edge WebView2', version: '131.0.2903.70' };
+    const edge = { brand: 'Microsoft Edge', version: '131.0.2903.70' };
+    const chromium = { brand: 'Chromium', version: '131.0.6778.86' };
+    const grease = { brand: 'Not_A Brand', version: '24.0.0.0' };
+    // An app's WebView2 on Windows says it is Edge as well: it was named after
+    // whichever came first.
+    expect(browserFromHints({ brands: [webView2, edge, chromium, grease] })).toBe('Edge WebView2 131');
+    expect(browserFromHints({ brands: [edge, webView2, chromium, grease] })).toBe('Edge WebView2 131');
+    expect(browserFromHints({ brands: [grease, chromium, edge] })).toBe('Edge 131');
+    // Two that have nothing to do with each other: only the engine is certain.
+    expect(
+      browserFromHints({ brands: [{ brand: 'Brave', version: '131' }, { brand: 'Opera', version: '115' }, chromium] }),
+    ).toBe('Chromium 131');
   });
 
   it('sends the browser, then the screen, as the device', () => {

@@ -226,12 +226,16 @@ reporters. Not yet published.
 - A send that gets no answer is given up on after a minute, plus the time a slow
   connection needs to upload the screenshot, and tried once more. Sending again from the
   same reporter is the same report. After a 429, Send waits for as long as the server
-  asked, at most an hour.
+  asked, at most an hour; a Send held back meanwhile reaches the app as `RateLimited`.
 - Cancel and Escape work at any time, a send included. Leaving the page while a report is
   on its way asks first.
-- Reports name the browser and its major version, and the OS version only where the
-  browser gives the real one.
+- Reports name the browser and its major version, and the OS version only where it is
+  known: given by the browser (Chrome and Edge, when asked), read from a user agent that
+  does not freeze it, or, for Safari 26 on iOS, inferred from Safari's own version.
+- Keys pressed in the reporter stay in it: the page's own keyboard shortcuts do not hear
+  them.
 - One script tag (`data-key`, read from the real `<script>` element only) or the npm
-  package, with no dependencies. The tag loaded twice starts one widget. It works on
-  pages whose Content-Security-Policy requires Trusted Types, and on pages that replace
-  their body.
+  package, with no dependencies. The tag loaded twice starts one widget, and a bundle
+  that imports it keeps it (`sideEffects`). It works on pages whose
+  Content-Security-Policy requires Trusted Types, on pages React hydrates as a whole
+  document, and on pages that replace their body.

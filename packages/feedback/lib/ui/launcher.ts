@@ -1,6 +1,6 @@
 import type { LogFn } from '../logger';
 import { A11Y } from './accessibility';
-import { attachToPage, h, injectStyles } from './dom';
+import { h, injectStyles, keepInBody } from './dom';
 import { LAUNCHER_ICON_PATH, LAUNCHER_STYLES } from './styles';
 
 export interface LauncherOptions {
@@ -13,11 +13,16 @@ export interface LauncherOptions {
 /**
  * The floating bottom-right launcher button. Lives in its own top-level shadow host so
  * it can be hidden during capture and is never accidentally part of the screenshot.
+ *
+ * The host sits at the end of <body> and, where the browser has popovers, in the top
+ * layer, as the reporter's dialog does: a transform on the page's body otherwise makes
+ * `position: fixed` mean fixed to the body, which on a long page is far below the window.
  */
 export class Launcher {
   private readonly opts: LauncherOptions;
   private host?: HTMLElement;
   private visible = true;
+  private stopKeeping?: () => void;
 
   constructor(opts: LauncherOptions) {
     this.opts = opts;
@@ -35,10 +40,19 @@ export class Launcher {
 
     const host = document.createElement('div');
     host.setAttribute('data-catchdev-host', 'launcher');
+    if (typeof (host as PopoverHost).showPopover === 'function') {
+      host.setAttribute('popover', 'manual');
+    }
     host.style.position = 'fixed';
     host.style.zIndex = '2147483646';
-    host.style.bottom = '0';
-    host.style.right = '0';
+    // In the corner, and none of what a popover is given by default (centred, a border,
+    // padding, a background).
+    host.style.inset = 'auto 0 0 auto';
+    host.style.margin = '0';
+    host.style.padding = '0';
+    host.style.border = '0';
+    host.style.background = 'transparent';
+    host.style.overflow = 'visible';
     const shadow = host.attachShadow({ mode: 'open' });
     injectStyles(shadow, LAUNCHER_STYLES);
 
@@ -52,8 +66,9 @@ export class Launcher {
     button.addEventListener('click', () => this.opts.onActivate());
     shadow.appendChild(button);
 
-    attachToPage(host);
     this.host = host;
+    this.stopKeeping = keepInBody(host, () => this.raise());
+    this.raise();
     // Apply the current preference — covers the deferred path where setVisible() ran
     // before the host existed.
     this.applyVisibility();
@@ -61,11 +76,23 @@ export class Launcher {
     if (this.opts.shortcut) this.installShortcut(this.opts.shortcut);
   }
 
-  /** Toggle whether the launcher is shown at all; shown, it is put back if the page took it away. */
+  /** Toggle whether the launcher is shown at all. */
   setVisible(visible: boolean): void {
     this.visible = visible;
-    if (visible && this.host && !this.host.isConnected) attachToPage(this.host);
     this.applyVisibility();
+  }
+
+  /** Into the top layer, where the browser has popovers; elsewhere it stays in place. */
+  private raise(): void {
+    const host = this.host as PopoverHost | undefined;
+    if (!host || typeof host.showPopover !== 'function' || !host.isConnected) return;
+    try {
+      if (!host.matches(':popover-open')) host.showPopover();
+    } catch {
+      // Not shown as a popover: in place it is, as a popover that is not open it would
+      // be hidden.
+      host.removeAttribute('popover');
+    }
   }
 
   private applyVisibility(): void {
@@ -82,6 +109,7 @@ export class Launcher {
   }
 
   destroy(): void {
+    this.stopKeeping?.();
     this.host?.remove();
     this.host = undefined;
   }
@@ -100,6 +128,8 @@ export class Launcher {
     });
   }
 }
+
+type PopoverHost = HTMLElement & { showPopover?: () => void };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 

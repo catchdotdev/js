@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 // Build the package first (the repo's CI does).
 const IIFE = readFileSync(new URL('../../feedback/dist/feedback.iife.js', import.meta.url), 'utf8');
 
-const launchers = () => document.querySelectorAll('[data-catchdev-host="launcher"]');
+const launchers = () => [...document.querySelectorAll('[data-catchdev-host="launcher"]')];
+/** Let the page's mutation observers and timers run. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function addScriptTag(key: string): void {
   const script = document.createElement('script');
@@ -34,29 +36,48 @@ describe('the script tag', () => {
     expect(launchers()).toHaveLength(1);
   });
 
-  it('puts the launcher beside the body, where a page that replaces its body leaves it alone', () => {
+  it('puts the launcher at the end of <body>, and back there when the page replaces or empties its body', async () => {
     const host = launchers()[0];
-    // In <html>, after <body>: last in the Tab order, and clear of a transform on the body.
-    expect(host.parentElement).toBe(document.documentElement);
-    expect(host.previousElementSibling).toBe(document.body);
+    // Nothing of the widget's beside <head> and <body>: React 18, hydrating the whole
+    // document, gave up on an element it found there and removed it.
+    expect([...document.documentElement.children].map((el) => el.tagName)).toEqual(['HEAD', 'BODY']);
+    expect(host.parentElement).toBe(document.body);
 
     // What Turbo, pjax and the like do on every navigation.
     const next = document.createElement('body');
     next.appendChild(document.createElement('h1')).textContent = 'The next page';
     document.documentElement.replaceChild(next, document.body);
-    expect(launchers()).toHaveLength(1);
-    document.body = document.createElement('body');
-    expect(launchers()).toHaveLength(1);
+    await settled();
+    expect(launchers()).toEqual([host]);
+    expect(host.parentElement).toBe(next);
 
-    // Taken away by the page's own code: put back when the app starts the widget
-    // again, or shows the launcher.
-    const widget = (window as unknown as { CatchDev: { start(key: string): void; isLauncherEnabled: boolean } })
-      .CatchDev;
-    host.remove();
-    widget.start('ck_first');
-    expect(launchers()).toHaveLength(1);
-    launchers()[0].remove();
-    widget.isLauncherEnabled = true;
-    expect(launchers()).toHaveLength(1);
+    // A page that empties its body.
+    document.body.replaceChildren(document.createElement('main'));
+    await settled();
+    expect(launchers()).toEqual([host]);
+    expect(host.parentElement).toBe(document.body);
+  });
+
+  it('keeps an open reporter, note and all, when the page replaces its body', async () => {
+    const widget = (window as unknown as { CatchDev: { presentReporter(): void } }).CatchDev;
+    widget.presentReporter();
+    await settled();
+    const reporter = () => document.querySelector('[data-catchdev-host="reporter"]');
+    const opened = reporter()!;
+    expect(opened.parentElement).toBe(document.body);
+    opened.shadowRoot!.querySelector('textarea')!.value = 'half a sentence';
+
+    document.documentElement.replaceChild(document.createElement('body'), document.body);
+    await settled();
+    expect(reporter()).toBe(opened);
+    expect(opened.parentElement).toBe(document.body);
+    expect(opened.shadowRoot!.querySelector('dialog')!.hasAttribute('open')).toBe(true);
+    expect(opened.shadowRoot!.querySelector('textarea')!.value).toBe('half a sentence');
+
+    // Closed, it stays closed: nothing puts it back.
+    opened.shadowRoot!.querySelector<HTMLButtonElement>('[data-catchdev="catchdev.reporter.cancel"]')!.click();
+    document.body.appendChild(document.createElement('p'));
+    await settled();
+    expect(reporter()).toBeNull();
   });
 });

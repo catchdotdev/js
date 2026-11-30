@@ -112,10 +112,17 @@ The iOS and Android reporters' Contact email field works the same way.
 ## The reporter
 
 It opens as a modal dialog above everything on the page, your own modal dialogs included.
-Cancel and Escape close it (Escape goes to the reporter only, not to the page's own
-handlers). A click beside it closes it too, but only while nothing has been written or
-drawn. Once a report has arrived it says **Report sent**, and closes two seconds later
-(at once with **Done**).
+Cancel and Escape close it. A click beside it closes it too, but only while nothing has
+been written or drawn. Once a report has arrived it says **Report sent**, and closes two
+seconds later (at once with **Done**).
+
+Keys pressed in the reporter stay in it: the page's own keyboard shortcuts (a video
+player's space bar, Escape on the page's own dialog) do not hear them.
+
+The launcher and the reporter are added at the end of `<body>`, which React hydrating the
+whole document leaves alone, and put back if the page replaces or empties its body
+(Turbo, pjax). Where the browser has popovers the launcher is in the top layer, so a
+transform on the body does not move it out of the window.
 
 ## Sending
 
@@ -134,11 +141,31 @@ When the server asks for a pause (`429`), the user is told to try again in a mom
 Send waits until the time the server gave (`retry-after`, at most an hour) has passed, in
 any reporter opened meanwhile too. Nothing is sent again by itself.
 
-Each report also carries the page's path, the browser and its major version, the screen
-size, the language, and the operating system. The system's version is sent only where it
-is known to be right. Chrome and Edge give it when asked, on https pages. A user agent
-string often does not: on every Mac it says 10.15, Windows 11 says it is Windows 10, and
-Chrome on Android says Android 10. From such a string only the system's name is sent.
+### What `onFeedbackSent` is told
+
+`{ ok: true, id }` once the server has stored the report, or `{ ok: false, error }`:
+
+| `error.kind` | meaning |
+| --- | --- |
+| `Server` | the server answered `status`: `401`/`403` for a key it does not take, `429` when it asks for a pause, `5xx`. A `2xx` here is an answer that was not the API's (a proxy's page, an empty answer) |
+| `RateLimited` | nothing was sent: the pause the server asked for (an earlier `429`) is not over. `retryAfterMs` is what is left of it |
+| `Transport` | no answer, after one more try |
+| `NotStarted` | `start()` was not called |
+
+### What a report carries
+
+The note, the screenshot, the user, the contact address and your metadata, and with them
+the page's path, the browser and its major version, the screen size, the language, and
+the operating system.
+
+The system's version is sent only where it is known. Chrome and Edge give it when asked,
+on https pages. A user agent string often does not: on every Mac it says 10.15, Windows
+11 says it is Windows 10, and Chrome on Android says Android 10; from such a string only
+the system's name is sent. One version is inferred rather than given: Safari 26 and later
+on an iPhone or iPad says iOS 18.6 whatever the system, so the version sent there is
+Safari's own, which on iOS is the system's. Where even the system cannot be told (an iPad,
+or an iPhone asking for the desktop site, both send a Mac's user agent), none is sent. An
+app's web view on Android is named Android WebView, not Chrome.
 
 The widget works on pages with a strict Content-Security-Policy, including one that
 requires Trusted Types. Allow the endpoint in `connect-src`.

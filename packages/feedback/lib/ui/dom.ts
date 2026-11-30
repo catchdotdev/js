@@ -32,13 +32,37 @@ export function deepActiveElement(): HTMLElement | null {
 }
 
 /**
- * Put one of the widget's hosts on the page: in <html>, after <body>, not inside it.
- * A page that replaces its body (Turbo, pjax) took the launcher away with it, and a
- * transform on the body made `position: fixed` mean fixed to the body, which can end
- * far below the window.
+ * Put one of the widget's hosts at the end of the page's <body>, and keep it there: a
+ * page that replaces its body (Turbo, pjax) or empties it took the host away with it.
+ * `onReturn` runs once it is back, to redo what leaving the page undid (the top layer).
+ * Returns what stops the watch.
+ *
+ * Not in <html> beside the body: React 18, hydrating a whole document (Remix, any
+ * `hydrateRoot(document, …)`), found an element there it had not rendered, gave up
+ * hydrating, and removed it. Nodes at the end of <body> it leaves alone.
  */
-export function attachToPage(host: HTMLElement): void {
-  (document.documentElement || document.body).appendChild(host);
+export function keepInBody(host: HTMLElement, onReturn?: () => void): () => void {
+  document.body.appendChild(host);
+  if (typeof MutationObserver === 'undefined') return () => {};
+  let body = document.body;
+  const observer = new MutationObserver(() => {
+    // No body (the page is being torn down): nothing to go back to.
+    const current = typeof document === 'undefined' ? null : document.body;
+    if (!current) return;
+    if (current !== body) {
+      body = current;
+      observer.observe(body, { childList: true });
+    }
+    if (!host.isConnected) {
+      current.appendChild(host);
+      onReturn?.();
+    }
+  });
+  // Its own children only, not every change on the page: a replaced body shows as a
+  // change to <html>'s children, an emptied one as a change to the body's.
+  observer.observe(document.documentElement, { childList: true });
+  observer.observe(body, { childList: true });
+  return () => observer.disconnect();
 }
 
 /** Inject scoped CSS into a shadow root (constructable stylesheet, with a <style> fallback). */

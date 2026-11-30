@@ -11,7 +11,9 @@ export interface DeviceContext {
   /**
    * The operating system, with its version only where it is known: "macOS 15.1",
    * "Windows 11", "Android 15". Just "macOS" or "Windows" where the browser's user
-   * agent no longer says (they all freeze those versions).
+   * agent no longer says (they all freeze those versions), and nothing where even the
+   * system is not known (a Mac's user agent on a touch screen: an iPad, or an iPhone
+   * asking for the desktop site).
    */
   osVersion?: string;
   locale?: string;
@@ -167,7 +169,8 @@ export function osFromHints(hints: UserAgentHints): string | undefined {
 /**
  * The OS from the user agent, without the versions browsers freeze: every browser on
  * macOS says 10.15 whatever the version, Windows 10 and 11 both say NT 10.0, Chrome on
- * Android says 10 (with a model of "K"), and Safari 26 on iOS says 18.6.
+ * Android says 10 (with a model of "K"), and Safari 26 on iOS says 18.6. There the
+ * version sent is Safari's own, which on iOS is the system's: inferred, not given.
  */
 export function osFromUserAgent(ua: string, maxTouchPoints = 0): string | undefined {
   let m: RegExpMatchArray | null;
@@ -183,14 +186,16 @@ export function osFromUserAgent(ua: string, maxTouchPoints = 0): string | undefi
     if (major < 18 || (major === 18 && minor < 6)) {
       return `iOS ${m[1]}.${m[2]}${m[3] ? `.${m[3]}` : ''}`;
     }
-    // From there on only Safari's own version says (it is the system's from 26 on).
+    // From there on only Safari's own version tells: Safari comes with the system, and
+    // from 26 on has its number. Other browsers (and apps' web views) have nothing.
     const safari = ua.match(/Version\/(\d+)\.(\d+)/);
     if (safari && Number(safari[1]) >= 26) return `iOS ${safari[1]}.${safari[2]}`;
     return 'iOS';
   }
   if (/Macintosh|Mac OS X/.test(ua)) {
-    // Safari on an iPad asks for the desktop site, as a Mac would.
-    if (maxTouchPoints > 1) return 'iPadOS';
+    // A Mac's user agent on a touch screen: Safari on an iPad, or on an iPhone asking
+    // for the desktop site. Which of the two is not known, so neither is named.
+    if (maxTouchPoints > 1) return undefined;
     m = ua.match(/Mac OS X (\d+)[._](\d+)(?:[._](\d+))?/);
     if (m && Number(m[1]) === 10 && Number(m[2]) < 15) {
       return `macOS 10.${m[2]}${m[3] ? `.${m[3]}` : ''}`;
@@ -205,27 +210,36 @@ export function osFromUserAgent(ua: string, maxTouchPoints = 0): string | undefi
   return undefined;
 }
 
-// Brands that are not browsers: the engine, and the made-up one Chromium adds so that
-// sites cannot expect a fixed list ("Not_A Brand", "Not A(Brand", ...).
-const NOT_A_BROWSER = /^Chromium$|Not.?A.?Brand/i;
+// The made-up brand Chromium adds so that sites cannot expect a fixed list
+// ("Not_A Brand", "Not A(Brand", ...).
+const GREASE = /Not.?A.?Brand/i;
 const SHORT_NAMES: Record<string, string> = {
   'Google Chrome': 'Chrome',
   'Microsoft Edge': 'Edge',
+  'Microsoft Edge WebView2': 'Edge WebView2',
 };
 
-/** "Chrome 131", from client hints. */
+/**
+ * "Chrome 131", from client hints: the most specific brand, in whatever order they come
+ * ("Microsoft Edge WebView2" over the "Microsoft Edge" beside it). Where two unrelated
+ * ones are left, only the engine, Chromium, is named.
+ */
 export function browserFromHints(hints: UserAgentHints | undefined): string | undefined {
-  const brands = hints?.brands ?? [];
-  const named =
-    brands.find((b) => !NOT_A_BROWSER.test(b.brand)) ??
-    brands.find((b) => b.brand === 'Chromium');
-  if (!named) return undefined;
-  const major = named.version.split('.')[0];
-  return `${SHORT_NAMES[named.brand] ?? named.brand} ${major}`;
+  const brands = (hints?.brands ?? []).filter((b) => !GREASE.test(b.brand));
+  const named = brands.filter((b) => b.brand !== 'Chromium');
+  // A brand whose name is part of another's is the less specific of the two.
+  const specific = named.filter(
+    (b) => !named.some((other) => other !== b && other.brand.includes(b.brand)),
+  );
+  const pick = specific.length === 1 ? specific[0] : brands.find((b) => b.brand === 'Chromium');
+  if (!pick) return undefined;
+  return `${SHORT_NAMES[pick.brand] ?? pick.brand} ${pick.version.split('.')[0]}`;
 }
 
 // In order: each of these also carries the names of the ones after it.
 const BROWSERS: [RegExp, string][] = [
+  // An app's web view on Android (Facebook's, Instagram's): Chromium, not Chrome.
+  [/; wv\).*?Chrome\/(\d+)/, 'Android WebView'],
   [/Edg(?:e|A|iOS)?\/(\d+)/, 'Edge'],
   [/OPR\/(\d+)/, 'Opera'],
   [/SamsungBrowser\/(\d+)/, 'Samsung Internet'],

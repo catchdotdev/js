@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 // The package as an app's Node finds it: through its "exports". Build it first (the
@@ -43,5 +44,36 @@ describe('the package', () => {
     expect(manifest.unpkg).toBe('dist/feedback.iife.js');
     expect(manifest.jsdelivr).toBe('dist/feedback.iife.js');
     expect(existsSync(new URL(`../../feedback/${manifest.unpkg}`, import.meta.url))).toBe(true);
+  });
+
+  it('is kept by a bundler when an app imports the script-tag build for what it does', async () => {
+    // What an app writes to put the widget on its pages from its own bundle. With
+    // "sideEffects": false the bundler dropped the import without a word: a 54-byte
+    // bundle with no widget in it.
+    const esbuild = createRequire(import.meta.url)('esbuild') as typeof import('esbuild');
+    const result = await esbuild.build({
+      stdin: {
+        contents: "import '@catch.dev/feedback/dist/feedback.iife.js';",
+        resolveDir: here,
+        sourcefile: 'app.js',
+      },
+      bundle: true,
+      write: false,
+      logLevel: 'silent',
+    });
+    expect(result.warnings).toEqual([]);
+    const bundle = result.outputFiles[0].text;
+    expect(bundle).toContain('catchdev.launcher');
+    expect(bundle.length).toBeGreaterThan(10_000);
+
+    // The package's own entry is still free of side effects: imported for nothing, it
+    // leaves nothing behind.
+    const unused = await esbuild.build({
+      stdin: { contents: "import '@catch.dev/feedback';", resolveDir: here, sourcefile: 'app.js' },
+      bundle: true,
+      write: false,
+      logLevel: 'silent',
+    });
+    expect(unused.outputFiles[0].text).not.toContain('catchdev.launcher');
   });
 });

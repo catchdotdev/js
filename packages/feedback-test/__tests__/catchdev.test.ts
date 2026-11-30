@@ -171,7 +171,8 @@ describe('CatchDev', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(heard).toEqual([
         { ok: false, error: { kind: 'Server', status: 429 } },
-        { ok: false, error: { kind: 'Server', status: 429 } },
+        // Not the server's answer: no request left. What is left of the pause.
+        { ok: false, error: { kind: 'RateLimited', retryAfterMs: 40_000 } },
         { ok: true, id: 'fb_later' },
       ]);
       reporter()

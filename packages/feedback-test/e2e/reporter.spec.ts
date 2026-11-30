@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import { test, expect as patiently, type Page, type Route } from '@playwright/test';
 import { SEL, field, focused, stubScreenCapture } from './support';
 
@@ -788,6 +790,12 @@ test.describe('on pages that do things of their own', () => {
   }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/feedback-test/test-transform.html');
+    /** Whether the launcher's host is in <body>, where React 18's hydration leaves it alone. */
+    const inBody = () =>
+      page.evaluate(
+        () => document.querySelector('[data-catchdev-host="launcher"]')?.parentElement === document.body,
+      );
+    expect(await inBody()).toBe(true);
     /** The launcher, near the bottom right of the window (not of the 3000px body). */
     const inTheCorner = async () => {
       const box = (await page.locator(SEL.launcher).boundingBox())!;
@@ -813,8 +821,123 @@ test.describe('on pages that do things of their own', () => {
     // What Turbo and pjax do on every navigation: the launcher used to go with the body.
     await page.evaluate(() => (window as any).nextPage());
     await expect(page.locator(SEL.launcher)).toHaveCount(1);
+    expect(await inBody()).toBe(true);
     await inTheCorner();
     await page.click(SEL.launcher);
     await expect(page.locator(SEL.send)).toBeVisible();
+  });
+
+  test('an open reporter stays open and on top, with what was typed, when the page replaces its body', async ({
+    page,
+  }) => {
+    await page.route(REPORT, (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"fb_after_the_swap"}' }),
+    );
+    await page.goto('/feedback-test/test-transform.html');
+    await page.click(SEL.launcher);
+    await page.fill(SEL.message, 'Written before the page changed under it');
+
+    // A navigation of the page's own, while the reporter is open.
+    await page.evaluate(() => (window as any).nextPage());
+    // Back in the new body, and a modal dialog again: leaving the page took it out of
+    // the top layer.
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const host = document.querySelector('[data-catchdev-host="reporter"]');
+          return (
+            host?.parentElement === document.body &&
+            host.shadowRoot!.querySelector('dialog')!.matches(':modal')
+          );
+        }),
+      )
+      .toBe(true);
+    await expect(page.locator(SEL.message)).toHaveValue('Written before the page changed under it');
+    await page.click(SEL.send);
+    await expect(page.locator(SEL.success)).toBeVisible();
+  });
+
+  test('a page React 18 hydrates as a whole keeps the launcher, and React finds nothing it did not render', async ({
+    page,
+  }) => {
+    // React 18 itself, as Remix and any hydrateRoot(document, ...) use it. The launcher
+    // used to go in <html>, beside the body: React gave up hydrating, logged errors,
+    // rendered the page again and removed the launcher.
+    const require = createRequire(import.meta.url);
+    const umd = (pkg: string, file: string) =>
+      path.join(path.dirname(require.resolve(`${pkg}/package.json`)), 'umd', file);
+    await page.route('**/vendor/react.js', (route) =>
+      route.fulfill({ path: umd('react', 'react.development.js'), contentType: 'text/javascript' }),
+    );
+    await page.route('**/vendor/react-dom.js', (route) =>
+      route.fulfill({ path: umd('react-dom', 'react-dom.development.js'), contentType: 'text/javascript' }),
+    );
+    const complaints: string[] = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error' && /hydrat|server HTML|did not (expect|match)/i.test(message.text())) {
+        complaints.push(message.text());
+      }
+    });
+    await page.goto('/feedback-test/test-hydrate.html');
+
+    // Hydrated: React has taken the server's <main> for its own.
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          Object.keys(document.querySelector('main')!).some((key) => key.startsWith('__reactFiber')),
+        ),
+      )
+      .toBe(true);
+    expect(await page.evaluate(() => (window as any).hydrationErrors)).toEqual([]);
+    expect(complaints).toEqual([]);
+    await expect(page.locator(SEL.launcher)).toHaveCount(1);
+    expect(
+      await page.evaluate(
+        () => document.querySelector('[data-catchdev-host="launcher"]')!.parentElement === document.body,
+      ),
+    ).toBe(true);
+    await page.click(SEL.launcher);
+    await expect(page.locator(SEL.send)).toBeVisible();
+  });
+
+  test("typing in the reporter does not set off the page's own keyboard shortcuts", async ({
+    page,
+  }) => {
+    await page.goto('/feedback-test/test-host.html');
+    // Shortcuts as a video player has them: any key, unless it is typed into a text field.
+    await page.evaluate(() => {
+      (window as any).shortcuts = [];
+      for (const type of ['keydown', 'keypress', 'keyup']) {
+        document.addEventListener(type, (event) => {
+          const target = event.target as HTMLElement;
+          if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+            return;
+          }
+          (window as any).shortcuts.push(`${event.type} ${(event as KeyboardEvent).key}`);
+        });
+      }
+    });
+    const shortcuts = () => page.evaluate(() => (window as any).shortcuts as string[]);
+    // On the page itself they work.
+    await page.keyboard.press('f');
+    expect(await shortcuts()).toEqual(['keydown f', 'keypress f', 'keyup f']);
+    await page.evaluate(() => ((window as any).shortcuts = []));
+
+    // In the note they did too: out of the reporter's shadow root a key comes from a
+    // <div>, not from a text field.
+    await page.click('#report-a-problem');
+    await expect(page.locator(SEL.message)).toBeVisible();
+    expect(await focused(page)).toBe('catchdev.reporter.message');
+    await page.keyboard.type('fk m');
+    await expect(page.locator(SEL.message)).toHaveValue('fk m');
+    // The reporter's own keys still work: Tab moves on inside it.
+    await page.keyboard.press('Tab');
+    expect(await focused(page)).toBe('catchdev.reporter.cancel');
+    expect(await shortcuts()).toEqual([]);
+
+    // And Escape closes it without the page hearing it go down.
+    await page.keyboard.press('Escape');
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+    expect((await shortcuts()).filter((key) => !key.startsWith('keyup'))).toEqual([]);
   });
 });

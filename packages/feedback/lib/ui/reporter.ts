@@ -1,7 +1,7 @@
 import type { CatchDevError, FeedbackResult } from '../config';
 import type { LogFn } from '../logger';
 import { A11Y } from './accessibility';
-import { attachToPage, deepActiveElement, h, injectStyles } from './dom';
+import { deepActiveElement, h, injectStyles, keepInBody } from './dom';
 import { CHECK_ICON_PATH, REPORTER_STYLES } from './styles';
 import { DrawingCanvas } from './drawing-canvas';
 import { composeAndEncode } from './image';
@@ -60,6 +60,7 @@ export class Reporter {
   private readonly opts: ReporterOptions;
   private host?: HTMLElement;
   private dialog?: HTMLDialogElement;
+  private stopKeeping?: () => void;
   private bodyEl?: HTMLElement;
   private footerEl?: HTMLElement;
 
@@ -105,9 +106,15 @@ export class Reporter {
     injectStyles(shadow, REPORTER_STYLES);
     const dialog = this.buildTree();
     shadow.appendChild(dialog);
-    attachToPage(host);
     this.host = host;
     this.dialog = dialog;
+    // Back on the page after the page replaced its body: leaving it took the dialog out
+    // of the top layer (it is still open, and so cannot be shown as a modal as it is).
+    this.stopKeeping = keepInBody(host, () => {
+      dialog.removeAttribute('open');
+      showModal(dialog);
+      this.textarea?.focus();
+    });
     showModal(dialog);
 
     this.setupDrawing();
@@ -122,6 +129,7 @@ export class Reporter {
     this.sending = undefined;
     window.removeEventListener('beforeunload', this.onBeforeUnload);
     window.removeEventListener('keydown', this.onKeydown, true);
+    this.stopKeeping?.();
     clearTimeout(this.holdTimer);
     clearTimeout(this.closeTimer);
     this.resizeObserver?.disconnect();
@@ -148,7 +156,18 @@ export class Reporter {
       e.preventDefault();
       this.dismiss();
     });
-    dialog.addEventListener('close', () => this.dismiss());
+    // Closed some other way; not when it is open again (put back after the page
+    // replaced its body).
+    dialog.addEventListener('close', () => {
+      if (!dialog.hasAttribute('open')) this.dismiss();
+    });
+    // Keys typed here are the reporter's. From outside the shadow root they come from a
+    // <div>, not a text field, so a page's own shortcuts (a video player's "f", its
+    // space bar) took what the user typed in the note. Escape and Tab are handled on
+    // their way in, before they get here.
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      dialog.addEventListener(type, (e) => e.stopPropagation());
+    }
 
     const backdrop = h('div', { class: 'cd-backdrop' });
     backdrop.addEventListener('pointerdown', (e) => {
@@ -615,6 +634,8 @@ function messageFor(error: CatchDevError): string {
       }
       if (error.status === 429) return RATE_LIMITED;
       return 'Something went wrong. Please try again.';
+    case 'RateLimited':
+      return RATE_LIMITED;
     case 'Transport':
       return "Couldn't reach the server. Check your connection and try again.";
     case 'NotStarted':

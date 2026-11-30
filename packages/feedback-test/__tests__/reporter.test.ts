@@ -197,6 +197,43 @@ describe('the reporter', () => {
     }
   });
 
+  it("keeps what is typed in it from the page's own keyboard shortcuts", () => {
+    const heard: string[] = [];
+    const shortcut = (e: Event) => heard.push(`${e.type} ${(e as KeyboardEvent).key}`);
+    const types = ['keydown', 'keypress', 'keyup'];
+    for (const type of types) {
+      document.addEventListener(type, shortcut);
+      window.addEventListener(type, shortcut);
+    }
+    try {
+      present();
+      // What a video player's shortcuts took: "f" for full screen, the space bar.
+      const note = control<HTMLTextAreaElement>('message')!;
+      for (const key of ['f', ' ', 'k']) {
+        for (const type of types) {
+          note.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, composed: true }));
+        }
+      }
+      expect(heard).toEqual([]);
+
+      // Its own keys still work: Tab from the last control comes round to the first...
+      control<HTMLButtonElement>('send')!.focus();
+      const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, composed: true, cancelable: true });
+      control('send')!.dispatchEvent(tab);
+      expect(tab.defaultPrevented).toBe(true);
+      expect(root()!.activeElement).toBe(note);
+      // ...and Escape closes it.
+      note.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+      expect(isOpen()).toBe(false);
+      expect(heard).toEqual([]);
+    } finally {
+      for (const type of types) {
+        document.removeEventListener(type, shortcut);
+        window.removeEventListener(type, shortcut);
+      }
+    }
+  });
+
   it('says nothing about a missing screenshot where the browser was not asked for one', () => {
     // A phone, or a page that is not a secure context: no screen to share.
     present([], { captureAttempted: false });
