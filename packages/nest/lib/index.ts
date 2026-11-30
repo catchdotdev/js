@@ -239,14 +239,36 @@ function reportByTheAnswer(
   events.once('close', ended);
 }
 
-// Outside HTTP there is no response to tell one request from the next. An
-// exception is reported once, whoever reports it: this package's filter and a
-// filter of the app's own are asked about it one right after the other. It is
-// remembered only that long. An app may throw one error object many times (a
-// stored "could not connect", thrown for every message), and each of those is
-// a failure of its own: remembered for good, such an error was reported once
-// in the life of the process.
-const reportedOutsideHttp = new WeakSet<object>();
+// Outside HTTP there is no response to tell one request from the next, but
+// Nest makes something new for each message it hands to a handler, and every
+// filter that is asked about a failure sees the same one (see `messageOf`).
+// An exception is reported once per message, whoever reports it and however
+// long after the first: a filter of the app's own may report after an await.
+// (Remembered for two turns of the event loop instead, such a filter's report
+// came too late to be known, and every failure was reported twice; remembered
+// by the exception, a string thrown was reported twice too.) An error object
+// that the app keeps and throws for every message (a stored "could not
+// connect") is reported for each message.
+const reportedMessages = new WeakSet<object>();
+
+/**
+ * What stands for one message outside HTTP: an object that Nest makes for
+ * that message alone. For a microservice, the context of the message (a
+ * TcpContext, a KafkaContext, gRPC's metadata), which is also what an
+ * interceptor is given; for a GraphQL resolver, the `info` of that one field;
+ * for anything else, the list of arguments the handler was called with.
+ */
+function messageOf(host: ArgumentsHost): object | undefined {
+  try {
+    const args: unknown = host.getArgs();
+    if (!Array.isArray(args)) return undefined;
+    const type: string = host.getType();
+    const itsOwn = type === 'rpc' ? args[1] : type === 'graphql' ? args[3] : undefined;
+    return isObject(itsOwn) ? itsOwn : args;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Report an exception from an exception filter of your own.
@@ -257,18 +279,18 @@ const reportedOutsideHttp = new WeakSet<object>();
  * after it. Call this from your filter's `catch`, before or after it answers:
  * the exception is reported if the request ends as a server error, exactly as
  * the filter in this package would report it, and once however many filters
- * call this for the same request.
+ * call this for the same request or message.
  */
 export function reportException(exception: unknown, host: ArgumentsHost): void {
   try {
     if (host.getType() !== 'http') {
-      if (isObject(exception)) {
-        if (reportedOutsideHttp.has(exception)) return;
-        reportedOutsideHttp.add(exception);
-        const thrown = exception;
-        setImmediate(() => setImmediate(() => reportedOutsideHttp.delete(thrown)));
+      if (!isServerError(exception, false)) return;
+      const message = messageOf(host);
+      if (message) {
+        if (reportedMessages.has(message)) return;
+        reportedMessages.add(message);
       }
-      if (isServerError(exception, false)) report(exception, {});
+      report(exception, {});
       return;
     }
     const http = host.switchToHttp();

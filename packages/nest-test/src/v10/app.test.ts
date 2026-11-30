@@ -710,6 +710,7 @@ describe('in a microservice', () => {
     pay: ['card expired'],
     // An error that carries a 404 from somewhere else is still this handler failing.
     upstream: ['Request failed with status code 404'],
+    text: ['the handler failed, in words'],
   };
 
   it('by itself: answers as Nest does, and reports what its handlers fail with', async () => {
@@ -749,6 +750,19 @@ describe('in a microservice', () => {
     });
   });
 
+  it('by itself, after its own filter for everything that reports too: once for each message', async () => {
+    // The app's filter is asked right after this one, about the same message,
+    // and reports what it answers, as the README asks. Remembered for two
+    // turns of the event loop, a report made after an await came too late to
+    // be known, and every failure was reported twice; remembered by the
+    // exception, so was a string.
+    for (const own of ['for-all, reporting', 'for-all, reporting later'] as const) {
+      expect({ own, reported: await compare({ beside: 'nothing', ours: 'global', own }) }).toEqual(
+        { own, reported: failures },
+      );
+    }
+  });
+
   it("by itself, bound to the controller: hands on to the microservice's own filters", async () => {
     expect(await compare({ beside: 'nothing', ours: 'bound', own: 'for-one-kind' })).toEqual({
       ...failures,
@@ -773,6 +787,7 @@ describe('in a microservice', () => {
       declined: [],
       pay: [],
       upstream: [],
+      text: [],
     });
   });
 
@@ -1010,27 +1025,55 @@ describe('CatchGlobalExceptionFilter on its own', () => {
     expect(reported().map((event) => event.message)).toEqual(['answered by the app']);
     expect(reported()[0].meta).toMatchObject({ method: 'GET', route: '/orders/:id' });
 
-    // Outside HTTP, by the exception alone, and still once.
+    // Outside HTTP, once for one message: what Nest makes anew for each (for
+    // a GraphQL resolver, the `info` of that field), however many filters ask
+    // and whenever they do (a filter of the app's may report after an await).
     fetchMock.clearHistory();
-    const graphqlHost = { getType: () => 'graphql' } as unknown as ArgumentsHost;
+    const resolverCall = (): ArgumentsHost => {
+      const args = [undefined, {}, {}, { fieldName: 'orders' }];
+      return { getType: () => 'graphql', getArgs: () => args } as unknown as ArgumentsHost;
+    };
+    const graphqlHost = resolverCall();
     const resolver = new Error('resolver failed');
     reportException(resolver, graphqlHost);
     withAdapter(adapter()).catch(resolver, graphqlHost);
+    await settled();
+    reportException(resolver, graphqlHost);
     reportException(new NotFoundException(), graphqlHost);
     expect(reported().map((event) => event.message)).toEqual(['resolver failed']);
 
-    // "Once" is for the filters asked about one failure, one right after the
-    // other. The same error object thrown again later is a failure of its own:
-    // remembered for good, a stored error was reported once per process.
+    // Not by the exception: a string is once for its message too, and an
+    // error object that the app keeps and throws for every call is reported
+    // for each. (Remembered for good, a stored error was reported once per
+    // process.)
     fetchMock.clearHistory();
     const stored = new Error('could not connect');
-    reportException(stored, graphqlHost);
-    reportException(stored, graphqlHost);
-    await settled();
-    reportException(stored, graphqlHost);
+    for (const call of [resolverCall(), resolverCall()]) {
+      reportException(stored, call);
+      reportException(stored, call);
+      reportException('a string', call);
+    }
+    const another = resolverCall();
+    reportException('a string', another);
+    reportException('a string', another);
     expect(reported().map((event) => event.message)).toEqual([
       'could not connect',
       'could not connect',
+      'a string',
+    ]);
+
+    // For a microservice, the message is its context (a TcpContext, say),
+    // which an interceptor is given too, in a list of arguments of its own.
+    fetchMock.clearHistory();
+    const context = { getPattern: () => 'orders' };
+    const rpcArgs = (args: unknown[]) =>
+      ({ getType: () => 'rpc', getArgs: () => args }) as unknown as ArgumentsHost;
+    reportException(new Error('handler failed'), rpcArgs([{}, context]));
+    reportException(new Error('handler failed'), rpcArgs([{}, context]));
+    reportException(new Error('handler failed'), rpcArgs([{}, { getPattern: () => 'orders' }]));
+    expect(reported().map((event) => event.message)).toEqual([
+      'handler failed',
+      'handler failed',
     ]);
 
     // Whatever it is handed, it does not throw into the app's filter.

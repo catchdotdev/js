@@ -132,7 +132,8 @@ Browser
   everything, it is never called, and says so once in the log.
 - New `reportException(exception, host)`, to call from an exception filter of your
   own: for what a filter bound with `@UseFilters()` answers, which no global filter
-  sees.
+  sees. It reports a request, or outside HTTP a message, once however many filters
+  call it, and whenever they do (a filter may answer after an `await`).
 - It takes a microservice as it takes an app
   (`new CatchGlobalExceptionFilter(microservice)`), and outside HTTP does not report
   what an app throws to answer its client (`RpcException`, `WsException`), nor what a

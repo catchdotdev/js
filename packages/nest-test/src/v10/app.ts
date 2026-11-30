@@ -31,7 +31,7 @@ import { ExpressAdapter } from '@nestjs/platform-express';
 import { FastifyAdapter } from '@nestjs/platform-fastify';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { firstValueFrom, throwError, timeout } from 'rxjs';
+import { firstValueFrom, from, throwError, timeout } from 'rxjs';
 import { CatchGlobalExceptionFilter, reportException } from '@catch.dev/nest';
 
 // The text of an error the app never meant to show anyone.
@@ -454,6 +454,29 @@ class RpcEnvelopeFilter implements ExceptionFilter {
   }
 }
 
+/** The same, and it reports what it answers, as the README asks of such a filter. */
+@Catch()
+class RpcReportingEnvelopeFilter implements ExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost) {
+    reportException(exception, host);
+    return throwError(() => ({ ok: false }));
+  }
+}
+
+/** The same, answering once something else is done (its own log, say): it reports after an await. */
+@Catch()
+class RpcReportingLaterFilter implements ExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost) {
+    return from(
+      (async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        reportException(exception, host);
+        throw { ok: false };
+      })(),
+    );
+  }
+}
+
 /**
  * A microservice's handlers, as a controller. With `bound`, this package's
  * filter is bound to it (`@UseFilters()`), as it would be to an HTTP one.
@@ -498,12 +521,18 @@ function handlers(bound: boolean): Type<unknown> {
         statusCode: 404,
       });
     }
+
+    // Something that is no error, thrown.
+    @MessagePattern('text')
+    text() {
+      throw 'the handler failed, in words';
+    }
   }
   if (bound) UseFilters(CatchGlobalExceptionFilter)(Handlers);
   return Handlers;
 }
 
-export const PATTERNS = ['fine', 'boom', 'declined', 'pay', 'upstream'];
+export const PATTERNS = ['fine', 'boom', 'declined', 'pay', 'upstream', 'text'];
 
 /**
  * - `beside`: whether the microservice is by itself (`createMicroservice`), or
@@ -511,12 +540,15 @@ export const PATTERNS = ['fine', 'boom', 'declined', 'pay', 'upstream'];
  *   shares the app's global filters (`inheritAppConfig`).
  * - `ours`: this package's filter as a global one, registered after the app's
  *   own; bound to the controller; or not there (what Nest does by itself).
- * - `own`: global filters of the app's own, for microservices.
+ * - `own`: global filters of the app's own, for microservices: one for one kind
+ *   of exception, and one for everything in front of it; or one for everything
+ *   that reports what it answers with `reportException`, at once or after an
+ *   await.
  */
 export type RpcSetUp = {
   beside: 'nothing' | 'http' | 'http, sharing its filters';
   ours: 'global' | 'bound' | 'none';
-  own?: 'for-one-kind' | 'for-all';
+  own?: 'for-one-kind' | 'for-all' | 'for-all, reporting' | 'for-all, reporting later';
 };
 
 export type Answer = { ok: unknown } | { error: unknown } | 'no answer';
@@ -549,7 +581,11 @@ export async function bootstrapRpc({ beside, ours, own }: RpcSetUp): Promise<Rpc
       ? [new RpcEnvelopeFilter(), new RpcPaymentFilter()]
       : own === 'for-one-kind'
         ? [new RpcPaymentFilter()]
-        : [];
+        : own === 'for-all, reporting'
+          ? [new RpcReportingEnvelopeFilter()]
+          : own === 'for-all, reporting later'
+            ? [new RpcReportingLaterFilter()]
+            : [];
 
   let running: { close(): Promise<void> };
   if (beside === 'nothing') {
