@@ -120,9 +120,13 @@ Keys pressed in the reporter stay in it: the page's own keyboard shortcuts (a vi
 player's space bar, Escape on the page's own dialog) do not hear them.
 
 The launcher and the reporter are added at the end of `<body>`, which React hydrating the
-whole document leaves alone, and put back if the page replaces or empties its body
-(Turbo, pjax). Where the browser has popovers the launcher is in the top layer, so a
-transform on the body does not move it out of the window.
+whole document leaves alone. A script tag that runs while the page is still being parsed
+(in `<head>`, at the start of `<body>`, `async`) adds the launcher once the page has been
+parsed. Both are put back if the page replaces or empties its body (Turbo, pjax), or
+renders a whole new `<html>`. Where the browser has popovers the launcher's button is in
+the top layer, so a transform on the body does not move it out of the window; that
+popover is inside the widget's shadow root, where the page's own CSS (rules for every
+`[popover]` or `::backdrop`) does not reach it.
 
 ## Sending
 

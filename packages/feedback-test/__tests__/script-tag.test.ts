@@ -80,4 +80,23 @@ describe('the script tag', () => {
     await settled();
     expect(reporter()).toBeNull();
   });
+
+  it('puts the launcher back when the page renders a whole new <html>', async () => {
+    const host = launchers()[0];
+    // What React 18 does when hydrating a whole document fails: it renders the page
+    // again, <html> and all, and the old body goes with the old <html>.
+    const html = document.createElement('html');
+    html.appendChild(document.createElement('head'));
+    html.appendChild(document.createElement('body')).appendChild(document.createElement('main'));
+    document.replaceChild(html, document.documentElement);
+    await settled();
+    expect(launchers()).toEqual([host]);
+    expect(host.parentElement).toBe(document.body);
+    expect(document.body.parentElement).toBe(html);
+
+    // And keeps watching the new one.
+    document.body.replaceChildren(document.createElement('main'));
+    await settled();
+    expect(host.parentElement).toBe(document.body);
+  });
 });

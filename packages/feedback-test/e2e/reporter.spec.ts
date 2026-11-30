@@ -28,6 +28,21 @@ const results = (page: Page) =>
     ),
   );
 
+/** The colour of one pixel of the page as it is drawn, as [red, green, blue]. */
+async function pixel(page: Page, x: number, y: number): Promise<number[]> {
+  const png = await page.screenshot({ clip: { x, y, width: 1, height: 1 } });
+  return page.evaluate(async (encoded) => {
+    const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(image, 0, 0);
+    return Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3));
+  }, png.toString('base64'));
+}
+
 /** Open the reporter from the launcher, write a note and click Send. */
 async function send(page: Page, note: string): Promise<void> {
   await page.click(SEL.launcher);
@@ -857,12 +872,14 @@ test.describe('on pages that do things of their own', () => {
     await expect(page.locator(SEL.success)).toBeVisible();
   });
 
-  test('a page React 18 hydrates as a whole keeps the launcher, and React finds nothing it did not render', async ({
-    page,
-  }) => {
-    // React 18 itself, as Remix and any hydrateRoot(document, ...) use it. The launcher
-    // used to go in <html>, beside the body: React gave up hydrating, logged errors,
-    // rendered the page again and removed the launcher.
+  /**
+   * React 18 itself hydrating the whole page, as Remix and any hydrateRoot(document, ...)
+   * do: React finds nothing it did not render, and the launcher is still there, at the
+   * end of <body>, and works. Put in <html> beside the body, or in the middle of it by a
+   * tag that ran while the page was parsed, the launcher made React give up hydrating,
+   * log errors, render the page again and drop it.
+   */
+  async function hydratesWithTheLauncher(page: Page, address: string): Promise<void> {
     const require = createRequire(import.meta.url);
     const umd = (pkg: string, file: string) =>
       path.join(path.dirname(require.resolve(`${pkg}/package.json`)), 'umd', file);
@@ -878,7 +895,18 @@ test.describe('on pages that do things of their own', () => {
         complaints.push(message.text());
       }
     });
-    await page.goto('/feedback-test/test-hydrate.html');
+    // The <html> the server sent, as the parser puts it in: React 18 renders a new one
+    // when hydrating fails.
+    await page.addInitScript(() => {
+      const record = () => {
+        if (!(window as any).sentHtml && document.documentElement) {
+          (window as any).sentHtml = document.documentElement;
+        }
+      };
+      record();
+      new MutationObserver(record).observe(document, { childList: true });
+    });
+    await page.goto(address);
 
     // Hydrated: React has taken the server's <main> for its own.
     await expect
@@ -890,12 +918,51 @@ test.describe('on pages that do things of their own', () => {
       .toBe(true);
     expect(await page.evaluate(() => (window as any).hydrationErrors)).toEqual([]);
     expect(complaints).toEqual([]);
+    expect(await page.evaluate(() => (window as any).sentHtml === document.documentElement)).toBe(true);
     await expect(page.locator(SEL.launcher)).toHaveCount(1);
     expect(
       await page.evaluate(
         () => document.querySelector('[data-catchdev-host="launcher"]')!.parentElement === document.body,
       ),
     ).toBe(true);
+    await page.click(SEL.launcher);
+    await expect(page.locator(SEL.send)).toBeVisible();
+  }
+
+  test('a page React 18 hydrates as a whole keeps the launcher, and React finds nothing it did not render', async ({
+    page,
+  }) => {
+    await hydratesWithTheLauncher(page, '/feedback-test/test-hydrate.html');
+  });
+
+  test('the same, with the tag React rendered at the start of <body>, where it runs while the page is parsed', async ({
+    page,
+  }) => {
+    await hydratesWithTheLauncher(page, '/feedback-test/test-hydrate-start.html');
+  });
+
+  test('the same, with the tag React rendered in <head>', async ({ page }) => {
+    await hydratesWithTheLauncher(page, '/feedback-test/test-hydrate-head.html');
+  });
+
+  test("a page whose CSS styles every ::backdrop and [popover] is neither dimmed nor covered by the launcher", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/feedback-test/test-page-styles.html');
+    await expect(page.locator(SEL.launcher)).toBeVisible();
+
+    // The middle of the white page is white. A ::backdrop rule meant for the page's own
+    // dialogs reached the launcher's popover too, and dimmed the whole page to grey.
+    expect(await pixel(page, 640, 400)).toEqual([255, 255, 255]);
+    // The page's Chat button near the corner takes its click. A [popover] rule made the
+    // launcher's host a 240 by 80 box over it, which took the click instead.
+    await page.click('#chat', { timeout: 5_000 });
+    expect(await page.evaluate(() => (window as any).chats)).toBe(1);
+    // And the launcher is in its corner, and works.
+    const box = (await page.locator(SEL.launcher).boundingBox())!;
+    expect(box.x + box.width).toBeGreaterThan(1280 - 80);
+    expect(box.y + box.height).toBeGreaterThan(720 - 80);
     await page.click(SEL.launcher);
     await expect(page.locator(SEL.send)).toBeVisible();
   });

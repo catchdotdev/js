@@ -44,11 +44,17 @@ export function deepActiveElement(): HTMLElement | null {
 export function keepInBody(host: HTMLElement, onReturn?: () => void): () => void {
   document.body.appendChild(host);
   if (typeof MutationObserver === 'undefined') return () => {};
+  let html = document.documentElement;
   let body = document.body;
   const observer = new MutationObserver(() => {
-    // No body (the page is being torn down): nothing to go back to.
+    // No body (the page is being torn down, or between two of its own steps): nothing
+    // to go back to yet.
     const current = typeof document === 'undefined' ? null : document.body;
     if (!current) return;
+    if (document.documentElement !== html) {
+      html = document.documentElement;
+      observer.observe(html, { childList: true });
+    }
     if (current !== body) {
       body = current;
       observer.observe(body, { childList: true });
@@ -58,9 +64,11 @@ export function keepInBody(host: HTMLElement, onReturn?: () => void): () => void
       onReturn?.();
     }
   });
-  // Its own children only, not every change on the page: a replaced body shows as a
-  // change to <html>'s children, an emptied one as a change to the body's.
-  observer.observe(document.documentElement, { childList: true });
+  // Their own children only, not every change on the page: a replaced <html> (React 18
+  // rendering a whole document again when hydrating it failed) shows as a change to the
+  // document's children, a replaced body as one to <html>'s, an emptied one to the body's.
+  observer.observe(document, { childList: true });
+  observer.observe(html, { childList: true });
   observer.observe(body, { childList: true });
   return () => observer.disconnect();
 }

@@ -8,7 +8,20 @@ export const CHECK_ICON_PATH = 'M20 6 9 17l-5-5';
 
 export const LAUNCHER_STYLES = `
 :host { all: initial; }
+.cd-layer {
+  position: fixed;
+  inset: auto 0 0 auto;
+  width: 0;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+.cd-layer::backdrop { background: transparent; pointer-events: none; }
 .cd-launcher {
+  pointer-events: auto;
   position: fixed;
   bottom: 20px;
   right: 20px;

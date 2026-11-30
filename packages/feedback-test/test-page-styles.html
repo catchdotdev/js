@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CatchDev Feedback — a page that styles every popover and backdrop</title>
+    <style>
+      /* Rules a page writes for its own dialogs and popovers, broad enough to reach any. */
+      ::backdrop { background: rgba(0, 0, 0, 0.5); }
+      [popover] { min-width: 240px; min-height: 80px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); }
+      /* And one that reaches the widget's own element on the page. */
+      body > div { min-width: 240px; min-height: 80px; }
+      body { margin: 0; background: #ffffff; }
+      /* Near the corner, where the launcher's host became a box over it. */
+      #chat { position: fixed; right: 100px; bottom: 30px; }
+    </style>
+  </head>
+  <body>
+    <h1>A page with styles for every popover and backdrop</h1>
+    <button id="chat">Chat</button>
+    <script src="/feedback/dist/feedback.iife.js"></script>
+    <script>
+      window.chats = 0;
+      document.getElementById('chat').onclick = () => {
+        window.chats += 1;
+      };
+      window.CatchDev.start('test-key', { endpoint: location.origin, screenshot: false });
+    </script>
+  </body>
+</html>
