@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CatchDev Feedback — a page that hides every empty div</title>
+    <style>
+      /* A rule pages have: to the page, the widget's elements are empty <div>s (their
+         only content is a shadow root). */
+      div:empty { display: none; }
+    </style>
+  </head>
+  <body>
+    <h1>A page that hides every empty div</h1>
+    <button id="report-a-problem">Report a problem</button>
+    <button id="pay">Pay</button>
+    <script src="/feedback/dist/feedback.iife.js"></script>
+    <script>
+      window.payments = 0;
+      document.getElementById('pay').onclick = () => {
+        window.payments += 1;
+      };
+      window.CatchDev.start('test-key', { endpoint: location.origin, screenshot: false });
+      document.getElementById('report-a-problem').onclick = () => {
+        window.CatchDev.presentReporter();
+      };
+    </script>
+  </body>
+</html>

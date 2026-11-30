@@ -52,6 +52,9 @@ describe('the launcher', () => {
       // clicks, whatever the page's CSS makes of a <div>.
       expect(host.hasAttribute('popover')).toBe(false);
       expect(host.style.pointerEvents).toBe('none');
+      // Shown whatever the page's CSS makes of an empty <div> (`div:empty { display:
+      // none }`): to the page the host is one.
+      expect(host.style.display).toBe('block');
       expect(host.style.width).toBe('0px');
       expect(host.style.height).toBe('0px');
 
@@ -63,6 +66,16 @@ describe('the launcher', () => {
     } finally {
       delete proto.showPopover;
     }
+  });
+
+  it("hides and shows with a display of its own, never the page's", () => {
+    const shown = mount();
+    const host = hosts()[0];
+    shown.setVisible(false);
+    expect(host.style.display).toBe('none');
+    // Not '': that gave the host back to the page's CSS, which may hide empty <div>s.
+    shown.setVisible(true);
+    expect(host.style.display).toBe('block');
   });
 
   it('stays in place where the browser has no popovers', () => {

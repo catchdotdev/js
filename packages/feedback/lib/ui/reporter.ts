@@ -98,6 +98,11 @@ export class Reporter {
 
     const host = document.createElement('div');
     host.setAttribute('data-catchdev-host', 'reporter');
+    // Shown whatever the page's CSS makes of an empty <div> (to the page the host is one:
+    // its only content is a shadow root). Hidden by a rule like `div:empty { display:
+    // none }`, the modal dialog was never drawn, and the page behind it no longer
+    // answered: on a phone, with no Escape key, it looked frozen.
+    host.style.display = 'block';
     // What covers the page where the dialog cannot go to the top layer.
     host.style.position = 'fixed';
     host.style.inset = '0';

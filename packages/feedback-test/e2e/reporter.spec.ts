@@ -967,6 +967,30 @@ test.describe('on pages that do things of their own', () => {
     await expect(page.locator(SEL.send)).toBeVisible();
   });
 
+  test('a page that hides every empty <div> still shows the launcher and the reporter, and answers after', async ({
+    page,
+  }) => {
+    await page.goto('/feedback-test/test-empty-divs.html');
+    // The launcher: drawn, and it opens the reporter. It was neither, and Tab skipped it.
+    await expect(page.locator(SEL.launcher)).toBeVisible();
+    await page.click(SEL.launcher);
+    await expect(page.locator(SEL.message)).toBeVisible();
+    await page.click(SEL.cancel);
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+
+    // The app's own button: the reporter is drawn and takes typing. It was a modal
+    // dialog nobody could see, over a page that no longer answered (on a phone, with no
+    // Escape key, until a reload).
+    await page.click('#report-a-problem');
+    await expect(page.locator(SEL.message)).toBeVisible();
+    await page.fill(SEL.message, 'Seen, and typed in');
+    await page.click(SEL.cancel);
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+    // Closed, the page answers again.
+    await page.click('#pay', { timeout: 5_000 });
+    expect(await page.evaluate(() => (window as any).payments)).toBe(1);
+  });
+
   test("typing in the reporter does not set off the page's own keyboard shortcuts", async ({
     page,
   }) => {

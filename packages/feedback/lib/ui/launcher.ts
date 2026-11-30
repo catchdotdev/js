@@ -49,7 +49,8 @@ export class Launcher {
     const host = document.createElement('div');
     host.setAttribute('data-catchdev-host', 'launcher');
     // Out of the page's flow and never in its way, whatever the page's CSS makes of a
-    // <div> (a size, a margin): only the button inside takes clicks.
+    // <div> (a size, a margin): only the button inside takes clicks. Its display is set
+    // too, in applyVisibility().
     host.style.position = 'fixed';
     host.style.inset = 'auto 0 0 auto';
     host.style.width = '0';
@@ -79,11 +80,11 @@ export class Launcher {
 
     this.host = host;
     this.layer = layer;
+    // Apply the current preference — covers the deferred path where setVisible() ran
+    // before the host existed. Before it is on the page, so it is never drawn without.
+    this.applyVisibility();
     this.stopKeeping = keepInBody(host, () => this.raise());
     this.raise();
-    // Apply the current preference — covers the deferred path where setVisible() ran
-    // before the host existed.
-    this.applyVisibility();
 
     if (this.opts.shortcut) this.installShortcut(this.opts.shortcut);
   }
@@ -109,7 +110,10 @@ export class Launcher {
   }
 
   private applyVisibility(): void {
-    if (this.host) this.host.style.display = this.visible ? '' : 'none';
+    // 'block', never '': the host's only content is a shadow root, so to the page it is
+    // an empty <div>, and a rule like `div:empty { display: none }` hid it (not drawn,
+    // skipped by Tab, impossible to open). An inline display beats the page's rules.
+    if (this.host) this.host.style.display = this.visible ? 'block' : 'none';
   }
 
   /** Temporarily hide during screen capture (without changing the visible preference). */

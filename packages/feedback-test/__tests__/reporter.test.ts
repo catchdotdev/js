@@ -247,6 +247,13 @@ describe('the reporter', () => {
     );
   });
 
+  it("is shown with a display of its own, whatever the page's CSS makes of an empty <div>", () => {
+    present();
+    // A modal dialog in a host the page hid (`div:empty { display: none }`) was never
+    // drawn, and the page behind it stopped answering.
+    expect((document.querySelector(HOST) as HTMLElement).style.display).toBe('block');
+  });
+
   it('opens as a modal dialog where the browser has them, and closes it again', () => {
     const shown: string[] = [];
     const proto = HTMLDialogElement.prototype as unknown as Record<string, unknown>;
