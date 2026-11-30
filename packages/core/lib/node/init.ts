@@ -226,6 +226,13 @@ const keyOf = (value: unknown): unknown =>
     : String(value);
 
 /**
+ * Whether what the runtime said of a reason it raised is what it says of an
+ * object: "#<Object>" or "[object Array]" on Node, "[object Object]" on Bun.
+ */
+const isObjectText = (text: unknown): boolean =>
+  typeof text === "string" && /^(?:#<[^<>]*>|\[object [^\][]*\])$/.test(text);
+
+/**
  * What Node's warning about an unhandled rejection said, as something to
  * report: an error's stack, or what kind of thing the reason was.
  */
@@ -371,13 +378,27 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // throw the reason again, and that is this same event.
       if (rejection && mode === "strict") {
         thrownAgain.keep(what, sent);
-        if (what !== error) {
+        // Whatever was taken for the rejection raised before this one is
+        // over: the runtime has told the listeners about that one. (Node
+        // raises all the rejections of a turn, and tells the listeners about
+        // each, before it runs anything queued with process.nextTick.)
+        raisedJustNow = undefined;
+        if (
+          what !== error &&
+          isObjectText(what) &&
+          othersOn("unhandledRejection").length > 0
+        ) {
+          // Only for a reason that was an object, and only while something
+          // listens for rejections: nothing else can throw it again, and an
+          // object thrown by anything else is an exception of its own.
+          //
           // Until the runtime has told the listeners, which it does before it
-          // runs anything queued with process.nextTick. Not queueMicrotask:
-          // Node 22.13 and later throw from it (ERR_INVALID_ASYNC_ID) where
-          // they raise the second and later rejections of one turn, and a
-          // report that throws is a crash that is not handed back. Set only
-          // once its end is on its way.
+          // runs anything queued with process.nextTick (and the cleanup that
+          // an app's handler for exceptions queues that way comes after this).
+          // Not queueMicrotask: Node 22.13 and later throw from it
+          // (ERR_INVALID_ASYNC_ID) where they raise the second and later
+          // rejections of one turn, and a report that throws is a crash that
+          // is not handed back. Set only once its end is on its way.
           try {
             process.nextTick(() => {
               if (raisedJustNow === sent) raisedJustNow = undefined;

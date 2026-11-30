@@ -1622,6 +1622,53 @@ describe('a crashing process (node)', () => {
     expect(result.stderr).toContain('Error: crashed');
   });
 
+  it('in strict mode, reports an object thrown right after a rejection that nobody throws again', async () => {
+    // A listener for rejections that throws an object reason again throws
+    // the object itself, which is taken for the rejection (above). Only
+    // there: with nothing listening for rejections, for a reason that is no
+    // object, and once the runtime has told the listeners, an object thrown
+    // next is an exception of its own, and is reported.
+    const flag = ['--unhandled-rejections=strict'];
+    const cleanup = `() => process.nextTick(() => { throw { message: 'thrown by the cleanup' }; })`;
+    const cases: Record<string, string> = {
+      'nothing listens for rejections':
+        `process.once('uncaughtException', ${cleanup});\n` + `Promise.reject({ code: 'A' });\n`,
+      'a reason that is no object, and nothing listens for rejections':
+        `process.once('uncaughtException', ${cleanup});\n` + `Promise.reject('timeout');\n`,
+      'a listener for rejections that lets it be':
+        `process.on('unhandledRejection', () => {});\n` +
+        `process.once('uncaughtException', ${cleanup});\n` +
+        `Promise.reject({ code: 'A' });\n`,
+      'a listener that throws an object of its own for a reason that is no object':
+        `process.on('unhandledRejection', () => { throw { message: 'thrown by the listener' }; });\n` +
+        `Promise.reject('timeout');\n`,
+      // Two in one turn: what the listener throws for the second is no
+      // longer taken for the first.
+      'an object reason nobody throws again, then an error whose listener throws an object':
+        `process.on('unhandledRejection', (reason) => { if (reason instanceof Error) throw { message: 'thrown by the listener' }; });\n` +
+        `Promise.reject({ code: 'A' });\n` +
+        `Promise.reject(new Error('B'));\n`,
+      // Nothing listened when the rejection was raised.
+      'a listener that the crash handler adds, which throws an object of its own':
+        `process.once('uncaughtException', () => process.on('unhandledRejection', () => { throw { message: 'thrown by the listener' }; }));\n` +
+        `Promise.reject({ code: 'A' });\n`,
+    };
+    for (const [shape, program] of Object.entries(cases)) {
+      received = [];
+      const result = await run(
+        setUp() +
+          `process.on('uncaughtException', (error, origin) => console.log('app saw: ' + origin));\n` +
+          program +
+          `setTimeout(() => process.exit(0), 300);\n`,
+        flag,
+      );
+      const events = result.stdout.split('\n').filter(Boolean);
+      expect({ shape, last: events.at(-1) }).toEqual({ shape, last: 'app saw: uncaughtException' });
+      // Each event the app was handed, reported once.
+      expect({ shape, reported: messages().length }).toEqual({ shape, reported: events.length });
+    }
+  });
+
   it("does not take a promise library's rejection for one that Node warns about", async () => {
     // Where Node warns and tells the listeners too, the warning for a
     // rejection this package was told of is not a second event. That count is
