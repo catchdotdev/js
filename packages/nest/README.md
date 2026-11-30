@@ -120,7 +120,11 @@ well.
   nothing is reported. Created with
   `NestFactory.create(AppModule, { abortOnError: false })`, the app throws the error to
   your `bootstrap()` instead. Left unhandled there, it ends the process as any crash
-  does and is reported, if the key is in the environment (`CATCH_API_KEY`).
+  does, and is reported if the SDK was set up before the app was: with this filter as
+  an `APP_FILTER` provider (Nest makes it while it makes the app) and the key in the
+  environment (`CATCH_API_KEY`). A filter made with `new` after `NestFactory.create()`
+  comes too late for that error; to have it reported, call `init()` from
+  `@catch.dev/core` before `NestFactory.create()`.
 - WebSocket gateways, and a microservice connected to an HTTP app without
   `inheritAppConfig`: see below.
 

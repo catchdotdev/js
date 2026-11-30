@@ -153,7 +153,8 @@ how a program that failed as it started is handed back to Node. An app that chan
 `NODE_OPTIONS` before it loads the SDK can be read wrongly, and so can a worker thread,
 which is given its parent's copy of the variable while Node keeps to the mode the
 process was started in. Rejections may then go unreported; a program that fails as it
-starts still ends as it does without the SDK.
+starts still ends as it does without the SDK, with Node's warning about it printed
+first where Node only warns.
 
 A rejection of a promise library's own promise is reported when something listens for
 `unhandledRejection`, in any mode but `strict`. (zone.js from 0.14 on tells listeners
