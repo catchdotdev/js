@@ -3,7 +3,8 @@
 ## Unreleased
 
 Changes since the versions in each `package.json`. Some change what an app sees; those
-are marked **changed**.
+are marked **changed**. `@catch.dev/feedback` has not been published before: its first
+release, 0.1.0, is the last entry below.
 
 ### @catch.dev/core
 
@@ -192,22 +193,6 @@ Browser
   page. `window.identify` is still set, unless the page's own code has defined one.
 - Installs with npm: the package no longer depends on `workspace:*`.
 
-### @catch.dev/feedback
-
-- Cancel and Escape work while a report is being sent, and stop it. A send that got no
-  answer used to leave a dialog over the page that could not be closed.
-- A send is given up on (and tried once more) after a minute plus the time a slow
-  connection needs to upload the screenshot.
-- Sending again from the same reporter is the same report: the server keeps one.
-- Reports are sent over https only (plain http for localhost), never follow a redirect,
-  and never carry cookies. The endpoint can be a path on your own site; it is sent to
-  as that site's full address, whatever a `<base>` element on the page says.
-- The user can remove the screenshot before sending. `screenshot: false`
-  (`data-screenshot="off"`) turns screenshots off for the whole app.
-- The launcher appears on pages whose Content-Security-Policy requires Trusted Types.
-- The script tag's settings are read from the real `<script>` element only (see core).
-- Closing the reporter gives focus back to the button that opened it.
-
 ### All packages
 
 - Apache-2.0 `LICENSE` in every published package.
@@ -221,3 +206,32 @@ Browser
   project (what `nest new` sets up, most Express apps, Jest in its default mode) could
   not load them before Node 22.12. Loaded both ways in one Node process, the server
   build of `@catch.dev/core` is still one copy.
+
+## @catch.dev/feedback 0.1.0
+
+The first release: the in-app feedback widget for the web, beside the iOS and Android
+reporters. Not yet published.
+
+- A launcher button (or `presentReporter()` from a button of the app's, or a keyboard
+  shortcut) opens the reporter: a screenshot of the page, which the user can draw on or
+  remove, a note, and an optional **Contact email** field (`contactField: true`).
+- The browser asks what to share each time. `screenshot: false` (`data-screenshot="off"`)
+  turns screenshots off for the whole app; nothing on a page is masked.
+- The reporter is a modal dialog above everything on the page, the page's own modal
+  dialogs included. It says **Report sent** when the server has stored the report, and
+  only then.
+- Reports go over https only (plain http for localhost), never follow a redirect, and
+  carry neither the page's cookies nor its address. The endpoint can be a path on the
+  app's own site.
+- A send that gets no answer is given up on after a minute, plus the time a slow
+  connection needs to upload the screenshot, and tried once more. Sending again from the
+  same reporter is the same report. After a 429, Send waits for as long as the server
+  asked, at most an hour.
+- Cancel and Escape work at any time, a send included. Leaving the page while a report is
+  on its way asks first.
+- Reports name the browser and its major version, and the OS version only where the
+  browser gives the real one.
+- One script tag (`data-key`, read from the real `<script>` element only) or the npm
+  package, with no dependencies. The tag loaded twice starts one widget. It works on
+  pages whose Content-Security-Policy requires Trusted Types, and on pages that replace
+  their body.
