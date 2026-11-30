@@ -2031,6 +2031,66 @@ describe('a crashing process (node)', () => {
     }
   });
 
+  (bun ? it : it.skip)('on Bun left to itself, does not end a process over a rejection that a listener in front handled', async () => {
+    // Left to itself, Bun ends a process over a rejection that nobody listens
+    // for, and the package holds back one that it finds nobody else listening
+    // for until its report has left, then gives it back. A listener put in
+    // front of the package's has been told of the rejection by the time the
+    // package is, and may have gone again: added with prependOnceListener, or
+    // a test runner that steps aside to pass the rejection on. Found alone,
+    // the package gave the rejection back, and Bun ended a process that runs
+    // on without the package.
+    const handledInFront =
+      setUp() +
+      `process.prependOnceListener('unhandledRejection', ${saw});\n` +
+      `Promise.reject(new Error('handled in front'));\n` +
+      `setTimeout(() => console.log('still here'), 300);\n`;
+    const handled = await run(handledInFront, [], {}, bun);
+    const handledPlain = await run(without(handledInFront), [], {}, bun);
+    expect(handledPlain.code).toBe(0);
+    expect({ code: handled.code, stdout: handled.stdout }).toEqual({
+      code: 0,
+      stdout: handledPlain.stdout,
+    });
+    expect(messages()).toEqual(['handled in front']);
+
+    received = [];
+    const testRunner =
+      setUp() +
+      `function runner(reason, promise) {\n` +
+      `  process.removeListener('unhandledRejection', runner);\n` +
+      `  try { console.log('passed on: ' + process.emit('unhandledRejection', reason, promise)); }\n` +
+      `  finally { process.prependListener('unhandledRejection', runner); }\n` +
+      `}\n` +
+      `process.prependListener('unhandledRejection', runner);\n` +
+      `Promise.reject(new Error('rejected in a test'));\n` +
+      `setTimeout(() => Promise.reject(new Error('rejected in the next test')), 50);\n` +
+      `setTimeout(() => console.log('still here'), 300);\n`;
+    const tested = await run(testRunner, [], {}, bun);
+    const testedPlain = await run(without(testRunner), [], {}, bun);
+    expect(testedPlain.code).toBe(0);
+    expect({ code: tested.code, stdout: tested.stdout }).toEqual({
+      code: 0,
+      stdout: testedPlain.stdout,
+    });
+    expect(messages()).toEqual(['rejected in a test', 'rejected in the next test']);
+
+    // Once the listener in front has gone, the next rejection is nobody's,
+    // and Bun ends the process over it.
+    received = [];
+    const goneFromFront =
+      setUp() +
+      `process.prependOnceListener('unhandledRejection', ${saw});\n` +
+      `Promise.reject(new Error('handled in front'));\n` +
+      `setTimeout(() => Promise.reject(new Error('nobody listens now')), 100);\n` +
+      `setTimeout(() => console.log('still here'), 400);\n`;
+    const gone = await run(goneFromFront, [], {}, bun);
+    const gonePlain = await run(without(goneFromFront), [], {}, bun);
+    expect(gonePlain.code).toBe(1);
+    expect({ code: gone.code, stdout: gone.stdout }).toEqual({ code: 1, stdout: gonePlain.stdout });
+    expect(messages()).toEqual(['handled in front', 'nobody listens now']);
+  });
+
   (bun ? it : it.skip)("on Bun, reports once a strict-mode rejection that the app's own listener throws again", async () => {
     // Bun tells the listeners for rejections after it has raised one, also
     // where nothing listens for exceptions (Node ends the process first).

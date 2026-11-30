@@ -651,12 +651,25 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     }
 
     const others = othersOn("unhandledRejection", onRejection, listening);
-    if (holdsRejections && always && !ending && others.length === 0 && isOwnPromise(promise)) {
+    if (
+      holdsRejections &&
+      always &&
+      !ending &&
+      others.length === 0 &&
+      !inFront &&
+      isOwnPromise(promise)
+    ) {
       // Bun, and nobody else is listening: without this package the process
       // would now end. It is held back, by this listener being one, until the
       // report has left. Then this listener steps aside for good and the
       // rejection goes back to Bun. (If something else comes to listen later,
       // this listens again beside it.)
+      //
+      // Not when a listener may be in front of this one (see inFront): it has
+      // been told of the rejection already, and may have gone since (added
+      // with prependOnceListener, or a test runner that steps aside to pass
+      // the rejection on). Found alone then, this package gave the rejection
+      // back, and Bun ended a process that the app had kept.
       handBack(reason, reportAll(reason, true), () => {
         always = false;
         settle();

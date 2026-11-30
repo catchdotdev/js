@@ -80,7 +80,9 @@ Node.js
   that code emits by hand (`process.emit`) is left alone.
 - On Bun, which ends a process over an unhandled rejection without raising an
   exception first, the SDK holds the rejection until its report has left, then steps
-  aside and gives it back to Bun. Started with `--unhandled-rejections`, Bun raises,
+  aside and gives it back to Bun. One that a listener of the app's in front of the
+  SDK's has handled (`prependOnceListener`, a test runner passing it on) is left to
+  it. Started with `--unhandled-rejections`, Bun raises,
   warns or ends the process as Node does in that mode, and the SDK does what it does
   on Node, except that Bun never says that a listener has been removed: once the
   app's listener for rejections has gone, the SDK finds out at the next rejection,

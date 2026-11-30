@@ -204,7 +204,13 @@ passing. What the SDK does there:
   unhandled rejection without raising an exception first. So the SDK listens for
   rejections all the time, holds one that nobody else listens for until its report
   has left, then steps aside and gives it back to Bun. The process ends with exit
-  code 1 and the error is reported.
+  code 1 and the error is reported. A listener of yours that is in front of the
+  SDK's (`prependListener`, `prependOnceListener`) has been told of a rejection
+  before the SDK is, and the rejection is left to it, also when it has gone by
+  then (added with `prependOnceListener`, or a test runner that steps aside to
+  pass the rejection on). Bun never says that a listener has been removed, so one
+  put in front and later taken away with `off()` is noticed one rejection late:
+  that rejection is reported, and the process does not end over it.
 - **Started with `--unhandled-rejections`** (on the command line or in `BUN_OPTIONS`;
   Bun does not read `NODE_OPTIONS`), Bun raises, warns or ends the process as Node
   does in that mode, and the SDK does what it does on Node, with these differences:
