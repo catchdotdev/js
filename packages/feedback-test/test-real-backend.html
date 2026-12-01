@@ -17,8 +17,9 @@
     <script>
       // Where to send, the app's key and the test's own run id come from the address:
       //   ?endpoint=http://127.0.0.1:4018&key=…&run=…
-      // `screenshot=off` is an app that turned capture off; `endpoint` may also be a
-      // path on this site ("/feedback-proxy").
+      // `screenshot=off` is an app that turned capture off, `contact=on` one that
+      // turned the Contact email field on; `endpoint` may also be a path on this
+      // site ("/feedback-proxy").
       const params = new URLSearchParams(location.search);
       const endpoint = params.get('endpoint');
       // Started without one, the widget would send to its default: the real service.
@@ -30,6 +31,7 @@
         appVersion: '1.2.3',
         appBuild: '45',
         screenshot: params.get('screenshot') !== 'off',
+        contactField: params.get('contact') === 'on',
         onFeedbackSent: (result) => window.feedbackResults.push(result),
       });
       // What the backend's check looks for on every report of an e2e run.

@@ -40,13 +40,19 @@ const isReportAnswer = (response: Response): boolean =>
 
 const results = (page: Page) => page.evaluate(() => (window as any).feedbackResults);
 
+/** A value written into an HTML attribute, as text. */
+const attribute = (value: string): string =>
+  value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+
 // The one thing stood in for: the picture comes from a canvas, and is a real
 // image by the time it is uploaded (see support.ts).
 test.beforeEach(async ({ page }) => {
   await stubScreenCapture(page);
 });
 
-// check: web <run>-widget-sent <sdk version> screenName=/feedback-test/test-real-backend.html appVersion=1.2.3 appBuild=45 email=e2e-user@example.test device=*
+// The browser, its version and the screen; the system, with its version where the
+// browser gives it (asked of Chromium's client hints, which only a real browser has).
+// check: web <run>-widget-sent <sdk version> screenName=/feedback-test/test-real-backend.html appVersion=1.2.3 appBuild=45 email=e2e-user@example.test device~="^[A-Za-z][A-Za-z ]*[A-Za-z] \d+ · \d+x\d+@[\d.]+x$" osVersion~="^(macOS \d+\.\d+|Windows 1[01]|Linux|ChromeOS [\d.]+|Android \d+(\.\d+)?)$"
 test('sends a note and the screenshot to a real backend, and tells the app its id', async ({
   page,
 }) => {
@@ -60,15 +66,19 @@ test('sends a note and the screenshot to a real backend, and tells the app its i
   const answered = page.waitForResponse(isReportAnswer, soon);
   await page.click(SEL.send);
 
-  // The reporter closes once the backend has taken the report.
-  await expect(page.locator(SEL.send)).toHaveCount(0, soon);
+  // The person is told it was sent once the backend has taken it.
+  await expect(page.locator(SEL.success)).toContainText('Report sent', soon);
   const answer = await answered;
   expect(answer.status()).toBe(200);
+  // The page's address stays home: the report names the page by its path alone.
+  expect(await answer.request().headerValue('referer')).toBeNull();
   const stored = await answer.json();
   expect(stored.id).toMatch(REPORT_ID);
   expect(stored.screenshot).toBe('stored');
   // The app hears of it, with the id the backend gave the report.
   expect(await results(page)).toEqual([{ ok: true, id: stored.id }]);
+  // Then the reporter closes by itself.
+  await expect(page.locator(SEL.success)).toHaveCount(0, soon);
 });
 
 // check: absent <run>-widget-wrong-key
@@ -189,4 +199,83 @@ test("reaches the backend through a path on the page's own site", async ({ page 
     `${new URL(page.url()).origin}/feedback-proxy/api/v1/feedback/report`,
   ]);
   expect(await results(page)).toEqual([{ ok: true, id: expect.stringMatching(REPORT_ID) }]);
+});
+
+// check: web <run>-widget-contact-empty <sdk version> email=e2e-user@example.test meta.e2eRun=<run>-widget-contact
+// check: web <run>-widget-contact-typed <sdk version> email=reply-here@münchen.example meta.e2eRun=<run>-widget-contact
+test("with the Contact email field on, sends the address typed into it in place of the user's, as typed", async ({
+  page,
+}) => {
+  const run = `${RUN}-widget-contact`;
+  await page.goto(pageFor(run, { contact: 'on' }));
+
+  // Left empty: the email the app set for its user.
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.contact)).toBeVisible(soon);
+  await expect(page.locator(SEL.contact)).toHaveValue('');
+  await page.fill(SEL.message, `SDK e2e ${run}-empty: nothing typed in the Contact email field`);
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.success)).toBeVisible(soon);
+  // It closes itself two seconds later. Waiting for that, rather than clicking
+  // Done, can't lose a race with it on a busy machine.
+  await expect(page.locator(SEL.success)).toHaveCount(0, soon);
+
+  // Typed in: that address, without the spaces around it, and with its domain in
+  // its own script as typed, not rewritten as punycode on the way. The user is
+  // still named by the id the app set (the check's default).
+  await page.click(SEL.launcher);
+  await page.fill(SEL.message, `SDK e2e ${run}-typed: please answer me at another address`);
+  await page.locator(SEL.contact).pressSequentially(' reply-here@münchen.example ');
+  const answered = page.waitForResponse(isReportAnswer, soon);
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.success)).toBeVisible(soon);
+  expect((await answered).status()).toBe(200);
+  expect(await results(page)).toEqual([
+    { ok: true, id: expect.stringMatching(REPORT_ID) },
+    { ok: true, id: expect.stringMatching(REPORT_ID) },
+  ]);
+});
+
+// check: web <run>-widget-tag-anonymous <sdk version> screenName=/feedback-test/real-backend-tag.html userId=- email=- meta.e2eRun=-
+// check: web <run>-widget-tag-typed <sdk version> screenName=/feedback-test/real-backend-tag.html userId=- email=visitor@example.test meta.e2eRun=-
+test('a site with nothing but the script tag, Contact email field on, sends what a visitor typed', async ({
+  page,
+}) => {
+  const run = `${RUN}-widget-tag`;
+  // The tag as a site pastes it in, with this run's backend and key, and no script
+  // of the site's own: no start(), no user, no details.
+  await page.route('**/feedback-test/real-backend-tag.html', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: [
+        '<!doctype html>',
+        '<html lang="en">',
+        '<head><meta charset="utf-8" /><title>A site with the widget on it</title></head>',
+        '<body>',
+        '<h1>A site with the widget on it</h1>',
+        `<script src="/feedback/dist/feedback.iife.js" data-key="${attribute(KEY)}" data-url="${attribute(ENDPOINT)}" data-environment="e2e" data-contact-field="on"></script>`,
+        '</body>',
+        '</html>',
+      ].join('\n'),
+    }),
+  );
+  await page.goto('/feedback-test/real-backend-tag.html');
+
+  // A visitor the site has not named, who leaves the field empty: no email at all.
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.contact)).toBeVisible(soon);
+  await page.fill(SEL.message, `SDK e2e ${run}-anonymous: nobody to answer`);
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.success)).toBeVisible(soon);
+  // It closes itself (see the test above).
+  await expect(page.locator(SEL.success)).toHaveCount(0, soon);
+
+  // One who leaves an address: that address.
+  await page.click(SEL.launcher);
+  await page.fill(SEL.message, `SDK e2e ${run}-typed: write back to me`);
+  await page.fill(SEL.contact, 'visitor@example.test');
+  const answered = page.waitForResponse(isReportAnswer, soon);
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.success)).toBeVisible(soon);
+  expect((await answered).status()).toBe(200);
 });

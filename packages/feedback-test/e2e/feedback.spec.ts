@@ -301,7 +301,10 @@ test('sends to a path on the page\'s own site, whatever the page\'s base address
   await expect(page.locator(SEL.send)).toHaveCount(0);
 
   expect(destinations).toEqual([
-    { url: 'http://localhost:3031/feedback-proxy/api/v1/feedback/report', token: 'test-key' },
+    {
+      url: `${new URL(page.url()).origin}/feedback-proxy/api/v1/feedback/report`,
+      token: 'test-key',
+    },
   ]);
 });
 
