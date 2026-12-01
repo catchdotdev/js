@@ -2,11 +2,17 @@
 
 ## Unreleased
 
-Changes since the versions in each `package.json`. Some change what an app sees; those
-are marked **changed**. `@catch.dev/feedback` has not been published before: its first
-release, 0.1.0, is the last entry below.
+Changes on main that no version on npm has yet. Raising a package's version releases
+them: move them under that version's heading in the same change.
 
-### @catch.dev/core
+## First release on npm
+
+`@catch.dev/core` 1.0.5, `@catch.dev/react` 0.0.5, `@catch.dev/next` 1.0.8,
+`@catch.dev/nest` 1.0.12, `@catch.dev/express` 1.0.6, `@catch.dev/browser-script` 1.0.20
+and `@catch.dev/feedback` 0.1.0. Some of the changes below change what an app sees;
+those are marked **changed**.
+
+### @catch.dev/core 1.0.5
 
 Delivery
 
@@ -119,7 +125,7 @@ Browser
   an error once.
 - `import '@catch.dev/core'` resolves to the browser build in bundlers.
 
-### @catch.dev/nest
+### @catch.dev/nest 1.0.12
 
 - **changed** Requests are answered as Nest answers them without the filter, because
   the filter now is Nest's own: it extends the built-in filter of the NestJS you have
@@ -161,14 +167,14 @@ Browser
   three, on the Fastify and on the Express adapter, by asking each route of the same
   app with and without the filter.
 
-### @catch.dev/express
+### @catch.dev/express 1.0.6
 
 - **changed** `Catch.identify(res, id)` only records the user for that request. It also
   used to send a `ping` event.
 - Errors with a 4xx status are not reported. Reports carry the method and the declared
   route.
 
-### @catch.dev/react
+### @catch.dev/react 0.0.5
 
 - The `ErrorBoundary` reports on its own. It used to report only when given a `log`
   prop.
@@ -176,7 +182,7 @@ Browser
 - The package is marked `'use client'`, so a server component (the Next.js app router)
   can import and render the boundary directly.
 
-### @catch.dev/next
+### @catch.dev/next 1.0.8
 
 - React is no longer bundled into the package. It was: the browser build was 37 kB, and
   the `ErrorBoundary` was built on a second copy of React instead of the app's. `react`,
@@ -187,7 +193,7 @@ Browser
   build (a `react-server` entry). The main entry is a client module, and Next.js does
   not let a route handler call what a client module exports.
 
-### @catch.dev/browser-script
+### @catch.dev/browser-script 1.0.20
 
 - **changed** `window.CatchDevErrors` (`identify`, `log`) is the script's name on the
   page. `window.identify` is still set, unless the page's own code has defined one.
@@ -207,10 +213,10 @@ Browser
   not load them before Node 22.12. Loaded both ways in one Node process, the server
   build of `@catch.dev/core` is still one copy.
 
-## @catch.dev/feedback 0.1.0
+### @catch.dev/feedback 0.1.0
 
 The first release: the in-app feedback widget for the web, beside the iOS and Android
-reporters. Not yet published.
+reporters.
 
 - A launcher button (or `presentReporter()` from a button of the app's, or a keyboard
   shortcut) opens the reporter: a screenshot of the page, which the user can draw on or
