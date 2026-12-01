@@ -1,16 +1,29 @@
-// Releases the packages in this repository: every one whose version is not on
-// npm yet. The Release workflow (.github/workflows/release.yml) runs it once CI
-// has passed on main. README.md ("Releasing") says how it is used.
+// Releases the packages in this repository: every one whose version npm
+// doesn't have yet. The Release workflow (.github/workflows/release.yml) runs
+// it once CI has passed on main. README.md ("Releasing") says how to use it.
 //
 //   node scripts/release.mjs plan --out <dir>
-//     After `yarn build`. Decides what to publish, packs every publishable
-//     package with `yarn pack` into <dir>, checks each tarball, and writes
-//     <dir>/plan.json. Needs no credentials.
+//     The plan job, after `yarn install` and `yarn build`. Packs every
+//     publishable package with `yarn pack` into <dir>, runs every check, and
+//     says what a release would do: the log, the job summary, <dir>/plan.json.
+//     The dependencies' install and build scripts ran before it, so it holds
+//     no credentials, and nothing it writes is trusted.
 //
 //   node scripts/release.mjs publish --dir <dir>
-//     Publishes what <dir>/plan.json lists, dependencies first, waits until
-//     npm serves each version, and tags the commit <name>@<version>. Needs
-//     NODE_AUTH_TOKEN, and a git remote it can push tags to.
+//     The publish job, which installs nothing. It takes only the tarballs from
+//     <dir>: names, versions and order come from its own checkout, and every
+//     check runs again on the tarballs before npm sees one. Then it publishes
+//     what npm doesn't have, dependencies first, waits until npm serves each
+//     version, and tags the commit <name>@<version>.
+//
+// What they read from the environment:
+//   RELEASE_SHA                 the commit CI passed on (default: HEAD)
+//   RELEASE_MAIN_HEAD           the commit the workflow runs for, which npm's
+//                               provenance names (default: HEAD)
+//   RELEASE_DRY_RUN             "false" for a real plan; anything else is a dry run
+//   RELEASE_ALLOW_VERSION_JUMP  "true" to release a version that skips some
+//   REPOSITORY_PRIVATE          "false" when the repository is public
+//   NODE_AUTH_TOKEN             npm's token, publish only
 //
 // The rules are the exported functions; release.test.mjs tests them.
 import { spawnSync } from 'node:child_process';
@@ -18,12 +31,12 @@ import { createHash } from 'node:crypto';
 import {
   appendFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -36,6 +49,11 @@ export const TAGGER = { name: 'mecatchdev', email: 'me@catch.dev' };
 const DEPENDENCY_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies'];
 /** The fields that decide what an app installs with a package. */
 const RUNTIME_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencies'];
+/** Scripts npm runs on every install of a package. */
+const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall'];
+const NPM_REGISTRY = 'https://registry.npmjs.org';
+/** What in a commit message makes GitHub skip CI for it. */
+const SKIP_CI = /\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]/i;
 
 // Versions -------------------------------------------------------------------
 
@@ -66,46 +84,77 @@ export function compareVersions(a, b) {
 }
 
 const isPrerelease = (version) => parseVersion(version).pre.length > 0;
+const releaseOf = (version) => parseVersion(version).release.join('.');
 const newestOf = (versions) =>
   versions.reduce((newest, v) => (newest === null || compareVersions(v, newest) > 0 ? v : newest), null);
 const short = (sha) => String(sha).slice(0, 7);
 
-// The decision ---------------------------------------------------------------
+/** The versions that may follow a release: its next patch, minor and major. */
+export function nextVersions(version) {
+  const [major, minor, patch] = parseVersion(version).release;
+  return [`${major}.${minor}.${patch + 1}`, `${major}.${minor + 1}.0`, `${major + 1}.0.0`];
+}
+
+// The decisions --------------------------------------------------------------
 
 /**
  * What the release does with one package, from what npm and git say about it:
- *   versions      every version npm has ([] when npm has never had the package)
- *   latest        npm's `latest` dist-tag
- *   integrity     this commit's tarball (sha512, as npm writes it)
- *   npmIntegrity  the tarball npm serves for this version, when it has one
- *   tagCommit     the commit the tag <name>@<version> marks, or null
- *   sha           the commit being released
- * Returns { action, reason, distTag?, warning? }. The actions:
- *   publish  npm doesn't have this version: publish it, then tag it
- *   tag      npm has it, untagged, and serves exactly this commit's tarball
- *   skip     nothing to do here
- *   fail     the release stops
+ *   versions          every version npm has ([] when npm has never had the package)
+ *   latest            npm's `latest` dist-tag
+ *   integrity         this commit's tarball (sha512, as npm writes it)
+ *   npmIntegrity      the tarball npm serves for this version, when it has it
+ *   tagCommit         the commit the tag <name>@<version> marks, or null
+ *   provenanceCommit  the commit of main that npm's provenance for this version names
+ *   sha               the commit being released
+ *   allowVersionJump  asked for by hand: any higher version, not only the next ones
+ * Returns { action, reason, distTag?, tagAt?, warning? }. The actions:
+ *   publish  npm doesn't have this version: publish it, then tag `sha`
+ *   tag      npm has it, untagged: tag the commit its provenance names
+ *   skip     nothing to do
+ *   fail     not released, nor anything that depends on it
  */
-export function decide({ name, version, versions, latest, integrity, npmIntegrity, tagCommit, sha }) {
+export function decide({
+  name,
+  version,
+  versions,
+  latest,
+  integrity,
+  npmIntegrity,
+  tagCommit,
+  provenanceCommit,
+  sha,
+  allowVersionJump = false,
+}) {
   const tag = `${name}@${version}`;
   if (versions.includes(version)) {
-    if (tagCommit) return { action: 'skip', reason: 'on npm and tagged' };
-    if (npmIntegrity && npmIntegrity === integrity) {
-      return { action: 'tag', reason: 'on npm, not tagged yet' };
+    // The same commit packs to the same bytes, so other bytes mean the
+    // package changed after this version went out, and its version didn't.
+    const changed =
+      npmIntegrity && integrity && npmIntegrity !== integrity
+        ? `${tag} has changed since npm got it, and its version hasn't: raise the version to release the change.`
+        : null;
+    if (tagCommit) return { action: 'skip', reason: 'on npm and tagged', warning: changed ?? undefined };
+    if (provenanceCommit) {
+      const reason = `on npm, not tagged yet: npm's provenance names ${short(provenanceCommit)}`;
+      return { action: 'tag', tagAt: provenanceCommit, reason, warning: changed ?? undefined };
     }
+    const untagged = `${tag} has no tag, and npm's provenance names no commit of main to give it one: tag it by hand.`;
     return {
       action: 'skip',
       reason: 'on npm, not tagged',
-      warning:
-        `${tag} is on npm without its tag, and npm's tarball is not the one this commit makes. ` +
-        'Tag the commit it was published from by hand.',
+      warning: [changed, untagged].filter(Boolean).join(' '),
     };
   }
-  const newest = newestOf(versions);
-  if (newest && compareVersions(version, newest) <= 0) {
+  const prerelease = isPrerelease(version);
+  const newestRelease = newestOf(versions.filter((v) => !isPrerelease(v)));
+  // A release goes above every release npm has, a prerelease above every
+  // version: a 1.0.6 fix still goes out while 1.1.0-beta.0 is on npm.
+  const above = prerelease ? newestOf(versions) : newestRelease;
+  if (above && compareVersions(version, above) <= 0) {
+    const kind = prerelease ? 'version' : 'release';
     return {
       action: 'fail',
-      reason: `${version} is lower than ${newest}, the newest on npm. Raise it above ${newest}.`,
+      reason: `${version} is not above ${above}, the newest ${kind} on npm. Raise it.`,
     };
   }
   if (tagCommit && tagCommit !== sha) {
@@ -114,35 +163,62 @@ export function decide({ name, version, versions, latest, integrity, npmIntegrit
       reason: `the tag ${tag} already marks ${short(tagCommit)}, and npm doesn't have ${version}. Delete the tag, or raise the version.`,
     };
   }
-  const distTag = isPrerelease(version) ? 'next' : 'latest';
-  // `latest` only ever moves up. The rule above already sees to it (latest is
-  // one of npm's versions); this says so on its own.
+  const distTag = prerelease ? 'next' : 'latest';
+  // `latest` only ever moves up. The rule above already sees to it when
+  // latest is a release npm has; this says so on its own.
   if (distTag === 'latest' && latest && compareVersions(version, latest) <= 0) {
     return { action: 'fail', reason: `${version} would move latest down from ${latest}.` };
   }
-  return { action: 'publish', distTag, reason: newest ? `npm has up to ${newest}` : 'not on npm yet' };
+  const reason = versions.length ? `npm has up to ${newestOf(versions)}` : 'not on npm yet';
+  // A typo guard. A package's first version goes out as it is; after that,
+  // only the next patch, minor or major (or a prerelease of one).
+  if (newestRelease && !nextVersions(newestRelease).includes(releaseOf(version))) {
+    const skips = `${version} skips versions: after ${newestRelease} come ${nextVersions(newestRelease).join(', ')}`;
+    if (!allowVersionJump) {
+      return {
+        action: 'fail',
+        reason: `${skips}. Fix the version, or release it by hand with allow_version_jump.`,
+      };
+    }
+    return {
+      action: 'publish',
+      distTag,
+      reason,
+      warning: `${skips}; released anyway, as allow_version_jump asked.`,
+    };
+  }
+  return { action: 'publish', distTag, reason };
 }
 
 /**
- * Whether the release may publish, from where it runs. Refusals fail the run;
- * reasons to wait leave it green and publish nothing.
+ * Whether a release may publish now, from where it runs:
+ *   sha             the commit CI passed on
+ *   mainHead        the commit the workflow runs for, which npm's provenance names
+ *   mainNow         main's newest commit, as this job fetched it: a re-run keeps
+ *                   its first run's mainHead, so it must not go by that alone
+ *   mainNowSkipsCi  whether that commit skipped CI, so no run follows it
+ *   tokenSet        undefined where the token can't be seen (the plan job)
+ * Refusals fail the run; reasons to wait leave it green and publish nothing.
  */
-export function gate({ todo, dryRun, onMain, sha, mainHead, tokenSet, repoPrivate }) {
+export function gate({ dryRun, sha, mainHead, onMain, mainNow, mainNowSkipsCi, repoPrivate, tokenSet }) {
   const refusals = [];
   const waits = [];
   if (dryRun) waits.push('this is a dry run');
   if (!onMain) {
     if (dryRun) waits.push(`${short(sha)} is not on main, and a real run would refuse it`);
     else refusals.push(`${short(sha)} is not on main`);
+  } else {
+    const newer = [mainNow, mainHead].find((commit) => commit && commit !== sha);
+    if (newer && newer === mainNow && mainNowSkipsCi) {
+      waits.push(`main has moved on to ${short(newer)}, which skipped CI: the next push to main releases`);
+    } else if (newer) {
+      waits.push(`main has moved on to ${short(newer)}, and its own CI run releases it`);
+    }
   }
-  if (mainHead && mainHead !== sha) {
-    waits.push(`main has moved on to ${short(mainHead)}, and its own CI run releases it`);
-  }
-  if (!tokenSet) waits.push('the NPM_TOKEN secret is not set');
-  if (repoPrivate) {
+  if (repoPrivate)
     waits.push('the repository is private, and npm takes provenance only from public repositories');
-  }
-  return { publish: todo > 0 && !refusals.length && !waits.length, refusals, waits };
+  if (tokenSet === false) waits.push('the npm environment has no NPM_TOKEN secret');
+  return { refusals, waits };
 }
 
 // The packages ---------------------------------------------------------------
@@ -170,20 +246,19 @@ export function readWorkspaces(root) {
   });
 }
 
+/** The packages of `names` a manifest depends on, in any field. */
+const dependsOn = (manifest, names) =>
+  [...new Set(DEPENDENCY_FIELDS.flatMap((field) => Object.keys(manifest[field] ?? {})))].filter(
+    (dep) => names.has(dep) && dep !== manifest.name,
+  );
+
 /**
  * The packages in the order they can be published: each one after every
  * package of this repository it depends on, in any field. Ties go by name.
  */
 export function releaseOrder(packages) {
   const names = new Set(packages.map((p) => p.manifest.name));
-  const needs = new Map(
-    packages.map(({ manifest }) => [
-      manifest.name,
-      DEPENDENCY_FIELDS.flatMap((field) => Object.keys(manifest[field] ?? {})).filter(
-        (dep) => names.has(dep) && dep !== manifest.name,
-      ),
-    ]),
-  );
+  const needs = new Map(packages.map(({ manifest }) => [manifest.name, dependsOn(manifest, names)]));
   const done = new Set();
   const order = [];
   while (order.length < packages.length) {
@@ -207,8 +282,7 @@ export function releaseOrder(packages) {
  * packages here. Each must be asked for as ^V (or ~V, or V), V being its
  * version in this commit: the one this package is built and tested with. A
  * range that still lets in an older release lets an app end up with a pair
- * that doesn't work together. (That V is on npm first is the release order's
- * job, and the publishing stops at the first package that fails.)
+ * that doesn't work together.
  */
 export function dependencyProblems(packed, workspaces) {
   const problems = [];
@@ -232,6 +306,28 @@ export function dependencyProblems(packed, workspaces) {
   return problems;
 }
 
+/**
+ * Marks what can't be released. A package is refused when its decision
+ * failed, or when it would be published with problems; a package to publish
+ * that depends on a refused one, directly or through others, is blocked.
+ * The rest go ahead: one package's mistake doesn't hold up the others.
+ */
+export function markBlocked(packages, workspaces) {
+  const names = new Set(packages.map((p) => p.name));
+  const held = new Map(); // a package → the refused one that holds it back
+  for (const p of packages) {
+    const manifest = workspaces.find((w) => w.manifest.name === p.name)?.manifest ?? {};
+    const cause = dependsOn(manifest, names)
+      .map((dep) => held.get(dep))
+      .find(Boolean);
+    p.refused = p.action === 'fail' || (p.action === 'publish' && p.problems.length > 0);
+    if (cause && !p.refused && p.action === 'publish') p.blockedBy = cause;
+    if (p.refused) held.set(p.name, p.name);
+    else if (cause) held.set(p.name, cause);
+  }
+  return packages;
+}
+
 // What a tarball may hold ------------------------------------------------------
 
 /** Every file a package.json points at, through any of its entry fields. */
@@ -244,20 +340,8 @@ export function entryPoints(manifest) {
       Object.values(value).forEach(collect);
     }
   };
-  for (const field of [
-    'main',
-    'module',
-    'browser',
-    'types',
-    'typings',
-    'unpkg',
-    'jsdelivr',
-    'exports',
-    'typesVersions',
-    'bin',
-  ]) {
-    collect(manifest[field]);
-  }
+  const fields = ['main', 'module', 'browser', 'types', 'typings', 'unpkg', 'jsdelivr', 'exports'];
+  for (const field of [...fields, 'typesVersions', 'bin']) collect(manifest[field]);
   return [...found];
 }
 
@@ -300,6 +384,15 @@ export function manifestProblems(manifest, { name, version, repository }) {
       problems.push(`package.json: ${field} points outside ${repo} and catch.dev`);
     }
   }
+  for (const script of INSTALL_SCRIPTS) {
+    if (manifest.scripts?.[script] !== undefined) {
+      problems.push(`package.json: scripts.${script} would run on every install of the package`);
+    }
+  }
+  const registry = manifest.publishConfig?.registry;
+  if (registry !== undefined && String(registry).replace(/\/+$/, '') !== NPM_REGISTRY) {
+    problems.push(`package.json: publishConfig.registry is not ${NPM_REGISTRY}`);
+  }
   for (const field of DEPENDENCY_FIELDS) {
     for (const [dep, range] of Object.entries(manifest[field] ?? {})) {
       if (/^(?:workspace|link|portal|file):/.test(range)) {
@@ -313,15 +406,18 @@ export function manifestProblems(manifest, { name, version, repository }) {
 }
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
-/** Ours, the domains reserved for examples, and the feedback widget's placeholder. */
-const ALLOWED_EMAIL = /^(?:[^@]+@(?:[a-z0-9-]+\.)*(?:catch\.dev|example\.(?:com|org|net))|you@email\.com)$/i;
+/** Ours, the domains reserved for examples, the feedback widget's placeholder, and GitHub's SSH user. */
+const ALLOWED_EMAIL =
+  /^(?:[^@]+@(?:[a-z0-9-]+\.)*(?:catch\.dev|example\.(?:com|org|net))|you@email\.com|git@github\.com)$/i;
 /** A home folder carries the name of the account that built the file. */
 const HOME_PATH =
   /(?<![\w./-])(?:file:\/\/)?\/(?:Users|home)\/[\w.-]+|[A-Za-z]:(?:\\\\|\\|\/)Users(?:\\\\|\\|\/)[\w.-]+/g;
+/** A GitHub address names its owner, which must be ours. */
+const GITHUB_OWNER = /(?:github\.com|githubusercontent\.com)[/:]([\w.-]+)/gi;
 
 const lineAt = (text, index) => text.slice(0, index).split('\n').length;
 
-/** Problems in one file's text: addresses that aren't ours, and home folders. */
+/** Problems in one file's text: addresses and GitHub owners that aren't ours, and home folders. */
 export function textProblems(file, text) {
   const problems = [];
   for (const match of text.matchAll(EMAIL)) {
@@ -331,6 +427,11 @@ export function textProblems(file, text) {
   }
   for (const match of text.matchAll(HOME_PATH)) {
     problems.push(`${file}:${lineAt(text, match.index)}: a path inside someone's home folder`);
+  }
+  for (const match of text.matchAll(GITHUB_OWNER)) {
+    if (match[1].toLowerCase() !== 'catchdotdev') {
+      problems.push(`${file}:${lineAt(text, match.index)}: a GitHub address outside catchdotdev`);
+    }
   }
   return problems.slice(0, 5);
 }
@@ -343,6 +444,10 @@ export function sourceMapProblems(file, map) {
   if ((map.sources ?? []).some(absolute)) problems.push(`${file}: it names a source by an absolute path`);
   return problems;
 }
+
+/** What may sit in dist/: code, declarations, source maps, and the CommonJS build's package.json. */
+const DIST_FILE = /^dist\/(?:[^/.][^/]*\/)*[^/.][^/]*\.(?:js|cjs|mjs|d\.ts|map)$|^dist\/cjs\/package\.json$/;
+const TEST_FILE = /(?:^|\/)(?:__tests__|__mocks__)\/|\.(?:test|spec)\.[^/]+$/;
 
 /** Every file under a folder, as sorted relative paths with forward slashes. */
 function listFiles(dir, prefix = '') {
@@ -368,10 +473,19 @@ export function tarballProblems(dir, expected) {
   const extra = files.filter((file) => !papers.includes(file) && !file.startsWith('dist/'));
   if (extra.length)
     problems.push(`only dist/ and ${papers.join(', ')} belong in it, not ${extra.join(', ')}`);
+  for (const file of files.filter((f) => f.startsWith('dist/'))) {
+    if (!DIST_FILE.test(file)) problems.push(`${file}: dist/ holds only code, declarations and source maps`);
+    else if (TEST_FILE.test(file)) problems.push(`${file}: a test file`);
+  }
   for (const entry of entryPoints(manifest)) {
     if (!files.includes(entry)) problems.push(`${entry} is named in package.json and missing`);
   }
   for (const file of files) {
+    // The tarball isn't trusted: a link in it would have these checks read a file outside it.
+    if (!lstatSync(path.join(dir, file)).isFile()) {
+      problems.push(`${file}: not a plain file`);
+      continue;
+    }
     const text = readFileSync(path.join(dir, file), 'utf8');
     problems.push(...textProblems(file, text));
     const maps = [];
@@ -392,121 +506,116 @@ export function tarballProblems(dir, expected) {
   return problems;
 }
 
-// Planning -------------------------------------------------------------------
+// Planning and publishing share this -------------------------------------------
 
 /** npm's integrity string for a file: sha512, base64. */
 export const integrityOf = (file) =>
   `sha512-${createHash('sha512').update(readFileSync(file)).digest('base64')}`;
 
 /** The tarball's file name: @catch.dev/core 1.0.5 → catch.dev-core-1.0.5.tgz. */
-const tarballName = (name, version) => `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
+export const tarballName = (name, version) => `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
 
 /**
- * Decides what to do with each publishable package, packs it into `out` and
- * checks the tarball. Talks to the world only through `npm`, `git`, `pack`
- * and `unpack`, which the tests replace.
+ * What the release would do with each publishable package, in release order.
+ * Names, versions and order come from the checkout at `root`; each package's
+ * tarball is read from `dir` and checked whole, its own package.json included,
+ * then npm and git are asked about it. Talks to the world only through `npm`,
+ * `git` and `unpack`, which the tests replace.
  */
-export function plan({ root, out, sha, repository, npm, git, pack, unpack }) {
+export async function assess({ root, dir, sha, repository, npm, git, unpack, allowVersionJump = false }) {
   const workspaces = readWorkspaces(root);
-  const publishable = releaseOrder(workspaces.filter((w) => !w.manifest.private));
-  mkdirSync(out, { recursive: true });
+  const order = releaseOrder(workspaces.filter((w) => !w.manifest.private));
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'release-'));
   const packages = [];
   try {
-    for (const { dir, manifest } of publishable) {
+    for (const { dir: folder, manifest } of order) {
       const { name, version } = manifest;
-      const tag = `${name}@${version}`;
-      const tarball = tarballName(name, version);
-      pack(path.join(root, dir), path.join(out, tarball));
-      const integrity = integrityOf(path.join(out, tarball));
-
-      const contents = path.join(scratch, tarball);
-      mkdirSync(contents);
-      unpack(path.join(out, tarball), contents);
-      const packageDir = path.join(contents, 'package');
-      const files = existsSync(packageDir)
-        ? listFiles(packageDir).map((file) => ({ file, size: statSync(path.join(packageDir, file)).size }))
-        : [];
-      const problems = existsSync(packageDir)
-        ? tarballProblems(packageDir, { name, version, repository })
-        : ['the tarball has no package/ folder'];
+      const p = {
+        name,
+        version,
+        dir: folder,
+        tag: `${name}@${version}`,
+        tarball: tarballName(name, version),
+      };
+      p.integrity = null;
+      p.files = [];
+      p.problems = [];
+      let packed = null;
+      const file = path.join(dir, p.tarball);
+      if (!existsSync(file)) {
+        p.problems.push(`${p.tarball} is missing`);
+      } else {
+        p.integrity = integrityOf(file);
+        const contents = path.join(scratch, p.tarball);
+        mkdirSync(contents);
+        unpack(file, contents);
+        const unpacked = path.join(contents, 'package');
+        if (!existsSync(unpacked)) {
+          p.problems.push('the tarball has no package/ folder');
+        } else {
+          p.files = listFiles(unpacked).map((f) => ({
+            file: f,
+            size: lstatSync(path.join(unpacked, f)).size,
+          }));
+          p.problems.push(...tarballProblems(unpacked, { name, version, repository }));
+          if (existsSync(path.join(unpacked, 'package.json')))
+            packed = readJson(path.join(unpacked, 'package.json'));
+        }
+      }
 
       const registry = npm.view(name) ?? { versions: [], latest: null };
-      const npmIntegrity = registry.versions.includes(version)
-        ? (npm.served(name, version)?.integrity ?? null)
-        : null;
+      const onNpm = registry.versions.includes(version);
+      const npmIntegrity = onNpm ? (npm.served(name, version)?.integrity ?? null) : null;
+      const tagCommit = git.tagCommit(p.tag);
+      let provenanceCommit = null;
+      if (onNpm && !tagCommit) {
+        const named = await npm.provenanceCommit(name, version, repository);
+        if (named && git.isOnMain(named)) provenanceCommit = named;
+      }
       const decision = decide({
         name,
         version,
         ...registry,
-        integrity,
+        integrity: p.integrity,
         npmIntegrity,
-        tagCommit: git.tagCommit(tag),
+        tagCommit,
+        provenanceCommit,
         sha,
+        allowVersionJump,
       });
-      if (decision.action === 'publish' && existsSync(path.join(packageDir, 'package.json'))) {
-        problems.push(...dependencyProblems(readJson(path.join(packageDir, 'package.json')), workspaces));
-      }
-      packages.push({ name, version, dir, tag, tarball, integrity, ...decision, problems, files });
+      Object.assign(p, decision);
+      if (p.action === 'publish' && packed) p.problems.push(...dependencyProblems(packed, workspaces));
+      packages.push(p);
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-  return { sha, packages };
+  return { sha, packages: markBlocked(packages, workspaces) };
 }
 
-/** The packages a plan stops on: a failed decision, or a tarball with problems that would be published. */
-export const failuresOf = (result) =>
-  result.packages.filter((p) => p.action === 'fail' || (p.action === 'publish' && p.problems.length));
+/** Packs every publishable package into `out` (`pack` is `yarn pack` but in tests), then assesses the tarballs. */
+export async function plan({ root, out, pack, ...rest }) {
+  mkdirSync(out, { recursive: true });
+  for (const { dir, manifest } of readWorkspaces(root).filter((w) => !w.manifest.private)) {
+    pack(path.join(root, dir), path.join(out, tarballName(manifest.name, manifest.version)));
+  }
+  return assess({ root, dir: out, ...rest });
+}
 
-const todoOf = (result) => result.packages.filter((p) => p.action === 'publish' || p.action === 'tag');
+export const refusedOf = (assessed) => assessed.packages.filter((p) => p.refused);
 
-/** One line per package, the way the log and the summary say what a plan would do. */
+/** One line per package: what the release would do with it, or why it won't. */
 export function describe(p) {
+  if (p.action === 'fail') return `refused: ${p.tag}: ${p.reason}`;
+  if (p.refused) {
+    const more = p.problems.length > 1 ? ` (and ${p.problems.length - 1} more)` : '';
+    return `refused: ${p.tag}: ${p.problems[0]}${more}`;
+  }
+  if (p.blockedBy) return `blocked: ${p.tag}: it needs ${p.blockedBy}, which is refused`;
   if (p.action === 'publish')
     return `would publish ${p.tag} as "${p.distTag}" (${p.reason}), then tag ${p.tag}`;
-  if (p.action === 'tag') return `would tag ${p.tag} (${p.reason})`;
-  if (p.action === 'fail') return `stops the release: ${p.tag}: ${p.reason}`;
+  if (p.action === 'tag') return `would tag ${p.tag} at ${short(p.tagAt)} (${p.reason})`;
   return `skip ${p.tag} (${p.reason})`;
-}
-
-const kilobytes = (bytes) => `${(bytes / 1000).toFixed(1)} kB`;
-
-/** The plan as the job summary shows it. */
-export function planSummary(result, { dryRun, waits, refusals }) {
-  const lines = [`## Release plan for ${short(result.sha)}${dryRun ? ' (dry run)' : ''}`, ''];
-  lines.push('In release order, dependencies first:', '');
-  for (const p of result.packages) lines.push(`1. ${describe(p)}`);
-  lines.push('');
-  const failures = failuresOf(result);
-  for (const p of failures) {
-    for (const problem of p.problems) lines.push(`- **${p.tag}**: ${problem}`);
-    if (p.action === 'fail') lines.push(`- **${p.tag}**: ${p.reason}`);
-  }
-  for (const p of result.packages.filter((p) => !failures.includes(p))) {
-    for (const problem of p.problems) lines.push(`- ${p.tag} (not being published): ${problem}`);
-    if (p.warning) lines.push(`- ${p.warning}`);
-  }
-  if (refusals.length) lines.push(`- **Refused**: ${refusals.join('; ')}.`);
-  if (failures.length || refusals.length) lines.push('', '**Nothing will be published.**');
-  else if (!todoOf(result).length) lines.push('Nothing to release: every version is on npm and tagged.');
-  else if (waits.length) lines.push(`**Nothing will be published**: ${waits.join('; ')}.`);
-  else lines.push('**Publishing** in the order above.');
-  lines.push('', '### Tarballs', '');
-  for (const p of result.packages) {
-    const total = p.files.reduce((sum, f) => sum + f.size, 0);
-    lines.push(
-      `<details><summary><code>${p.tarball}</code>: ${p.files.length} files, ${kilobytes(total)} unpacked</summary>`,
-      '',
-      '```',
-      ...p.files.map((f) => `${String(f.size).padStart(8)}  ${f.file}`),
-      '```',
-      '',
-      '</details>',
-      '',
-    );
-  }
-  return lines.join('\n');
 }
 
 // Publishing -------------------------------------------------------------------
@@ -523,43 +632,35 @@ async function waitUntilServed(npm, { name, version }, { pollMs, timeoutMs, slee
   }
 }
 
-/** Publishes one package unless npm has it, checks what npm serves, tags it. Notes each step in `done`. */
-async function release(p, { dir, sha, npm, git, done, pollMs, timeoutMs, sleep }) {
-  const tarball = path.join(dir, p.tarball);
-  if (integrityOf(tarball) !== p.integrity)
-    throw new Error(`${p.tarball} is not the tarball the plan checked`);
-  const registry = npm.view(p.name) ?? { versions: [], latest: null };
-  if (registry.versions.includes(p.version)) {
-    done.push('was on npm already');
-  } else {
-    const again = decide({ ...p, ...registry, npmIntegrity: null, tagCommit: null, sha });
-    if (again.action !== 'publish') throw new Error(`${p.tag}: ${again.reason}`);
-    npm.publish(tarball, again.distTag);
-    done.push(`published as "${again.distTag}"`);
+/** Publishes one package, checks npm serves exactly its tarball, and tags it. Notes each step in `done`. */
+async function releaseOne(p, { dir, sha, npm, git, done, pollMs, timeoutMs, sleep }) {
+  if (p.action === 'publish') {
+    npm.publish(path.join(dir, p.tarball), p.distTag);
+    done.push(`published as "${p.distTag}"`);
+    const served = await waitUntilServed(npm, p, { pollMs, timeoutMs, sleep });
+    if (served.integrity !== p.integrity) {
+      throw new Error(`npm serves a different tarball for ${p.tag} than the one checked here`);
+    }
+    done.push('npm serves this tarball');
   }
-  const served = await waitUntilServed(npm, p, { pollMs, timeoutMs, sleep });
-  if (served.integrity !== p.integrity) {
-    throw new Error(`npm serves a different tarball for ${p.tag} than the one checked here`);
-  }
-  done.push('npm serves this tarball');
+  const commit = p.action === 'publish' ? sha : p.tagAt;
   if (git.remoteHasTag(p.tag)) {
     done.push('the tag was there already');
   } else {
-    git.tag(p.tag, sha, `${p.name} ${p.version}`);
+    git.tag(p.tag, commit, `${p.name} ${p.version}`);
     git.push(p.tag);
-    done.push(`tagged ${short(sha)}`);
+    done.push(`tagged ${short(commit)}`);
   }
 }
 
 /**
- * Publishes and tags what the plan in `dir` lists, in its order, and pushes
- * what it did onto `results` as it goes. Each package: published unless npm
- * has it already (a re-run skips what an earlier one did), then npm must serve
- * exactly the tarball checked here, then the tag, unless it exists. The first
- * thing that goes wrong stops it: the packages after, which may depend on that
- * one, wait for a re-run.
+ * Publishes and tags what `assessed` says, in its order, and pushes what it
+ * did onto `results` as it goes. Refused and blocked packages are left out.
+ * The first thing that goes wrong with npm or git stops it: the packages
+ * after, which may depend on that one, wait for a re-run.
  */
-export async function publish({
+export async function release({
+  assessed,
   dir,
   sha,
   npm,
@@ -570,28 +671,26 @@ export async function publish({
   sleep,
 }) {
   sleep ??= (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const planned = readJson(path.join(dir, 'plan.json'));
-  if (planned.sha !== sha) throw new Error(`the plan is for ${short(planned.sha)}, not ${short(sha)}`);
-  const todo = todoOf(planned);
-  // Fails before anything is published when the token doesn't work. What it
-  // answers (the account's name) is not printed.
+  const todo = assessed.packages.filter(
+    (p) => !p.refused && !p.blockedBy && (p.action === 'publish' || p.action === 'tag'),
+  );
+  // Fails before anything is published when the token doesn't work.
   if (todo.some((p) => p.action === 'publish')) npm.whoami();
   for (const [index, p] of todo.entries()) {
     const done = [];
     try {
-      await release(p, { dir, sha, npm, git, done, pollMs, timeoutMs, sleep });
+      await releaseOne(p, { dir, sha, npm, git, done, pollMs, timeoutMs, sleep });
     } catch (error) {
       results.push({ tag: p.tag, done: [...done, `stopped: ${error.message}`] });
       for (const later of todo.slice(index + 1)) results.push({ tag: later.tag, done: ['not reached'] });
       throw error;
     }
     results.push({ tag: p.tag, done });
-    console.log(`${p.tag}: ${done.join(', ')}`);
   }
   return results;
 }
 
-// The command line -------------------------------------------------------------
+// Npm and git ------------------------------------------------------------------
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options });
@@ -610,6 +709,24 @@ function check(command, args, options) {
 
 const notFound = (result) => /\bE404\b/.test(`${result.stdout}${result.stderr}`);
 
+/** The commit npm's provenance attestations say a version was built from, when it is this repository's. */
+export function provenanceCommitOf(attestations, repository) {
+  for (const attestation of attestations?.attestations ?? []) {
+    if (!String(attestation.predicateType).startsWith('https://slsa.dev/provenance/')) continue;
+    try {
+      const payload = Buffer.from(attestation.bundle.dsseEnvelope.payload, 'base64').toString('utf8');
+      const source = JSON.parse(payload).predicate?.buildDefinition?.resolvedDependencies?.[0];
+      const commit = source?.digest?.gitCommit;
+      if (source?.uri?.startsWith(`git+https://github.com/${repository}@`) && /^[0-9a-f]{40}$/.test(commit)) {
+        return commit;
+      }
+    } catch {
+      // not a statement this can read
+    }
+  }
+  return null;
+}
+
 /** The npm registry, through the npm command. */
 export const npmCli = {
   /** { versions, latest } of a package, or null when npm has never had it. */
@@ -624,14 +741,8 @@ export const npmCli = {
   },
   /** { version, integrity } of the version npm serves, or null. */
   served(name, version) {
-    const result = run('npm', [
-      'view',
-      `${name}@${version}`,
-      'version',
-      'dist.integrity',
-      '--json',
-      '--prefer-online',
-    ]);
+    const args = ['view', `${name}@${version}`, 'version', 'dist.integrity', '--json', '--prefer-online'];
+    const result = run('npm', args);
     if (result.status !== 0) {
       if (notFound(result)) return null;
       throw new Error(`npm view ${name}@${version} failed: ${result.stderr.trim().split('\n').pop()}`);
@@ -640,13 +751,26 @@ export const npmCli = {
     const data = JSON.parse(result.stdout);
     return { version: data.version, integrity: data['dist.integrity'] };
   },
+  /** The commit npm's provenance for name@version names, or null. */
+  async provenanceCommit(name, version, repository) {
+    const args = ['view', `${name}@${version}`, 'dist.attestations', '--json', '--prefer-online'];
+    const result = run('npm', args);
+    if (result.status !== 0 && !notFound(result)) {
+      throw new Error(`npm view ${name}@${version} failed: ${result.stderr.trim().split('\n').pop()}`);
+    }
+    const url = result.status === 0 && result.stdout.trim() ? JSON.parse(result.stdout).url : null;
+    if (!url) return null;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`npm's provenance for ${name}@${version}: HTTP ${response.status}`);
+    return provenanceCommitOf(await response.json(), repository);
+  },
   /** Throws unless the token works. Says nothing: npm's answer is the account's name. */
   whoami() {
     check('npm', ['whoami']);
   },
   publish(tarball, distTag) {
-    // A tarball, so no package script runs: npm gets the bytes the plan
-    // checked. Its output goes to the log, provenance links and all.
+    // A tarball, so no package script runs: npm gets the bytes checked here.
+    // Its output goes to the log, provenance links and all.
     const args = [
       'publish',
       tarball,
@@ -658,50 +782,56 @@ export const npmCli = {
       '--ignore-scripts',
     ];
     const result = run('npm', args, { stdio: 'inherit' });
-    if (result.status !== 0)
+    if (result.status !== 0) {
       throw new Error(
         `npm publish ${path.basename(tarball)} failed (exit ${result.status}); its output is above`,
       );
+    }
   },
 };
 
 /** The repository at `root`, through the git command. */
 export function gitCli(root) {
   const git = (args, options = {}) => run('git', args, { cwd: root, ...options });
+  const mainNow = () => {
+    const result = git(['rev-parse', '-q', '--verify', 'refs/remotes/origin/main']);
+    if (result.status !== 0) {
+      throw new Error(
+        'there is no origin/main here to compare with: check out with the whole history (fetch-depth: 0)',
+      );
+    }
+    return result.stdout.trim();
+  };
   return {
     head: () => check('git', ['rev-parse', 'HEAD'], { cwd: root }).trim(),
+    mainNow,
+    /** Whether the commit is main's, as this clone fetched main. */
+    isOnMain(commit) {
+      const main = mainNow();
+      return git(['merge-base', '--is-ancestor', commit, main]).status === 0;
+    },
+    message: (commit) => check('git', ['log', '-1', '--format=%B', commit], { cwd: root }),
     tagCommit(tag) {
       const result = git(['rev-parse', '-q', '--verify', `refs/tags/${tag}^{commit}`]);
       return result.status === 0 ? result.stdout.trim() : null;
     },
-    isOnMain(sha) {
-      if (git(['rev-parse', '-q', '--verify', 'refs/remotes/origin/main']).status !== 0) {
-        throw new Error(
-          'there is no origin/main here to compare with: check out with the whole history (fetch-depth: 0)',
-        );
-      }
-      return git(['merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main']).status === 0;
-    },
     remoteHasTag: (tag) =>
       check('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`], { cwd: root }).trim() !== '',
-    tag(tag, sha, message) {
+    /** An annotated tag by TAGGER, never signed: a signature would carry the key of the machine that made it. */
+    tag(tag, commit, message) {
       const env = { ...process.env, GIT_COMMITTER_NAME: TAGGER.name, GIT_COMMITTER_EMAIL: TAGGER.email };
-      check(
-        'git',
-        [
-          '-c',
-          `user.name=${TAGGER.name}`,
-          '-c',
-          `user.email=${TAGGER.email}`,
-          'tag',
-          '-a',
-          tag,
-          '-m',
-          message,
-          sha,
-        ],
-        { cwd: root, env },
-      );
+      const config = [
+        '-c',
+        `user.name=${TAGGER.name}`,
+        '-c',
+        `user.email=${TAGGER.email}`,
+        '-c',
+        'tag.gpgSign=false',
+      ];
+      check('git', [...config, 'tag', '--annotate', '--no-sign', tag, '-m', message, commit], {
+        cwd: root,
+        env,
+      });
     },
     push: (tag) => check('git', ['push', 'origin', `refs/tags/${tag}`], { cwd: root }),
   };
@@ -711,6 +841,8 @@ export function gitCli(root) {
 export const yarnPack = (packageDir, file) => check('yarn', ['pack', '--out', file], { cwd: packageDir });
 export const untar = (file, dir) => check('tar', ['-xzf', file, '-C', dir]);
 
+// The command line -------------------------------------------------------------
+
 const appendTo = (variable, text) => {
   if (process.env[variable]) appendFileSync(process.env[variable], `${text}\n`);
 };
@@ -719,75 +851,126 @@ const appendTo = (variable, text) => {
 const annotate = (level, text) =>
   console.log(`::${level}::${String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`);
 
+const kilobytes = (bytes) => `${(bytes / 1000).toFixed(1)} kB`;
+
+/** Says what was decided and done: in the log, as annotations, and in the job summary. */
+function report(assessed, verdict, { heading, nothing, dryRun = false, results = [], tarballs = false }) {
+  const lines = assessed.packages.map((p) => {
+    const result = results.find((r) => r.tag === p.tag);
+    return result ? `${p.tag}: ${result.done.join(', ')}` : describe(p);
+  });
+  for (const line of lines) console.log(line);
+  for (const p of refusedOf(assessed)) {
+    for (const problem of p.action === 'fail' ? [p.reason] : p.problems)
+      annotate('error', `${p.tag}: ${problem}`);
+  }
+  for (const p of assessed.packages) if (p.warning) annotate('warning', p.warning);
+  for (const refusal of verdict.refusals) annotate('error', `Refusing to release: ${refusal}.`);
+  const waiting = !verdict.refusals.length && verdict.waits.length;
+  if (waiting) annotate('notice', `${nothing}: ${verdict.waits.join('; ')}.`);
+
+  const summary = [`## ${heading} for ${short(assessed.sha)}${dryRun ? ' (dry run)' : ''}`, ''];
+  summary.push('In release order, dependencies first:', '', ...lines.map((line) => `1. ${line}`), '');
+  for (const p of assessed.packages) {
+    const who = p.refused ? `**${p.tag}**` : `${p.tag} (not being published)`;
+    for (const problem of p.problems) summary.push(`- ${who}: ${problem}`);
+    if (p.warning) summary.push(`- ${p.warning}`);
+  }
+  if (verdict.refusals.length) summary.push(`- **Refused**: ${verdict.refusals.join('; ')}.`);
+  if (waiting) summary.push('', `**${nothing}**: ${verdict.waits.join('; ')}.`);
+  if (tarballs) {
+    summary.push(
+      '',
+      "Publishing also needs the npm environment's NPM_TOKEN secret, which only the publish job sees.",
+    );
+    summary.push('', '### Tarballs', '');
+    for (const p of assessed.packages) {
+      const total = p.files.reduce((sum, f) => sum + f.size, 0);
+      summary.push(
+        `<details><summary><code>${p.tarball}</code>: ${p.files.length} files, ${kilobytes(total)} unpacked</summary>`,
+        '',
+        '```',
+        ...p.files.map((f) => `${String(f.size).padStart(8)}  ${f.file}`),
+        '```',
+        '',
+        '</details>',
+        '',
+      );
+    }
+  }
+  if (process.env.GITHUB_STEP_SUMMARY) appendTo('GITHUB_STEP_SUMMARY', summary.join('\n'));
+  else console.log(`\n${summary.join('\n')}`);
+}
+
 async function main([command, ...args]) {
   const option = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const git = gitCli(root);
-  const sha = process.env.RELEASE_SHA || git.head();
   const env = process.env;
+  const git = gitCli(root);
+  const head = git.head();
+  const sha = env.RELEASE_SHA || head;
+  const mainHead = env.RELEASE_MAIN_HEAD || head;
+  const repository = env.GITHUB_REPOSITORY || 'catchdotdev/js';
+  const allowVersionJump = env.RELEASE_ALLOW_VERSION_JUMP === 'true';
+  const repoPrivate = env.REPOSITORY_PRIVATE !== 'false';
+  const where = () => {
+    const mainNow = git.mainNow();
+    return {
+      onMain: git.isOnMain(sha),
+      mainNow,
+      mainNowSkipsCi: mainNow !== sha && SKIP_CI.test(git.message(mainNow)),
+    };
+  };
+  const common = { sha, repository, npm: npmCli, git, unpack: untar, allowVersionJump };
 
   if (command === 'plan') {
-    const out = path.resolve(option('--out') ?? 'release');
-    const repository = env.GITHUB_REPOSITORY || 'catchdotdev/js';
-    const result = plan({ root, out, sha, repository, npm: npmCli, git, pack: yarnPack, unpack: untar });
-    writeFileSync(path.join(out, 'plan.json'), `${JSON.stringify(result, null, 2)}\n`);
+    if (head !== sha)
+      throw new Error(`this checkout is ${short(head)}, not ${short(sha)}, the commit to release`);
     const dryRun = env.RELEASE_DRY_RUN !== 'false';
-    const todo = todoOf(result).length;
-    const verdict = gate({
-      todo,
+    const out = path.resolve(option('--out') ?? 'release');
+    const assessed = await plan({ root, out, pack: yarnPack, ...common });
+    const saved = { sha, packages: assessed.packages.map(({ files, ...p }) => p) };
+    writeFileSync(path.join(out, 'plan.json'), `${JSON.stringify(saved, null, 2)}\n`);
+    const verdict = gate({ dryRun, sha, mainHead, ...where(), repoPrivate });
+    report(assessed, verdict, {
+      heading: 'Release plan',
+      nothing: 'Nothing will be published',
       dryRun,
-      onMain: git.isOnMain(sha),
-      sha,
-      mainHead: env.RELEASE_MAIN_HEAD || null,
-      tokenSet: env.NPM_TOKEN_SET === 'true',
-      repoPrivate: env.REPOSITORY_PRIVATE !== 'false',
+      tarballs: true,
     });
-    for (const p of result.packages) console.log(describe(p));
-    const failures = failuresOf(result);
-    for (const p of failures) {
-      for (const problem of [...p.problems, ...(p.action === 'fail' ? [p.reason] : [])]) {
-        annotate('error', `${p.tag}: ${problem}`);
-      }
-    }
-    for (const p of result.packages) if (p.warning) annotate('warning', p.warning);
-    for (const refusal of verdict.refusals) annotate('error', `Refusing to release: ${refusal}.`);
-    if (!failures.length && !verdict.refusals.length && todo && verdict.waits.length) {
-      annotate(dryRun ? 'notice' : 'warning', `Nothing was published: ${verdict.waits.join('; ')}.`);
-    }
-    const summary = planSummary(result, { dryRun, ...verdict });
-    if (env.GITHUB_STEP_SUMMARY) appendTo('GITHUB_STEP_SUMMARY', summary);
-    else console.log(`\n${summary}`);
-    const publishing = verdict.publish && !failures.length;
-    appendTo('GITHUB_OUTPUT', `sha=${sha}\ntodo=${todo}\npublish=${publishing}`);
-    if (failures.length || verdict.refusals.length) process.exitCode = 1;
+    // The publish job runs only for a real run of a public repository, and
+    // fails there for a refused package. Otherwise, this job says so.
+    const publishJobRuns = !dryRun && !repoPrivate;
+    if (verdict.refusals.length || (!publishJobRuns && refusedOf(assessed).length)) process.exitCode = 1;
     return;
   }
 
   if (command === 'publish') {
+    if (env.GITHUB_ACTIONS !== 'true') throw new Error('publish runs in the Release workflow only');
+    if (head !== mainHead) throw new Error(`this checkout is ${short(head)}, not ${short(mainHead)}`);
+    const dir = path.resolve(option('--dir') ?? 'release');
+    const assessed = await assess({ root, dir, ...common });
+    const verdict = gate({
+      dryRun: false,
+      sha,
+      mainHead,
+      ...where(),
+      repoPrivate,
+      tokenSet: Boolean(env.NODE_AUTH_TOKEN),
+    });
+    const planFile = path.join(dir, 'plan.json');
+    const plannedSha = existsSync(planFile) ? readJson(planFile).sha : null;
+    if (plannedSha !== sha)
+      verdict.refusals.push(`the tarballs come from a plan of ${short(plannedSha)}, not ${short(sha)}`);
     const results = [];
     try {
-      await publish({ dir: path.resolve(option('--dir') ?? 'release'), sha, npm: npmCli, git, results });
+      if (!verdict.refusals.length && !verdict.waits.length) {
+        await release({ assessed, dir, sha, npm: npmCli, git, results });
+      }
     } finally {
-      const rows = results.map((r) => `| \`${r.tag}\` | ${r.done.join(', ')} |`);
-      const stopped = results.some(
-        (r) => r.done.at(-1) === 'not reached' || r.done.at(-1).startsWith('stopped'),
-      );
-      const after = stopped
-        ? ['', 'Re-run the failed jobs once the cause is fixed: what npm has is skipped.']
-        : [];
-      appendTo(
-        'GITHUB_STEP_SUMMARY',
-        [
-          `## Released from ${short(sha)}`,
-          '',
-          '| Package | Result |',
-          '|---|---|',
-          ...rows,
-          ...after,
-          '',
-        ].join('\n'),
-      );
+      report(assessed, verdict, { heading: 'Release', nothing: 'Nothing was published', results });
     }
+    if (verdict.refusals.length || refusedOf(assessed).length) process.exitCode = 1;
     return;
   }
 

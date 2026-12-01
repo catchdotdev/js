@@ -2,7 +2,18 @@
 // them after the build: node --test scripts/release.test.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -12,12 +23,14 @@ import {
   decide,
   dependencyProblems,
   describe as describePlanned,
-  failuresOf,
   gate,
   integrityOf,
   manifestProblems,
+  markBlocked,
   plan,
-  publish,
+  provenanceCommitOf,
+  refusedOf,
+  release,
   releaseOrder,
   sourceMapProblems,
   tarballProblems,
@@ -60,7 +73,7 @@ const manifest = (name, version, more = {}) => ({
   ...more,
 });
 
-/** An unpacked tarball that passes every check. */
+/** An unpacked tarball (or a package folder) that passes every check. */
 const goodTarball = (more = {}) => ({
   'package.json': manifest('@catch.dev/core', '1.0.5'),
   LICENSE: 'Apache License 2.0',
@@ -80,6 +93,7 @@ const decision = (more) =>
     integrity: 'sha512-this',
     npmIntegrity: null,
     tagCommit: null,
+    provenanceCommit: null,
     sha: SHA,
     ...more,
   });
@@ -124,18 +138,38 @@ test('a version npm does not have is published, under latest', () => {
   });
 });
 
-test('a version npm has is skipped', () => {
-  const result = decision({ versions: ['1.0.4', '1.0.5'], latest: '1.0.5', tagCommit: SHA });
-  assert.equal(result.action, 'skip');
-  assert.equal(result.warning, undefined);
+test('a version npm has is skipped, and a change made to it without a version bump is pointed out', () => {
+  const same = decision({
+    versions: ['1.0.4', '1.0.5'],
+    latest: '1.0.5',
+    tagCommit: SHA,
+    npmIntegrity: 'sha512-this',
+  });
+  assert.equal(same.action, 'skip');
+  assert.equal(same.warning, undefined);
+  const changed = decision({
+    versions: ['1.0.5'],
+    latest: '1.0.5',
+    tagCommit: SHA,
+    npmIntegrity: 'sha512-other',
+  });
+  assert.equal(changed.action, 'skip');
+  assert.match(changed.warning, /has changed since npm got it, and its version hasn't/);
 });
 
-test('a version lower than the newest on npm stops the release', () => {
-  const result = decision({ version: '1.0.4', versions: ['1.0.5'], latest: '1.0.5' });
-  assert.equal(result.action, 'fail');
-  assert.match(result.reason, /1\.0\.4 is lower than 1\.0\.5, the newest on npm/);
+test('a version lower than the newest release on npm is refused; a fix still goes out while a newer prerelease is there', () => {
+  const lower = decision({ version: '1.0.4', versions: ['1.0.5'], latest: '1.0.5' });
+  assert.equal(lower.action, 'fail');
+  assert.match(lower.reason, /1\.0\.4 is not above 1\.0\.5, the newest release on npm/);
   // The newest counts whatever its dist-tag: here latest was moved back.
   assert.equal(decision({ version: '1.0.6', versions: ['1.0.5', '2.0.0'], latest: '1.0.5' }).action, 'fail');
+  const fix = decision({ version: '1.0.6', versions: ['1.0.5', '1.1.0-beta.0'], latest: '1.0.5' });
+  assert.deepEqual([fix.action, fix.distTag], ['publish', 'latest']);
+  // A prerelease goes above every version, prereleases included.
+  assert.match(
+    decision({ version: '1.1.0-beta.0', versions: ['1.0.5', '1.1.0-beta.1'] }).reason,
+    /newest version/,
+  );
 });
 
 test('latest never moves down, and a prerelease goes out under next', () => {
@@ -157,15 +191,36 @@ test('latest never moves down, and a prerelease goes out under next', () => {
   );
 });
 
-test("a version on npm without its tag is tagged, only when npm serves this commit's tarball", () => {
-  const same = decision({ versions: ['1.0.5'], latest: '1.0.5', npmIntegrity: 'sha512-this' });
-  assert.equal(same.action, 'tag');
-  const other = decision({ versions: ['1.0.5'], latest: '1.0.5', npmIntegrity: 'sha512-other' });
-  assert.equal(other.action, 'skip');
-  assert.match(other.warning, /Tag the commit it was published from by hand/);
+test('after its first release, a package goes out only at the next patch, minor or major, unless asked by hand', () => {
+  for (const version of ['1.0.6', '1.1.0', '2.0.0', '1.1.0-beta.0', '2.0.0-rc.1']) {
+    assert.equal(decision({ version, versions: ['1.0.5'], latest: '1.0.5' }).action, 'publish', version);
+  }
+  for (const version of ['1.0.7', '1.1.1', '1.2.0', '3.0.0', '1.0.50']) {
+    const result = decision({ version, versions: ['1.0.5'], latest: '1.0.5' });
+    assert.equal(result.action, 'fail', version);
+    assert.match(
+      result.reason,
+      /skips versions: after 1\.0\.5 come 1\.0\.6, 1\.1\.0, 2\.0\.0\. .*allow_version_jump/,
+    );
+  }
+  const asked = decision({ version: '1.0.7', versions: ['1.0.5'], latest: '1.0.5', allowVersionJump: true });
+  assert.equal(asked.action, 'publish');
+  assert.match(asked.warning, /released anyway, as allow_version_jump asked/);
+  // A first release goes out at the version it has, prereleases on npm or not.
+  assert.equal(decision({ version: '1.0.20', versions: [] }).action, 'publish');
+  assert.equal(decision({ version: '3.0.0', versions: ['1.0.0-beta.0'] }).action, 'publish');
 });
 
-test("a tag that marks another commit stops the release of a version npm doesn't have", () => {
+test("a version on npm without its tag is tagged at the commit npm's provenance names", () => {
+  const tagged = decision({ versions: ['1.0.5'], latest: '1.0.5', provenanceCommit: OTHER });
+  assert.equal(tagged.action, 'tag');
+  assert.equal(tagged.tagAt, OTHER);
+  const unnamed = decision({ versions: ['1.0.5'], latest: '1.0.5' });
+  assert.equal(unnamed.action, 'skip');
+  assert.match(unnamed.warning, /tag it by hand/);
+});
+
+test("a tag that marks another commit refuses a version npm doesn't have", () => {
   const result = decision({ versions: ['1.0.4'], tagCommit: OTHER });
   assert.equal(result.action, 'fail');
   assert.match(result.reason, /already marks bbbbbbb/);
@@ -173,7 +228,38 @@ test("a tag that marks another commit stops the release of a version npm doesn't
   assert.equal(decision({ versions: ['1.0.4'], tagCommit: SHA }).action, 'publish');
 });
 
-// Order and dependencies -------------------------------------------------------
+test("provenanceCommitOf reads the source commit of npm's SLSA statement, for this repository only", () => {
+  const attestations = (uri, gitCommit) => ({
+    attestations: [
+      { predicateType: 'https://github.com/npm/attestation/tree/main/specs/publish/v0.1', bundle: {} },
+      {
+        predicateType: 'https://slsa.dev/provenance/v1',
+        bundle: {
+          dsseEnvelope: {
+            payload: Buffer.from(
+              JSON.stringify({
+                predicate: { buildDefinition: { resolvedDependencies: [{ uri, digest: { gitCommit } }] } },
+              }),
+            ).toString('base64'),
+          },
+        },
+      },
+    ],
+  });
+  const ours = 'git+https://github.com/catchdotdev/js@refs/heads/main';
+  assert.equal(provenanceCommitOf(attestations(ours, SHA), 'catchdotdev/js'), SHA);
+  assert.equal(
+    provenanceCommitOf(
+      attestations('git+https://github.com/someone/js@refs/heads/main', SHA),
+      'catchdotdev/js',
+    ),
+    null,
+  );
+  assert.equal(provenanceCommitOf(attestations(ours, 'not-a-commit'), 'catchdotdev/js'), null);
+  assert.equal(provenanceCommitOf({}, 'catchdotdev/js'), null);
+});
+
+// Order, ranges and what a refusal holds back ---------------------------------
 
 const pkg = (name, version, deps = {}, field = 'dependencies') => ({
   dir: `packages/${name}`,
@@ -188,30 +274,34 @@ test('dependencies come first: core, then react, then next', () => {
   });
   const react = pkg('@catch.dev/react', '0.0.5', { '@catch.dev/core': '^1.0.5' });
   const core = pkg('@catch.dev/core', '1.0.5');
-  // A devDependency counts too: the bundle of browser-script is built from core.
-  const script = pkg(
-    '@catch.dev/browser-script',
-    '1.0.20',
-    { '@catch.dev/core': 'workspace:*' },
-    'devDependencies',
-  );
   const feedback = pkg('@catch.dev/feedback', '0.1.0');
   for (const input of [
-    [next, react, core, script, feedback],
-    [feedback, script, core, react, next],
-    [react, next, feedback, core, script],
+    [next, react, core, feedback],
+    [feedback, core, react, next],
+    [react, next, feedback, core],
   ]) {
     assert.deepEqual(
       releaseOrder(input).map((p) => p.manifest.name),
-      [
-        '@catch.dev/core',
-        '@catch.dev/browser-script',
-        '@catch.dev/feedback',
-        '@catch.dev/react',
-        '@catch.dev/next',
-      ],
+      ['@catch.dev/core', '@catch.dev/feedback', '@catch.dev/react', '@catch.dev/next'],
     );
   }
+});
+
+test('every dependency field orders: peer, optional and development dependencies too', () => {
+  // Named so that, without those edges, each would go before what it needs.
+  const core = pkg('@catch.dev/z-core', '1.0.0');
+  const peer = pkg('@catch.dev/a-peer', '1.0.0', { '@catch.dev/z-core': '^1.0.0' }, 'peerDependencies');
+  const optional = pkg(
+    '@catch.dev/b-optional',
+    '1.0.0',
+    { '@catch.dev/z-core': '^1.0.0' },
+    'optionalDependencies',
+  );
+  const dev = pkg('@catch.dev/c-dev', '1.0.0', { '@catch.dev/z-core': 'workspace:*' }, 'devDependencies');
+  assert.deepEqual(
+    releaseOrder([peer, optional, dev, core]).map((p) => p.manifest.name),
+    ['@catch.dev/z-core', '@catch.dev/a-peer', '@catch.dev/b-optional', '@catch.dev/c-dev'],
+  );
 });
 
 test('packages that depend on each other in a circle stop the release', () => {
@@ -223,31 +313,66 @@ test('packages that depend on each other in a circle stop the release', () => {
   );
 });
 
-test('a package asks for the others at their version in this commit', () => {
+test('a package asks for the others at their version in this commit, in every field an app installs', () => {
   const workspaces = [
     pkg('@catch.dev/core', '1.0.6'),
     { dir: 'packages/t', manifest: { name: '@catch.dev/t', version: '1.0.0', private: true } },
   ];
-  assert.deepEqual(
-    dependencyProblems({ dependencies: { '@catch.dev/core': '^1.0.6', react: '^18' } }, workspaces),
-    [],
-  );
-  assert.deepEqual(dependencyProblems({ dependencies: { '@catch.dev/core': '1.0.6' } }, workspaces), []);
+  const problems = (field, range) =>
+    dependencyProblems({ [field]: { '@catch.dev/core': range } }, workspaces);
+  for (const range of ['^1.0.6', '~1.0.6', '1.0.6'])
+    assert.deepEqual(problems('dependencies', range), [], range);
+  assert.deepEqual(dependencyProblems({ dependencies: { react: '^18' } }, workspaces), []);
   // ^1.0.5 would let an app pair it with core 1.0.5, which it was never tested with.
-  assert.match(
-    dependencyProblems({ dependencies: { '@catch.dev/core': '^1.0.5' } }, workspaces)[0],
-    /ask for "\^1\.0\.6"/,
-  );
-  assert.match(
-    dependencyProblems({ peerDependencies: { '@catch.dev/core': '>=1.0.0' } }, workspaces)[0],
-    /peerDependencies asks for/,
-  );
+  assert.match(problems('dependencies', '^1.0.5')[0], /ask for "\^1\.0\.6"/);
+  assert.match(problems('optionalDependencies', '^1.0.5')[0], /optionalDependencies asks for/);
+  assert.match(problems('peerDependencies', '>=1.0.0')[0], /peerDependencies asks for/);
+  // A range that admits older versions, even one that starts at this one.
+  for (const range of ['>=1.0.6', '<=1.0.6', '*'])
+    assert.equal(problems('dependencies', range).length, 1, range);
   assert.match(
     dependencyProblems({ dependencies: { '@catch.dev/t': '1.0.0' } }, workspaces)[0],
     /private and never published/,
   );
   // Development dependencies don't reach apps.
-  assert.deepEqual(dependencyProblems({ devDependencies: { '@catch.dev/core': '1.0.0' } }, workspaces), []);
+  assert.deepEqual(problems('devDependencies', '1.0.0'), []);
+});
+
+test('a refused package holds back what needs it, through other packages too, and nothing else', () => {
+  const workspaces = [
+    pkg('@catch.dev/core', '1.0.6'),
+    pkg('@catch.dev/react', '0.0.5', { '@catch.dev/core': '^1.0.6' }),
+    pkg('@catch.dev/next', '1.0.9', { '@catch.dev/react': '^0.0.5' }),
+    pkg('@catch.dev/feedback', '0.1.1'),
+    pkg('@catch.dev/nest', '1.0.13', { '@catch.dev/core': '^1.0.6' }),
+  ];
+  const packages = markBlocked(
+    [
+      { name: '@catch.dev/core', action: 'fail', problems: [] },
+      { name: '@catch.dev/feedback', action: 'publish', problems: [] },
+      { name: '@catch.dev/nest', action: 'tag', problems: [] },
+      { name: '@catch.dev/react', action: 'skip', problems: [] },
+      { name: '@catch.dev/next', action: 'publish', problems: [] },
+    ],
+    workspaces,
+  );
+  const state = Object.fromEntries(
+    packages.map((p) => [p.name.split('/')[1], [p.refused, p.blockedBy ?? null]]),
+  );
+  assert.deepEqual(state, {
+    core: [true, null],
+    feedback: [false, null],
+    // Tagging a version npm already has needs nothing new from core.
+    nest: [false, null],
+    react: [false, null],
+    next: [false, '@catch.dev/core'],
+  });
+  // A package that would be published with problems is refused as well.
+  const withProblems = markBlocked(
+    [{ name: '@catch.dev/core', action: 'publish', problems: ['LICENSE is missing'] }],
+    workspaces,
+  );
+  assert.equal(withProblems[0].refused, true);
 });
 
 // Tarballs -------------------------------------------------------------------
@@ -256,7 +381,7 @@ test('a good tarball passes', (t) => {
   assert.deepEqual(tarballProblems(write(scratch(t), goodTarball()), expected), []);
 });
 
-test('a workspace: range left in a packed package.json stops the release', (t) => {
+test('a workspace: range left in a packed package.json is refused', (t) => {
   const packed = manifest('@catch.dev/browser-script', '1.0.20', {
     devDependencies: { '@catch.dev/core': 'workspace:*' },
   });
@@ -284,6 +409,7 @@ test('a tarball must hold LICENSE, README and dist, every entry point, and nothi
       'package.json': manifest('@catch.dev/core', '1.0.5', {
         types: './dist/index.d.ts',
         exports: { '.': { import: './dist/index.js', require: './dist/cjs/index.js' } },
+        bin: { catch: './dist/cli.js' },
       }),
       '.env': 'KEY=1',
       'lib/index.ts': '',
@@ -291,14 +417,26 @@ test('a tarball must hold LICENSE, README and dist, every entry point, and nothi
   );
   rmSync(path.join(dir, 'LICENSE'));
   const problems = tarballProblems(dir, expected);
-  assert.ok(problems.includes('LICENSE is missing'), problems.join('\n'));
-  assert.ok(problems.includes('dist/index.d.ts is named in package.json and missing'), problems.join('\n'));
-  assert.ok(problems.includes('dist/cjs/index.js is named in package.json and missing'), problems.join('\n'));
+  for (const expectedProblem of [
+    'LICENSE is missing',
+    'dist/index.d.ts is named in package.json and missing',
+    'dist/cjs/index.js is named in package.json and missing',
+    'dist/cli.js is named in package.json and missing',
+  ]) {
+    assert.ok(problems.includes(expectedProblem), `${expectedProblem}\n${problems.join('\n')}`);
+  }
   assert.ok(
     problems.some((p) => /not \.env, lib\/index\.ts$/.test(p)),
     problems.join('\n'),
   );
-
+  for (const paper of ['README.md', 'dist/index.js']) {
+    const missing = write(scratch(t), goodTarball());
+    rmSync(path.join(missing, paper));
+    assert.ok(
+      tarballProblems(missing, expected).some((p) => p.includes(paper)),
+      paper,
+    );
+  }
   const empty = write(scratch(t), {
     'package.json': manifest('@catch.dev/core', '1.0.5'),
     LICENSE: 'x',
@@ -307,7 +445,57 @@ test('a tarball must hold LICENSE, README and dist, every entry point, and nothi
   assert.ok(tarballProblems(empty, expected).includes('dist/ is missing'));
 });
 
-test('source maps name their sources by relative paths only', (t) => {
+test('a tarball holds only plain files: a link would have the checks read outside it', (t) => {
+  const dir = write(scratch(t), goodTarball());
+  symlinkSync(path.join(dir, 'LICENSE'), path.join(dir, 'dist', 'link.js'));
+  assert.deepEqual(tarballProblems(dir, expected), ['dist/link.js: not a plain file']);
+});
+
+test('dist/ holds only code, declarations, source maps and the CommonJS package.json', (t) => {
+  const allowed = {
+    'dist/a.js': '',
+    'dist/b.cjs': '',
+    'dist/c.mjs': '',
+    'dist/d.d.ts': '',
+    'dist/d.d.ts.map': '{"version":3,"sources":[]}',
+    'dist/cjs/package.json': '{ "type": "commonjs" }',
+    'dist/deep/er/e.js': '',
+  };
+  assert.deepEqual(tarballProblems(write(scratch(t), goodTarball(allowed)), expected), []);
+  for (const file of [
+    'dist/.env',
+    'dist/.npmrc',
+    'dist/notes.txt',
+    'dist/index.ts',
+    'dist/other/package.json',
+    'dist/.hidden/a.js',
+    'dist/a.test.js',
+    'dist/a.spec.d.ts',
+    'dist/__tests__/a.js',
+  ]) {
+    const problems = tarballProblems(write(scratch(t), goodTarball({ [file]: '' })), expected);
+    assert.equal(problems.length, 1, `${file}: ${problems.join('; ')}`);
+    assert.ok(problems[0].startsWith(`${file}: `), problems[0]);
+  }
+});
+
+test('a package may not run scripts on install, nor be published to another registry', () => {
+  const problems = (more) => manifestProblems(manifest('@catch.dev/core', '1.0.5', more), expected);
+  for (const script of ['preinstall', 'install', 'postinstall']) {
+    assert.deepEqual(problems({ scripts: { [script]: 'node x.js', build: 'rollup -c' } }), [
+      `package.json: scripts.${script} would run on every install of the package`,
+    ]);
+  }
+  assert.deepEqual(problems({ scripts: { build: 'rollup -c', prepublishOnly: 'npm run build' } }), []);
+  for (const registry of ['https://registry.npmjs.org', 'https://registry.npmjs.org/']) {
+    assert.deepEqual(problems({ publishConfig: { access: 'public', registry } }), [], registry);
+  }
+  assert.deepEqual(problems({ publishConfig: { registry: 'https://npm.example.com/' } }), [
+    'package.json: publishConfig.registry is not https://registry.npmjs.org',
+  ]);
+});
+
+test('source maps name their sources by relative paths only, and must be JSON', (t) => {
   assert.deepEqual(sourceMapProblems('a.js.map', { sources: ['../lib/a.ts', '../../lib/b.ts'] }), []);
   for (const map of [
     { sources: ['/home/runner/work/js/js/packages/core/lib/a.ts'] },
@@ -328,14 +516,18 @@ test('source maps name their sources by relative paths only', (t) => {
     }),
   );
   assert.deepEqual(tarballProblems(dir, expected), ['dist/index.js: it names a source by an absolute path']);
+  const broken = write(scratch(t), goodTarball({ 'dist/index.js.map': 'not json' }));
+  assert.deepEqual(tarballProblems(broken, expected), ["dist/index.js.map: a source map that isn't JSON"]);
 });
 
-test("no email address but catch.dev's, and no home folder, in any file; the messages don't repeat them", (t) => {
+test("no address but catch.dev's, no home folder and no GitHub owner but catchdotdev, in any file; the messages don't repeat them", (t) => {
   const allowed =
-    'support@catch.dev me@catch.dev a@mail.catch.dev you@example.com placeholder: "you@email.com" @catch.dev/core@1.0.5 react@18.3.1';
+    'support@catch.dev me@catch.dev a@mail.catch.dev you@example.com placeholder: "you@email.com" ' +
+    '@catch.dev/core@1.0.5 react@18.3.1 https://github.com/catchdotdev/js git+https://github.com/CatchDotDev/js.git';
   assert.deepEqual(textProblems('README.md', allowed), []);
   const text =
-    'line one\nAsk jane@mail.test\nbuilt in /Users/jane/src and /home/runner/work\nor C:\\Users\\jane\\src and file:///home/jane/x\n';
+    'line one\nAsk jane@mail.test\nbuilt in /Users/jane/src and /home/runner/work\n' +
+    'or C:\\Users\\jane\\src and file:///home/jane/x\nsee https://github.com/someone/js\n';
   const problems = textProblems('dist/index.js', text);
   assert.deepEqual(problems, [
     "dist/index.js:2: an email address that is not catch.dev's",
@@ -344,14 +536,26 @@ test("no email address but catch.dev's, and no home folder, in any file; the mes
     "dist/index.js:4: a path inside someone's home folder",
     "dist/index.js:4: a path inside someone's home folder",
   ]);
-  assert.doesNotMatch(problems.join('\n'), /jane|mail\.test|runner/);
+  assert.doesNotMatch(problems.join('\n'), /jane|mail\.test|runner|github\.com\/someone/);
+  for (const address of [
+    'https://github.com/someone/js',
+    'git@github.com:someone/js.git',
+    'https://raw.githubusercontent.com/someone/js/main/x',
+    'https://gist.github.com/someone/abc',
+  ]) {
+    assert.deepEqual(
+      textProblems('README.md', `see ${address}`),
+      ['README.md:1: a GitHub address outside catchdotdev'],
+      address,
+    );
+  }
   // URLs that happen to contain /home/ are not folders.
   assert.deepEqual(
     textProblems('README.md', 'See https://example.com/home/page and https://catch.dev/Users/x.'),
     [],
   );
-  // Found in a tarball's source map, too.
-  const dir = write(
+  // Found in a tarball's source map, and in its package.json, too.
+  const inMap = write(
     scratch(t),
     goodTarball({
       'dist/index.js.map': {
@@ -361,9 +565,21 @@ test("no email address but catch.dev's, and no home folder, in any file; the mes
       },
     }),
   );
-  const found = tarballProblems(dir, expected);
+  const found = tarballProblems(inMap, expected);
   assert.equal(found.length, 1, found.join('\n'));
   assert.match(found[0], /^dist\/index\.js\.map:\d+: an email address that is not catch\.dev's$/);
+  const inManifest = write(
+    scratch(t),
+    goodTarball({
+      'package.json': manifest('@catch.dev/core', '1.0.5', {
+        funding: 'https://github.com/sponsors/someone',
+      }),
+    }),
+  );
+  assert.match(
+    tarballProblems(inManifest, expected).join('\n'),
+    /package\.json:\d+: a GitHub address outside catchdotdev/,
+  );
 });
 
 test('package.json names catch.dev, and this repository for the provenance', () => {
@@ -377,11 +593,20 @@ test('package.json names catch.dev, and this repository for the provenance', () 
   assert.deepEqual(problems({ contributors: ['Jane Doe'] }), [
     'package.json: contributors names someone other than catch.dev',
   ]);
+  assert.deepEqual(problems({ maintainers: [{ name: 'Jane Doe' }] }), [
+    'package.json: maintainers names someone other than catch.dev',
+  ]);
+  assert.deepEqual(problems({ maintainers: ['catch.dev'] }), []);
   assert.match(
-    problems({ repository: { url: 'git+https://github.com/someone/js.git' } })[0],
+    problems({ repository: { url: 'git+https://github.com/catchdotdev/other.git' } })[0],
     /repository is not https:\/\/github\.com\/catchdotdev\/js/,
   );
   assert.match(problems({ homepage: 'https://someone.example.com' })[0], /homepage points outside/);
+  assert.match(problems({ bugs: { url: 'https://issues.example.com/js' } })[0], /bugs points outside/);
+  assert.deepEqual(
+    problems({ homepage: 'https://catch.dev/docs', bugs: 'https://github.com/catchdotdev/js/issues' }),
+    [],
+  );
   assert.match(
     problems({ version: '1.0.6' })[0],
     /is for @catch\.dev\/core@1\.0\.6, not @catch\.dev\/core@1\.0\.5/,
@@ -391,43 +616,48 @@ test('package.json names catch.dev, and this repository for the provenance', () 
 // Whether to publish -----------------------------------------------------------
 
 const ready = {
-  todo: 7,
   dryRun: false,
-  onMain: true,
   sha: SHA,
   mainHead: SHA,
-  tokenSet: true,
+  onMain: true,
+  mainNow: SHA,
+  mainNowSkipsCi: false,
   repoPrivate: false,
+  tokenSet: true,
 };
 
-test('publishing waits, without failing, for the token, a public repository and the newest main', () => {
-  assert.deepEqual(gate(ready), { publish: true, refusals: [], waits: [] });
-  assert.deepEqual(gate({ ...ready, tokenSet: false }), {
-    publish: false,
-    refusals: [],
-    waits: ['the NPM_TOKEN secret is not set'],
-  });
+test('publishing waits, without failing, for the token, a public repository and the commit main is at', () => {
+  assert.deepEqual(gate(ready), { refusals: [], waits: [] });
+  assert.deepEqual(gate({ ...ready, tokenSet: false }).waits, [
+    'the npm environment has no NPM_TOKEN secret',
+  ]);
+  // The plan job can't see the token, and says nothing about it here.
+  assert.deepEqual(gate({ ...ready, tokenSet: undefined }).waits, []);
   assert.match(
     gate({ ...ready, repoPrivate: true }).waits[0],
     /npm takes provenance only from public repositories/,
   );
-  assert.match(gate({ ...ready, mainHead: OTHER }).waits[0], /main has moved on to bbbbbbb/);
-  assert.deepEqual(gate({ ...ready, todo: 0 }), { publish: false, refusals: [], waits: [] });
+  // The workflow runs for a newer commit than the one CI passed on.
+  assert.deepEqual(gate({ ...ready, mainHead: OTHER }).waits, [
+    'main has moved on to bbbbbbb, and its own CI run releases it',
+  ]);
+  // A re-run keeps its first run's commits; main is where it is now.
+  assert.deepEqual(gate({ ...ready, mainNow: OTHER }).waits, [
+    'main has moved on to bbbbbbb, and its own CI run releases it',
+  ]);
+  assert.deepEqual(gate({ ...ready, mainNow: OTHER, mainNowSkipsCi: true }).waits, [
+    'main has moved on to bbbbbbb, which skipped CI: the next push to main releases',
+  ]);
 });
 
 test("a real run refuses a commit that isn't on main; a dry run says so and goes on", () => {
-  assert.deepEqual(gate({ ...ready, onMain: false }), {
-    publish: false,
-    refusals: ['aaaaaaa is not on main'],
-    waits: [],
-  });
+  assert.deepEqual(gate({ ...ready, onMain: false }), { refusals: ['aaaaaaa is not on main'], waits: [] });
   const dry = gate({ ...ready, dryRun: true, onMain: false });
   assert.deepEqual(dry.refusals, []);
   assert.deepEqual(dry.waits, [
     'this is a dry run',
     'aaaaaaa is not on main, and a real run would refuse it',
   ]);
-  assert.equal(dry.publish, false);
 });
 
 // Planning, with a stand-in for yarn pack and the registry ----------------------
@@ -444,10 +674,20 @@ function fakeRepository(t, packages) {
       cpSync(readFileSync(file, 'utf8'), path.join(into, 'package'), { recursive: true }),
   };
 }
-const noTags = { tagCommit: () => null };
-const nothingOnNpm = { view: () => null, served: () => null };
+const onlyMain = { tagCommit: () => null, isOnMain: () => true };
+const nothingOnNpm = { view: () => null, served: () => null, provenanceCommit: async () => null };
+const planIn = (t, repo, more = {}) =>
+  plan({
+    ...repo,
+    out: path.join(scratch(t), 'out'),
+    sha: SHA,
+    repository: 'catchdotdev/js',
+    npm: nothingOnNpm,
+    git: onlyMain,
+    ...more,
+  });
 
-test('the plan publishes what npm lacks in dependency order, and stops on a workspace: range a pack left', (t) => {
+test('the plan packs every package and would publish what npm lacks, dependencies first', async (t) => {
   const repo = fakeRepository(t, {
     react: goodTarball({
       'package.json': manifest('@catch.dev/react', '0.0.5', {
@@ -465,23 +705,46 @@ test('the plan publishes what npm lacks in dependency order, and stops on a work
     },
   });
   const out = path.join(scratch(t), 'out');
-  const result = plan({
+  const result = await plan({
     ...repo,
     out,
     sha: SHA,
     repository: 'catchdotdev/js',
     npm: nothingOnNpm,
-    git: noTags,
+    git: onlyMain,
   });
   assert.deepEqual(result.packages.map(describePlanned), [
     'would publish @catch.dev/core@1.0.5 as "latest" (not on npm yet), then tag @catch.dev/core@1.0.5',
     'would publish @catch.dev/react@0.0.5 as "latest" (not on npm yet), then tag @catch.dev/react@0.0.5',
   ]);
-  assert.deepEqual(failuresOf(result), []);
+  assert.deepEqual(refusedOf(result), []);
   assert.ok(existsSync(path.join(out, 'catch.dev-core-1.0.5.tgz')));
+});
 
-  // Had the pack left the range as it is in the repository:
-  const left = fakeRepository(t, {
+test('the plan refuses a package that asks for an older version of another than this commit has', async (t) => {
+  const repo = fakeRepository(t, {
+    core: goodTarball(),
+    react: goodTarball({
+      'package.json': manifest('@catch.dev/react', '0.0.5', {
+        dependencies: { '@catch.dev/core': '^1.0.4' },
+      }),
+    }),
+    next: goodTarball({
+      'package.json': manifest('@catch.dev/next', '1.0.8', {
+        dependencies: { '@catch.dev/react': '^0.0.5' },
+      }),
+    }),
+  });
+  const result = await planIn(t, repo);
+  assert.deepEqual(result.packages.map(describePlanned), [
+    'would publish @catch.dev/core@1.0.5 as "latest" (not on npm yet), then tag @catch.dev/core@1.0.5',
+    'refused: @catch.dev/react@0.0.5: dependencies asks for @catch.dev/core "^1.0.4"; ask for "^1.0.5", the version in this commit (README.md, "Releasing")',
+    'blocked: @catch.dev/next@1.0.8: it needs @catch.dev/react, which is refused',
+  ]);
+});
+
+test('the plan refuses a workspace: range a pack left in place', async (t) => {
+  const repo = fakeRepository(t, {
     core: goodTarball(),
     react: goodTarball({
       'package.json': manifest('@catch.dev/react', '0.0.5', {
@@ -489,49 +752,64 @@ test('the plan publishes what npm lacks in dependency order, and stops on a work
       }),
     }),
   });
-  const stopped = plan({
-    ...left,
-    out: path.join(scratch(t), 'out'),
-    sha: SHA,
-    repository: 'catchdotdev/js',
-    npm: nothingOnNpm,
-    git: noTags,
-  });
+  const result = await planIn(t, repo);
   assert.deepEqual(
-    failuresOf(stopped).map((p) => p.tag),
+    refusedOf(result).map((p) => p.tag),
     ['@catch.dev/react@0.0.5'],
   );
   assert.match(
-    failuresOf(stopped)[0].problems.join('\n'),
+    refusedOf(result)[0].problems.join('\n'),
     /"workspace:\^", which only resolves inside this repository/,
   );
 });
 
-test("the plan doesn't stop on a package it isn't publishing, and says what is wrong with it", (t) => {
+test("the plan doesn't refuse a package it isn't publishing, and says what is wrong with it", async (t) => {
   const repo = fakeRepository(t, { core: goodTarball({ 'notes.txt': 'x' }) });
   const npm = {
     view: () => ({ versions: ['1.0.5'], latest: '1.0.5' }),
     served: () => ({ version: '1.0.5', integrity: 'sha512-other' }),
+    provenanceCommit: async () => null,
   };
-  const result = plan({
-    ...repo,
-    out: path.join(scratch(t), 'out'),
-    sha: SHA,
-    repository: 'catchdotdev/js',
-    npm,
-    git: { tagCommit: () => SHA },
-  });
+  const result = await planIn(t, repo, { npm, git: { tagCommit: () => SHA, isOnMain: () => true } });
   assert.equal(result.packages[0].action, 'skip');
   assert.equal(result.packages[0].problems.length, 1);
-  assert.deepEqual(failuresOf(result), []);
+  assert.match(result.packages[0].warning, /has changed since npm got it/);
+  assert.deepEqual(refusedOf(result), []);
+});
+
+test("the plan tags an untagged version at its provenance commit, if that commit is main's", async (t) => {
+  const repo = fakeRepository(t, { core: goodTarball() });
+  const npm = {
+    view: () => ({ versions: ['1.0.5'], latest: '1.0.5' }),
+    served: () => null,
+    provenanceCommit: async (name, version, repository) => (repository === 'catchdotdev/js' ? OTHER : null),
+  };
+  const onMain = await planIn(t, repo, { npm, git: { tagCommit: () => null, isOnMain: (c) => c === OTHER } });
+  assert.deepEqual([onMain.packages[0].action, onMain.packages[0].tagAt], ['tag', OTHER]);
+  const elsewhere = await planIn(t, repo, { npm, git: { tagCommit: () => null, isOnMain: () => false } });
+  assert.equal(elsewhere.packages[0].action, 'skip');
+  assert.match(elsewhere.packages[0].warning, /tag it by hand/);
+});
+
+test('a package whose tarball is missing is refused', async (t) => {
+  const repo = fakeRepository(t, {
+    core: goodTarball(),
+    feedback: goodTarball({ 'package.json': manifest('@catch.dev/feedback', '0.1.0') }),
+  });
+  const pack = (packageDir, file) => (packageDir.endsWith('core') ? undefined : repo.pack(packageDir, file));
+  const result = await planIn(t, repo, { pack });
+  assert.deepEqual(
+    refusedOf(result).map((p) => [p.tag, p.problems]),
+    [['@catch.dev/core@1.0.5', ['catch.dev-core-1.0.5.tgz is missing']]],
+  );
 });
 
 // Publishing, with stand-ins for npm and git -----------------------------------
 
-/** A release folder as the plan leaves it, for the packages given as [name, version, action]. */
-function releaseFolder(t, packages) {
+/** Tarballs and what the release decided about them, as assess() leaves it. */
+function assessedFolder(t, packages) {
   const dir = scratch(t);
-  const entries = packages.map(([name, version, action = 'publish']) => {
+  const entries = packages.map(([name, version, action = 'publish', more = {}]) => {
     const tarball = `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
     writeFileSync(path.join(dir, tarball), `${name} ${version}`);
     return {
@@ -542,28 +820,26 @@ function releaseFolder(t, packages) {
       integrity: integrityOf(path.join(dir, tarball)),
       action,
       distTag: 'latest',
+      problems: [],
+      refused: false,
+      ...more,
     };
   });
-  write(dir, { 'plan.json': { sha: SHA, packages: entries } });
-  return { dir, entries };
+  return { dir, assessed: { sha: SHA, packages: entries } };
 }
 
-/** A registry that serves what is published to it, as these tarballs. */
-function fakeNpm(dir, entries, { has = {}, failPublishing = null, serves = true } = {}) {
+/** A registry that serves what is published to it. */
+function fakeNpm(dir, assessed, { has = {}, failPublishing = null, serves = true } = {}) {
   const registry = structuredClone(has); // name → { version: integrity }
   const calls = [];
   return {
     calls,
-    registry,
     whoami: () => calls.push('whoami'),
-    view: (name) =>
-      registry[name]
-        ? { versions: Object.keys(registry[name]), latest: Object.keys(registry[name]).at(-1) }
-        : null,
+    view: (name) => (registry[name] ? { versions: Object.keys(registry[name]), latest: null } : null),
     served: (name, version) =>
       serves && registry[name]?.[version] ? { version, integrity: registry[name][version] } : null,
     publish(tarball, distTag) {
-      const entry = entries.find((e) => e.tarball === path.basename(tarball));
+      const entry = assessed.packages.find((e) => e.tarball === path.basename(tarball));
       calls.push(`publish ${entry.tag} ${distTag}`);
       if (entry.name === failPublishing) throw new Error(`npm publish ${entry.tarball} failed (exit 1)`);
       registry[entry.name] = {
@@ -581,9 +857,9 @@ function fakeGit(tags = {}) {
     calls,
     tags,
     remoteHasTag: (tag) => tag in tags,
-    tag(tag, sha, message) {
-      calls.push(`tag ${tag} ${sha.slice(0, 7)} "${message}"`);
-      made[tag] = sha;
+    tag(tag, commit, message) {
+      calls.push(`tag ${tag} ${commit.slice(0, 7)} "${message}"`);
+      made[tag] = commit;
     },
     push(tag) {
       calls.push(`push ${tag}`);
@@ -594,16 +870,16 @@ function fakeGit(tags = {}) {
 
 const fast = { pollMs: 1, timeoutMs: 5, sleep: async () => {} };
 
-test("publish goes in the plan's order, and tags each package once npm serves the tarball", async (t) => {
-  const { dir, entries } = releaseFolder(t, [
+test('publishing goes in release order, and tags each package once npm serves its tarball', async (t) => {
+  const { dir, assessed } = assessedFolder(t, [
     ['@catch.dev/core', '1.0.5'],
     ['@catch.dev/react', '0.0.5'],
-    ['@catch.dev/next', '1.0.8'],
     ['@catch.dev/nest', '1.0.12', 'skip'],
+    ['@catch.dev/next', '1.0.8'],
   ]);
-  const npm = fakeNpm(dir, entries);
+  const npm = fakeNpm(dir, assessed);
   const git = fakeGit();
-  const results = await publish({ dir, sha: SHA, npm, git, ...fast });
+  const results = await release({ assessed, dir, sha: SHA, npm, git, ...fast });
   assert.deepEqual(npm.calls, [
     'whoami',
     'publish @catch.dev/core@1.0.5 latest',
@@ -624,43 +900,51 @@ test("publish goes in the plan's order, and tags each package once npm serves th
   });
 });
 
-test('a re-run publishes only what is missing, and tags what is published but untagged', async (t) => {
-  const { dir, entries } = releaseFolder(t, [
-    ['@catch.dev/core', '1.0.5'],
-    ['@catch.dev/react', '0.0.5'],
+test("a re-run publishes only what is missing, tags at the provenance commit, and keeps a tag that's there", async (t) => {
+  const { dir, assessed } = assessedFolder(t, [
+    ['@catch.dev/core', '1.0.5', 'skip'],
+    ['@catch.dev/react', '0.0.5', 'tag', { tagAt: OTHER }],
     ['@catch.dev/next', '1.0.8'],
   ]);
-  // The first run published core and tagged it, published react, and stopped.
-  const has = {
-    '@catch.dev/core': { '1.0.5': entries[0].integrity },
-    '@catch.dev/react': { '0.0.5': entries[1].integrity },
-  };
-  const npm = fakeNpm(dir, entries, { has });
-  const git = fakeGit({ '@catch.dev/core@1.0.5': SHA });
-  const results = await publish({ dir, sha: SHA, npm, git, ...fast });
+  const npm = fakeNpm(dir, assessed);
+  const git = fakeGit({ '@catch.dev/next@1.0.8': SHA });
+  const results = await release({ assessed, dir, sha: SHA, npm, git, ...fast });
   assert.deepEqual(npm.calls, ['whoami', 'publish @catch.dev/next@1.0.8 latest']);
-  assert.deepEqual(
-    git.calls.filter((c) => c.startsWith('push')),
-    ['push @catch.dev/react@0.0.5', 'push @catch.dev/next@1.0.8'],
-  );
-  assert.deepEqual(
-    results.map((r) => r.done[0]),
-    ['was on npm already', 'was on npm already', 'published as "latest"'],
-  );
-  assert.equal(results[0].done.at(-1), 'the tag was there already');
+  assert.deepEqual(git.calls, [
+    'tag @catch.dev/react@0.0.5 bbbbbbb "@catch.dev/react 0.0.5"',
+    'push @catch.dev/react@0.0.5',
+  ]);
+  assert.deepEqual(results, [
+    { tag: '@catch.dev/react@0.0.5', done: ['tagged bbbbbbb'] },
+    {
+      tag: '@catch.dev/next@1.0.8',
+      done: ['published as "latest"', 'npm serves this tarball', 'the tag was there already'],
+    },
+  ]);
+});
+
+test('refused and blocked packages are left out, and the others go out', async (t) => {
+  const { dir, assessed } = assessedFolder(t, [
+    ['@catch.dev/core', '1.0.6', 'fail', { refused: true }],
+    ['@catch.dev/feedback', '0.1.1'],
+    ['@catch.dev/react', '0.0.6', 'publish', { blockedBy: '@catch.dev/core' }],
+  ]);
+  const npm = fakeNpm(dir, assessed);
+  await release({ assessed, dir, sha: SHA, npm, git: fakeGit(), ...fast });
+  assert.deepEqual(npm.calls, ['whoami', 'publish @catch.dev/feedback@0.1.1 latest']);
 });
 
 test('the first failure stops publishing, so nothing that depends on the failed package goes out', async (t) => {
-  const { dir, entries } = releaseFolder(t, [
+  const { dir, assessed } = assessedFolder(t, [
     ['@catch.dev/core', '1.0.5'],
     ['@catch.dev/react', '0.0.5'],
     ['@catch.dev/next', '1.0.8'],
   ]);
-  const npm = fakeNpm(dir, entries, { failPublishing: '@catch.dev/react' });
+  const npm = fakeNpm(dir, assessed, { failPublishing: '@catch.dev/react' });
   const git = fakeGit();
   const results = [];
   await assert.rejects(
-    publish({ dir, sha: SHA, npm, git, results, ...fast }),
+    release({ assessed, dir, sha: SHA, npm, git, results, ...fast }),
     /npm publish catch\.dev-react-0\.0\.5\.tgz failed/,
   );
   assert.deepEqual(npm.calls, [
@@ -684,48 +968,381 @@ test('the first failure stops publishing, so nothing that depends on the failed 
 });
 
 test("publishing fails when npm doesn't serve the version in time, or serves another tarball", async (t) => {
-  const first = releaseFolder(t, [['@catch.dev/core', '1.0.5']]);
-  const silent = fakeNpm(first.dir, first.entries, { serves: false });
+  const first = assessedFolder(t, [['@catch.dev/core', '1.0.5']]);
   await assert.rejects(
-    publish({ dir: first.dir, sha: SHA, npm: silent, git: fakeGit(), ...fast }),
+    release({
+      ...first,
+      sha: SHA,
+      npm: fakeNpm(first.dir, first.assessed, { serves: false }),
+      git: fakeGit(),
+      ...fast,
+    }),
     /npm still doesn't serve @catch\.dev\/core@1\.0\.5/,
   );
-
-  const second = releaseFolder(t, [['@catch.dev/core', '1.0.5', 'tag']]);
-  const other = fakeNpm(second.dir, second.entries, {
-    has: { '@catch.dev/core': { '1.0.5': 'sha512-other' } },
-  });
+  const second = assessedFolder(t, [['@catch.dev/core', '1.0.5']]);
+  const npm = fakeNpm(second.dir, second.assessed);
+  const publishOther = npm.publish;
+  npm.publish = (tarball, distTag) => {
+    publishOther(tarball, distTag);
+    npm.served = () => ({ version: '1.0.5', integrity: 'sha512-other' });
+  };
   const git = fakeGit();
   await assert.rejects(
-    publish({ dir: second.dir, sha: SHA, npm: other, git, ...fast }),
+    release({ ...second, sha: SHA, npm, git, ...fast }),
     /npm serves a different tarball for @catch\.dev\/core@1\.0\.5/,
   );
   assert.deepEqual(git.calls, []);
 });
 
-test('publishing refuses a tarball the plan did not check, a plan for another commit, and a version npm has passed meanwhile', async (t) => {
-  const { dir, entries } = releaseFolder(t, [['@catch.dev/core', '1.0.5']]);
-  await assert.rejects(
-    publish({ dir, sha: OTHER, npm: fakeNpm(dir, entries), git: fakeGit(), ...fast }),
-    /the plan is for aaaaaaa, not bbbbbbb/,
-  );
+// The command line, with fake npm and yarn and a git repository ----------------
 
-  const raced = fakeNpm(dir, entries, { has: { '@catch.dev/core': { '1.0.6': 'sha512-x' } } });
-  await assert.rejects(
-    publish({ dir, sha: SHA, npm: raced, git: fakeGit(), ...fast }),
-    /1\.0\.5 is lower than 1\.0\.6/,
-  );
+const FAKE_NPM = `#!${process.execPath}
+// npm, as far as release.mjs uses it. The registry and a log of calls are in FAKE_NPM_STATE.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+const file = process.env.FAKE_NPM_STATE;
+const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+const args = process.argv.slice(2);
+state.calls.push(args);
+const done = (code, out = '') => { if (out) console.log(out); fs.writeFileSync(file, JSON.stringify(state)); process.exit(code); };
+const notFound = () => done(1, JSON.stringify({ error: { code: 'E404', summary: 'Not Found' } }));
+if (args[0] === 'view') {
+  if (state.broken) { console.error('npm error code ECONNRESET'); done(1); }
+  const [spec, ...fields] = args.slice(1).filter((a) => !a.startsWith('--'));
+  const at = spec.lastIndexOf('@');
+  const [name, version] = at > 0 ? [spec.slice(0, at), spec.slice(at + 1)] : [spec, null];
+  const pkg = state.registry[name];
+  if (!pkg) notFound();
+  if (!version) done(0, JSON.stringify({ versions: Object.keys(pkg.versions), 'dist-tags': pkg.distTags }));
+  if (!(version in pkg.versions)) notFound();
+  if (fields.includes('dist.attestations')) done(0);
+  done(0, JSON.stringify({ version, 'dist.integrity': pkg.versions[version] }));
+}
+if (args[0] === 'whoami') done(0, 'someone');
+if (args[0] === 'publish') {
+  const tarball = args[1];
+  const unpacked = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-npm-'));
+  execFileSync('tar', ['-xzf', tarball, '-C', unpacked]);
+  const manifest = JSON.parse(fs.readFileSync(path.join(unpacked, 'package', 'package.json'), 'utf8'));
+  if (manifest.name === state.failPublishing) done(1);
+  const integrity = 'sha512-' + createHash('sha512').update(fs.readFileSync(tarball)).digest('base64');
+  const pkg = (state.registry[manifest.name] ??= { versions: {}, distTags: {} });
+  pkg.versions[manifest.version] = integrity;
+  pkg.distTags[args[args.indexOf('--tag') + 1]] = manifest.version;
+  done(0, '+ ' + manifest.name + '@' + manifest.version);
+}
+done(1);
+`;
 
-  writeFileSync(path.join(dir, entries[0].tarball), 'something else');
-  const npm = fakeNpm(dir, entries);
-  await assert.rejects(
-    publish({ dir, sha: SHA, npm, git: fakeGit(), ...fast }),
-    /is not the tarball the plan checked/,
-  );
-  assert.deepEqual(npm.calls, ['whoami']);
+const FAKE_YARN = `#!${process.execPath}
+// yarn pack --out <file>, in a package's folder: the folder as it is, under package/.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const args = process.argv.slice(2);
+if (args[0] !== 'pack') process.exit(1);
+const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-yarn-'));
+fs.cpSync(process.cwd(), path.join(staging, 'package'), { recursive: true });
+execFileSync('tar', ['-czf', args[args.indexOf('--out') + 1], '-C', staging, 'package']);
+`;
+
+/**
+ * A git repository of packages with release.mjs in it, a bare origin it
+ * pushed main to, and fake npm and yarn first on the PATH. Git is set to
+ * sign tags with a signer that doesn't exist, so a tag only works unsigned.
+ */
+function cliRepository(t, packages, registry = {}) {
+  const base = scratch(t);
+  const work = path.join(base, 'work');
+  const origin = path.join(base, 'origin.git');
+  const bin = path.join(base, 'bin');
+  const state = path.join(base, 'npm.json');
+  write(work, { 'package.json': { name: 'root', private: true, workspaces: ['packages/*'] } });
+  for (const [folder, files] of Object.entries(packages)) write(path.join(work, 'packages', folder), files);
+  mkdirSync(path.join(work, 'scripts'));
+  copyFileSync(path.join(root, 'scripts', 'release.mjs'), path.join(work, 'scripts', 'release.mjs'));
+  write(bin, { npm: FAKE_NPM, yarn: FAKE_YARN });
+  chmodSync(path.join(bin, 'npm'), 0o755);
+  chmodSync(path.join(bin, 'yarn'), 0o755);
+  writeFileSync(state, JSON.stringify({ registry, calls: [] }));
+  const env = {
+    PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    HOME: base,
+    TMPDIR: os.tmpdir(),
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    COPYFILE_DISABLE: '1', // no ._ files in tarballs made on a Mac
+    FAKE_NPM_STATE: state,
+    GITHUB_REPOSITORY: 'catchdotdev/js',
+  };
+  const gitIn =
+    (cwd) =>
+    (...args) => {
+      const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+      if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+  const git = gitIn(work);
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'test');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'tag.gpgSign', 'true');
+  git('config', 'gpg.program', path.join(base, 'no-such-signer'));
+  git('add', '-A');
+  git('commit', '-q', '-m', 'Packages');
+  gitIn(base)('init', '-q', '--bare', origin);
+  git('remote', 'add', 'origin', origin);
+  git('push', '-q', 'origin', 'main');
+  return {
+    base,
+    out: path.join(base, 'out'),
+    git,
+    originGit: gitIn(origin),
+    head: () => git('rev-parse', 'HEAD'),
+    npm: () => JSON.parse(readFileSync(state, 'utf8')),
+    setNpm: (change) =>
+      writeFileSync(state, JSON.stringify({ ...JSON.parse(readFileSync(state, 'utf8')), ...change })),
+    published: () => JSON.parse(readFileSync(state, 'utf8')).calls.filter((call) => call[0] === 'publish'),
+    /** Runs release.mjs as the workflow does, for a public repository with a token, unless told otherwise. */
+    run(command, more = {}) {
+      const head = git('rev-parse', 'HEAD');
+      const all = {
+        ...env,
+        GITHUB_ACTIONS: 'true',
+        RELEASE_SHA: head,
+        RELEASE_MAIN_HEAD: head,
+        RELEASE_DRY_RUN: 'false',
+        REPOSITORY_PRIVATE: 'false',
+        NODE_AUTH_TOKEN: 'a-token',
+        ...more,
+      };
+      for (const [key, value] of Object.entries(all)) if (value === undefined) delete all[key];
+      const flag = command === 'plan' ? '--out' : '--dir';
+      const script = path.join(work, 'scripts', 'release.mjs');
+      const result = spawnSync(process.execPath, [script, command, flag, path.join(base, 'out')], {
+        cwd: work,
+        env: all,
+        encoding: 'utf8',
+      });
+      return { status: result.status, out: `${result.stdout}${result.stderr}` };
+    },
+  };
+}
+
+const core = () => goodTarball();
+const react = () =>
+  goodTarball({
+    'package.json': manifest('@catch.dev/react', '0.0.5', { dependencies: { '@catch.dev/core': '^1.0.5' } }),
+  });
+
+test('the command line publishes with --access public, --tag and --provenance, in order, and tags each package unsigned, as mecatchdev', (t) => {
+  const repo = cliRepository(t, { core: core(), react: react() });
+  const planned = repo.run('plan');
+  assert.equal(planned.status, 0, planned.out);
+  const published = repo.run('publish');
+  assert.equal(published.status, 0, published.out);
+  const args = (tarball) => [
+    'publish',
+    path.join(repo.out, tarball),
+    '--access',
+    'public',
+    '--tag',
+    'latest',
+    '--provenance',
+    '--ignore-scripts',
+  ];
+  assert.deepEqual(repo.published(), [args('catch.dev-core-1.0.5.tgz'), args('catch.dev-react-0.0.5.tgz')]);
+  for (const tag of ['@catch.dev/core@1.0.5', '@catch.dev/react@0.0.5']) {
+    assert.equal(repo.originGit('cat-file', '-t', `refs/tags/${tag}`), 'tag', `${tag} is an annotated tag`);
+    const object = repo.originGit('cat-file', '-p', `refs/tags/${tag}`);
+    assert.match(object, new RegExp(`^object ${repo.head()}$`, 'm'));
+    assert.match(object, /^tagger mecatchdev <me@catch\.dev> /m);
+    assert.doesNotMatch(object, /SIGNATURE/);
+  }
+  // A second run finds everything done.
+  const again = repo.run('publish');
+  assert.equal(again.status, 0, again.out);
+  assert.equal(repo.published().length, 2);
+  assert.match(again.out, /skip @catch\.dev\/react@0\.0\.5 \(on npm and tagged\)/);
 });
 
-// This repository's own packages -----------------------------------------------
+test("the command line refuses a tarball that isn't the package this checkout names, before npm sees anything", (t) => {
+  const repo = cliRepository(t, { core: core(), react: react() });
+  assert.equal(repo.run('plan').status, 0);
+  // What an install script in the plan job could leave: another package under core's name, with a plan to match.
+  const evil = path.join(repo.base, 'evil');
+  write(evil, {
+    'package/package.json': manifest('@catch.dev/core', '99.0.0', {
+      scripts: { postinstall: 'node steal.js' },
+    }),
+    'package/LICENSE': 'x',
+    'package/README.md': 'x',
+    'package/dist/index.js': '',
+  });
+  const tarball = path.join(repo.out, 'catch.dev-core-1.0.5.tgz');
+  spawnSync('tar', ['-czf', tarball, '-C', evil, 'package'], {
+    env: { ...process.env, COPYFILE_DISABLE: '1' },
+  });
+  const planFile = path.join(repo.out, 'plan.json');
+  const saved = JSON.parse(readFileSync(planFile, 'utf8'));
+  saved.packages[0].integrity = integrityOf(tarball);
+  writeFileSync(planFile, JSON.stringify(saved));
+  const published = repo.run('publish');
+  assert.equal(published.status, 1, published.out);
+  assert.deepEqual(repo.published(), []);
+  assert.ok(
+    !repo.npm().calls.some((call) => call[0] === 'whoami'),
+    'npm was not even asked who is publishing',
+  );
+  assert.match(
+    published.out,
+    /refused: @catch\.dev\/core@1\.0\.5: package\.json is for @catch\.dev\/core@99\.0\.0/,
+  );
+  assert.match(published.out, /scripts\.postinstall would run on every install/);
+  assert.match(published.out, /blocked: @catch\.dev\/react@0\.0\.5: it needs @catch\.dev\/core/);
+  assert.equal(repo.originGit('tag', '--list'), '');
+});
+
+test('the command line publishes nothing, and passes, while the repository may be private or the token is missing', (t) => {
+  const repo = cliRepository(t, { core: core() });
+  assert.equal(repo.run('plan').status, 0);
+  for (const [env, why] of [
+    [{ REPOSITORY_PRIVATE: '' }, /the repository is private/],
+    [{ REPOSITORY_PRIVATE: undefined }, /the repository is private/],
+    [{ REPOSITORY_PRIVATE: 'true' }, /the repository is private/],
+    [{ NODE_AUTH_TOKEN: '' }, /the npm environment has no NPM_TOKEN secret/],
+    [{ NODE_AUTH_TOKEN: undefined }, /the npm environment has no NPM_TOKEN secret/],
+  ]) {
+    const published = repo.run('publish', env);
+    assert.equal(published.status, 0, published.out);
+    assert.match(published.out, why);
+    assert.match(published.out, /::notice::Nothing was published/);
+  }
+  assert.deepEqual(repo.published(), []);
+});
+
+test('the command line waits for the commit main is at: a newer workflow commit, a moved main, a [skip ci] commit', (t) => {
+  const repo = cliRepository(t, { core: core() });
+  const released = repo.head();
+  // The plan of a run whose workflow is for a newer commit than CI's.
+  const newer = repo.run('plan', { RELEASE_MAIN_HEAD: OTHER });
+  assert.equal(newer.status, 0, newer.out);
+  assert.match(
+    newer.out,
+    /Nothing will be published: main has moved on to bbbbbbb, and its own CI run releases it/,
+  );
+  assert.equal(repo.run('plan').status, 0);
+  // Main moves on with a commit that skips CI.
+  write(path.join(repo.base, 'work'), { 'NOTES.md': 'notes' });
+  repo.git('add', '-A');
+  repo.git('commit', '-q', '-m', 'Notes [skip ci]');
+  repo.git('push', '-q', 'origin', 'main');
+  const skipped = repo.head();
+  // The publish job checks out the newer commit; CI passed on the older one.
+  const moved = repo.run('publish', { RELEASE_SHA: released, RELEASE_MAIN_HEAD: skipped });
+  assert.equal(moved.status, 0, moved.out);
+  assert.match(moved.out, new RegExp(`main has moved on to ${skipped.slice(0, 7)}, which skipped CI`));
+  // A re-run of the older run keeps its commits; main is where it is now.
+  repo.git('checkout', '-q', released);
+  const rerun = repo.run('publish', { RELEASE_SHA: released, RELEASE_MAIN_HEAD: released });
+  assert.equal(rerun.status, 0, rerun.out);
+  assert.match(rerun.out, new RegExp(`main has moved on to ${skipped.slice(0, 7)}`));
+  assert.deepEqual(repo.published(), []);
+});
+
+test("the command line refuses a commit that isn't on main, and tarballs planned for another commit", (t) => {
+  const repo = cliRepository(t, { core: core() });
+  assert.equal(repo.run('plan').status, 0);
+  const planFile = path.join(repo.out, 'plan.json');
+  writeFileSync(planFile, JSON.stringify({ ...JSON.parse(readFileSync(planFile, 'utf8')), sha: OTHER }));
+  const otherPlan = repo.run('publish');
+  assert.equal(otherPlan.status, 1, otherPlan.out);
+  assert.match(otherPlan.out, /the tarballs come from a plan of bbbbbbb/);
+  repo.git('checkout', '-q', '-b', 'side');
+  write(path.join(repo.base, 'work'), { 'NOTES.md': 'notes' });
+  repo.git('add', '-A');
+  repo.git('commit', '-q', '-m', 'Off main');
+  const offMain = repo.run('plan');
+  assert.equal(offMain.status, 1, offMain.out);
+  assert.match(offMain.out, /Refusing to release: [0-9a-f]{7} is not on main/);
+  // The same, as a dry run: it says so, and passes.
+  assert.equal(repo.run('plan', { RELEASE_DRY_RUN: 'true' }).status, 0);
+  assert.deepEqual(repo.published(), []);
+});
+
+test('the command line fails a dry run, or a run with no publish job, that finds a package it would refuse', (t) => {
+  const broken = goodTarball();
+  delete broken.LICENSE;
+  const repo = cliRepository(t, {
+    core: broken,
+    feedback: goodTarball({ 'package.json': manifest('@catch.dev/feedback', '0.1.0') }),
+  });
+  // An unset RELEASE_DRY_RUN is a dry run.
+  const dry = repo.run('plan', { RELEASE_DRY_RUN: undefined });
+  assert.equal(dry.status, 1, dry.out);
+  assert.match(dry.out, /## Release plan for [0-9a-f]{7} \(dry run\)/);
+  assert.match(dry.out, /::error::@catch\.dev\/core@1\.0\.5: LICENSE is missing/);
+  assert.equal(repo.run('plan', { REPOSITORY_PRIVATE: undefined }).status, 1);
+  // A real run of a public repository leaves it to the publish job, which publishes the rest and fails.
+  assert.equal(repo.run('plan').status, 0);
+  const published = repo.run('publish');
+  assert.equal(published.status, 1, published.out);
+  assert.deepEqual(
+    repo.published().map((call) => path.basename(call[1])),
+    ['catch.dev-feedback-0.1.0.tgz'],
+  );
+});
+
+test('the command line stops on npm errors other than "not found", and fails when a publish fails', (t) => {
+  const repo = cliRepository(t, { core: core(), react: react() });
+  repo.setNpm({ broken: true });
+  const broken = repo.run('plan');
+  assert.equal(broken.status, 1, broken.out);
+  assert.match(broken.out, /npm view @catch\.dev\/core failed/);
+  repo.setNpm({ broken: false });
+  assert.equal(repo.run('plan').status, 0);
+  repo.setNpm({ failPublishing: '@catch.dev/core' });
+  const failed = repo.run('publish');
+  assert.equal(failed.status, 1, failed.out);
+  assert.match(failed.out, /npm publish catch\.dev-core-1\.0\.5\.tgz failed/);
+  assert.match(failed.out, /@catch\.dev\/react@0\.0\.5: not reached/);
+  assert.equal(repo.originGit('tag', '--list'), '');
+});
+
+test('the command line releases a version that skips some only when asked to by hand', (t) => {
+  const old = { '@catch.dev/core': { versions: { '1.0.3': 'sha512-old' }, distTags: { latest: '1.0.3' } } };
+  const repo = cliRepository(t, { core: core() }, old);
+  assert.equal(repo.run('plan').status, 0);
+  const refused = repo.run('publish');
+  assert.equal(refused.status, 1, refused.out);
+  assert.match(refused.out, /1\.0\.5 skips versions: after 1\.0\.3 come 1\.0\.4, 1\.1\.0, 2\.0\.0/);
+  assert.deepEqual(repo.published(), []);
+  const asked = repo.run('publish', { RELEASE_ALLOW_VERSION_JUMP: 'true' });
+  assert.equal(asked.status, 0, asked.out);
+  assert.equal(repo.published().length, 1);
+  assert.match(asked.out, /released anyway, as allow_version_jump asked/);
+});
+
+test('the command line works only on the commit it is told to, and publishes only from GitHub Actions', (t) => {
+  const repo = cliRepository(t, { core: core() });
+  const wrongPlan = repo.run('plan', { RELEASE_SHA: OTHER });
+  assert.equal(wrongPlan.status, 1, wrongPlan.out);
+  assert.match(wrongPlan.out, /this checkout is [0-9a-f]{7}, not bbbbbbb/);
+  assert.equal(repo.run('plan').status, 0);
+  const wrongPublish = repo.run('publish', { RELEASE_MAIN_HEAD: OTHER });
+  assert.equal(wrongPublish.status, 1, wrongPublish.out);
+  assert.match(wrongPublish.out, /this checkout is [0-9a-f]{7}, not bbbbbbb/);
+  const local = repo.run('publish', { GITHUB_ACTIONS: undefined });
+  assert.equal(local.status, 1, local.out);
+  assert.match(local.out, /publish runs in the Release workflow only/);
+  assert.deepEqual(repo.published(), []);
+});
+
+// This repository's packages -----------------------------------------------------
 
 const built = ['core', 'react', 'next', 'nest', 'express', 'browser-script', 'feedback'].every((name) =>
   existsSync(path.join(root, 'packages', name, 'dist')),
@@ -739,15 +1356,15 @@ test(
       (!built && 'build the packages first: yarn build') ||
       (!hasYarn && 'needs yarn on the PATH: corepack enable'),
   },
-  (t) => {
+  async (t) => {
     const out = path.join(scratch(t), 'out');
-    const result = plan({
+    const result = await plan({
       root,
       out,
       sha: SHA,
       repository: 'catchdotdev/js',
       npm: nothingOnNpm,
-      git: noTags,
+      git: onlyMain,
       pack: yarnPack,
       unpack: untar,
     });
@@ -758,11 +1375,12 @@ test(
     );
     const names = result.packages.map((p) => p.name);
     assert.equal(names.length, 7);
-    assert.ok(result.packages.every((p) => p.action === 'publish' && p.distTag === 'latest'));
+    assert.ok(result.packages.every((p) => p.action === 'publish' && p.distTag === 'latest' && !p.refused));
     const before = (a, b) =>
       assert.ok(names.indexOf(a) < names.indexOf(b), `${a} before ${b}: ${names.join(', ')}`);
-    for (const dependant of ['react', 'next', 'nest', 'express', 'browser-script'])
+    for (const dependant of ['react', 'next', 'nest', 'express', 'browser-script']) {
       before('@catch.dev/core', `@catch.dev/${dependant}`);
+    }
     before('@catch.dev/react', '@catch.dev/next');
   },
 );
