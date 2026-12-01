@@ -58,30 +58,65 @@ together.
    in theirs), then run `yarn install`. The packages are built and tested with each
    other as they are in this repository: a range that still admits an older release
    lets an app end up with a pair that does not load, so the release refuses one.
-2. Say what changed in [CHANGELOG.md](CHANGELOG.md).
+2. In [CHANGELOG.md](CHANGELOG.md), move the package's notes from "Unreleased" under
+   a heading for its new version (`### @catch.dev/core 1.0.6`), in the same change.
 3. Merge. Nothing else.
 
-The workflow takes the packages dependencies first (`@catch.dev/core`, then
-`@catch.dev/react`, then `@catch.dev/next`, ...), with
-[`scripts/release.mjs`](scripts/release.mjs):
+The workflow has two jobs. **plan** installs, builds and packs each package with
+`yarn pack`, which writes `workspace:` ranges out as versions, runs every check, and
+says what a release would do. It runs the dependencies' install and build scripts,
+so it holds no credentials. **publish** installs nothing and takes only the tarballs
+from plan: it checks out the commit itself, reads names, versions and order from it,
+and runs every check on the tarballs again before npm sees one. With
+[`scripts/release.mjs`](scripts/release.mjs), package by package, dependencies first
+(`@catch.dev/core`, then `@catch.dev/react`, then `@catch.dev/next`, ...):
 
-- **Decides.** A version npm doesn't have is published; one it has is left alone; one
-  lower than the newest on npm stops the release. A prerelease (`1.1.0-beta.0`) goes
-  out under the `next` dist-tag, and `latest` only ever moves up.
-- **Packs and checks.** `yarn pack` writes `workspace:` ranges out as versions. The
-  tarball must hold `LICENSE`, `README.md`, `dist/` and every file `package.json`
-  names, and nothing else; no `workspace:` range left; source maps that name their
-  sources by relative paths; no email address but catch.dev's and no path inside a
-  home folder; catch.dev as the author and this repository as `repository`.
-- **Publishes** that tarball with
+- **Decides.** A version npm doesn't have is published; one it has is left alone. A
+  release must be above every release on npm, a prerelease (`1.1.0-beta.0`, under the
+  `next` dist-tag) above every version, and `latest` only ever moves up. After a
+  package's first release, only its next patch, minor or major goes out (1.0.5 to
+  1.0.6, 1.1.0 or 2.0.0, or a prerelease of one): a version that skips some is
+  refused as a likely typo, unless the workflow is run by hand with
+  `allow_version_jump`.
+- **Checks the tarball.** It holds `LICENSE`, `README.md` and `dist/`, every file
+  `package.json` names, and nothing else; `dist/` holds only `.js`, `.cjs`, `.mjs`,
+  `.d.ts` and `.map` files and `dist/cjs/package.json`, no test files. No
+  `workspace:` range is left, no install script (`preinstall`, `install`,
+  `postinstall`), no registry but npm's in `publishConfig`; source maps name their
+  sources by relative paths; no email address but catch.dev's, no path inside a home
+  folder, no GitHub address outside `catchdotdev`; catch.dev is the author and this
+  repository the `repository`.
+- **Publishes** the tarball with
   [provenance](https://docs.npmjs.com/generating-provenance-statements), waits until
   npm serves exactly it, then tags the commit `<name>@<version>`
-  (`@catch.dev/core@1.0.5`).
+  (`@catch.dev/core@1.0.5`), unsigned, as mecatchdev.
 
-It publishes nothing, and says why, until the `NPM_TOKEN` secret is set and the
-repository is public: npm takes provenance only from public repositories. A run that
-fails partway can be re-run: what npm has is skipped, and a version npm has without
-its tag gets the tag.
+A package that can't be released holds back itself and whatever depends on it; the
+rest go out, and the run fails, saying why. A run that stops partway can be re-run:
+what npm has is skipped, and a version npm has without its tag gets one, at the
+commit npm's provenance names. A package changed since its version went out, with
+no version bump, is pointed out in the run's summary.
+
+It publishes nothing, without failing and saying why, until all of these hold:
+
+- **The repository is public.** npm takes provenance only from public repositories,
+  and GitHub Free has environments only for public ones. While it is private, the
+  publish job doesn't run.
+- **The `npm` environment is set up**, in Settings → Environments:
+  1. New environment, named `npm`.
+  2. Deployment branches and tags: **Selected branches and tags** → Add deployment
+     branch or tag rule → Branch, `main`. Do this before the secret.
+  3. Environment secret `NPM_TOKEN`: an npm granular access token made on the
+     catch.dev npm account, never a personal one (npm shows the publishing account
+     on every package page), with read and write access to the `@catch.dev` scope,
+     allowed to bypass 2FA (CI can't answer a prompt). An environment secret, not a
+     repository secret: only the publish job sees it.
+
+  The first run of the publish job creates the environment if it isn't there yet,
+  with no rules, so set it up as soon as the repository is public.
+- **The commit is `main`'s newest.** If `main` has moved on, the newer commit's CI
+  run releases. A commit pushed with `[skip ci]` gets no CI run, so nothing releases
+  until the next push to `main`.
 
 **Dry run**: Actions → Release → Run workflow (dry run is on by default), or
 `gh workflow run release.yml --ref <branch> -f dry_run=true`. It runs every check,
@@ -91,12 +126,13 @@ has passed there: the way to release without waiting for the next push. The rele
 script's own tests run in CI, and locally after `yarn build` with
 `node --test scripts/release.test.mjs`.
 
-**Next: trusted publishing.** Once the packages exist on npm, npm's trusted
-publishing (OIDC, no token) can replace `NPM_TOKEN`, and has to before about January
-2027, when npm plans to stop direct publishing with 2FA-bypass tokens. For each package
-on npmjs.com: Settings → Trusted publisher → GitHub Actions, `catchdotdev` / `js` /
-`release.yml`. Then the publish job needs npm 11.5.1 or later (Node 22.14 or later),
-and no `NODE_AUTH_TOKEN` or token check, and the secret can go.
+**The token is a stopgap.** npm write tokens expire (7 days by default, 90 at most),
+and npm plans to stop direct publishing with 2FA-bypass tokens around January 2027.
+After the first release, when the packages exist on npm, its trusted publishing (OIDC,
+no token) replaces it. For each package on npmjs.com: Settings → Trusted publisher →
+GitHub Actions, `catchdotdev` / `js` / `release.yml`, environment `npm`. Then the
+publish job needs npm 11.5.1 or later (Node 22.14 or later), and no `NODE_AUTH_TOKEN`
+or token check, and the secret can go.
 
 ## License
 
