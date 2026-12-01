@@ -19,9 +19,10 @@
 # Dry run: Actions > Release > Run workflow (dry run is on by default), or
 #   gh workflow run release.yml --ref <branch> -f dry_run=true
 # It runs every check, packs every tarball, lists what would be published and
-# tagged, and keeps the tarballs as the run's "release" artifact.
+# tagged, and keeps the tarballs as the run's "release" artifact. With dry run
+# off, on main, it releases main's newest commit once CI has passed on it.
 #
-# Publishing waits, with a notice and without failing, until
+# Publishing waits, without failing the run and saying why, until
 #   - the NPM_TOKEN secret is set: an npm granular access token made on the
 #     catch.dev account (npm shows the publishing account on each package's
 #     page), with read and write access to @catch.dev, allowed to bypass 2FA;

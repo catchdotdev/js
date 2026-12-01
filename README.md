@@ -86,8 +86,10 @@ its tag gets the tag.
 **Dry run**: Actions → Release → Run workflow (dry run is on by default), or
 `gh workflow run release.yml --ref <branch> -f dry_run=true`. It runs every check,
 lists what would be published and tagged, and keeps the tarballs as the run's
-`release` artifact. The release script's own tests run in CI, and locally after
-`yarn build` with `node --test scripts/release.test.mjs`.
+`release` artifact. With dry run off, on `main`, it releases `main` as it is once CI
+has passed there: the way to release without waiting for the next push. The release
+script's own tests run in CI, and locally after `yarn build` with
+`node --test scripts/release.test.mjs`.
 
 **Next: trusted publishing.** Once the packages exist on npm, npm's trusted
 publishing (OIDC, no token) can replace `NPM_TOKEN`, and has to before about January
