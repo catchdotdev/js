@@ -79,7 +79,8 @@ and runs every check on the tarballs again before npm sees one. With
   refused as a likely typo, unless the workflow is run by hand with
   `allow_version_jump`.
 - **Checks the tarball.** It holds `LICENSE`, `README.md` and `dist/`, every file
-  `package.json` names, and nothing else; `dist/` holds only `.js`, `.cjs`, `.mjs`,
+  `package.json` names, and nothing else, all plain files (no links); `dist/` holds
+  only `.js`, `.cjs`, `.mjs`,
   `.d.ts` and `.map` files and `dist/cjs/package.json`, no test files. No
   `workspace:` range is left, no install script (`preinstall`, `install`,
   `postinstall`), no registry but npm's in `publishConfig`; source maps name their
