@@ -19,6 +19,8 @@
 # some, a tarball check that fails) holds back itself and what depends on it;
 # the rest go out, and the run fails. A run that stops partway can be re-run:
 # what npm has is skipped, and a version npm has without its tag gets the tag.
+# GitHub won't let this job's token push a tag on a commit whose workflows
+# differ from main's: that is a warning, with the command to push it by hand.
 #
 # Dry run: Actions > Release > Run workflow (dry run is on by default), or
 #   gh workflow run release.yml --ref <branch> -f dry_run=true
@@ -30,7 +32,8 @@
 #   - the repository is public: npm takes provenance only from public ones, and
 #     GitHub Free has environments only for public repositories;
 #   - the "npm" environment exists, allows deployments from main only, and has
-#     an NPM_TOKEN secret (README.md, "Releasing", says how);
+#     an NPM_TOKEN secret (README.md, "Releasing", says how). No repository or
+#     organization secret may have that name: every branch could read it;
 #   - main's newest commit is the one CI passed on. A commit pushed with
 #     [skip ci] gets no CI run, so the next push to main releases.
 #

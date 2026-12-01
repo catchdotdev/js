@@ -42,6 +42,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 
 /** Who the release tags say made them. Never a person: this repository is public. */
 export const TAGGER = { name: 'mecatchdev', email: 'me@catch.dev' };
@@ -101,8 +102,8 @@ export function nextVersions(version) {
  * What the release does with one package, from what npm and git say about it:
  *   versions          every version npm has ([] when npm has never had the package)
  *   latest            npm's `latest` dist-tag
- *   integrity         this commit's tarball (sha512, as npm writes it)
- *   npmIntegrity      the tarball npm serves for this version, when it has it
+ *   contents          this commit's tarball, unzipped: a hash of the tar inside
+ *   npmContents       the same of the tarball npm serves for this version, when it has it
  *   tagCommit         the commit the tag <name>@<version> marks, or null
  *   provenanceCommit  the commit of main that npm's provenance for this version names
  *   sha               the commit being released
@@ -118,8 +119,8 @@ export function decide({
   version,
   versions,
   latest,
-  integrity,
-  npmIntegrity,
+  contents,
+  npmContents,
   tagCommit,
   provenanceCommit,
   sha,
@@ -127,10 +128,11 @@ export function decide({
 }) {
   const tag = `${name}@${version}`;
   if (versions.includes(version)) {
-    // The same commit packs to the same bytes, so other bytes mean the
-    // package changed after this version went out, and its version didn't.
+    // The same commit packs to the same tar (the gzip around it can change
+    // with zlib), so another tar means the package changed after this
+    // version went out, and its version didn't.
     const changed =
-      npmIntegrity && integrity && npmIntegrity !== integrity
+      npmContents && contents && npmContents !== contents
         ? `${tag} has changed since npm got it, and its version hasn't: raise the version to release the change.`
         : null;
     if (tagCommit) return { action: 'skip', reason: 'on npm and tagged', warning: changed ?? undefined };
@@ -412,8 +414,8 @@ const ALLOWED_EMAIL =
 /** A home folder carries the name of the account that built the file. */
 const HOME_PATH =
   /(?<![\w./-])(?:file:\/\/)?\/(?:Users|home)\/[\w.-]+|[A-Za-z]:(?:\\\\|\\|\/)Users(?:\\\\|\\|\/)[\w.-]+/g;
-/** A GitHub address names its owner, which must be ours. */
-const GITHUB_OWNER = /(?:github\.com|githubusercontent\.com)[/:]([\w.-]+)/gi;
+/** A GitHub address names its owner, which must be ours: github.com/<owner>, <owner>.github.io. */
+const GITHUB_OWNER = /(?:github\.com|githubusercontent\.com)[/:]([\w.-]+)|([\w-]+)\.github\.io/gi;
 
 const lineAt = (text, index) => text.slice(0, index).split('\n').length;
 
@@ -429,7 +431,7 @@ export function textProblems(file, text) {
     problems.push(`${file}:${lineAt(text, match.index)}: a path inside someone's home folder`);
   }
   for (const match of text.matchAll(GITHUB_OWNER)) {
-    if (match[1].toLowerCase() !== 'catchdotdev') {
+    if ((match[1] ?? match[2]).toLowerCase() !== 'catchdotdev') {
       problems.push(`${file}:${lineAt(text, match.index)}: a GitHub address outside catchdotdev`);
     }
   }
@@ -448,6 +450,95 @@ export function sourceMapProblems(file, map) {
 /** What may sit in dist/: code, declarations, source maps, and the CommonJS build's package.json. */
 const DIST_FILE = /^dist\/(?:[^/.][^/]*\/)*[^/.][^/]*\.(?:js|cjs|mjs|d\.ts|map)$|^dist\/cjs\/package\.json$/;
 const TEST_FILE = /(?:^|\/)(?:__tests__|__mocks__)\/|\.(?:test|spec)\.[^/]+$/;
+
+/**
+ * The members of a gzipped tar, read header by header the way npm's tar
+ * reader reads them: on past a lone zero block, to the end-of-archive pair.
+ * Only ustar headers, which is what `yarn pack` writes, are read for names;
+ * an extension header (pax, GNU long names) could rename the member after it,
+ * so it comes back as a member of its own type, to be refused.
+ */
+export function tarMembers(gzipped) {
+  const data = gunzipSync(gzipped);
+  const members = [];
+  let offset = 0;
+  while (offset + 512 <= data.length) {
+    const header = data.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) {
+      const next = data.subarray(offset + 512, offset + 1024);
+      offset += 512;
+      if (next.length === 512 && next.every((byte) => byte === 0)) {
+        offset += 512;
+        break;
+      }
+      continue;
+    }
+    const text = (start, length) => {
+      const field = header.subarray(start, start + length);
+      const end = field.indexOf(0);
+      return field.subarray(0, end === -1 ? length : end).toString('utf8');
+    };
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 0x20 : header[i];
+    if (sum !== parseInt(text(148, 8).trim(), 8)) throw new Error('a damaged tar header');
+    const size = text(124, 12).trim();
+    if (!/^[0-7]+$/.test(size)) throw new Error("a tar header with a size this can't read");
+    const prefix = header.subarray(257, 263).toString('latin1') === 'ustar\0' ? text(345, 155) : '';
+    members.push({
+      name: prefix ? `${prefix}/${text(0, 100)}` : text(0, 100),
+      type: String.fromCharCode(header[156]),
+    });
+    offset += 512 + Math.ceil(parseInt(size, 8) / 512) * 512;
+  }
+  if (offset > data.length) throw new Error('the archive ends inside a member');
+  if (data.subarray(offset).some((byte) => byte !== 0))
+    throw new Error('there is more after the end of the archive');
+  return members;
+}
+
+const MEMBER_TYPES = {
+  1: 'a hard link',
+  2: 'a symbolic link',
+  3: 'a character device',
+  4: 'a block device',
+  6: 'a FIFO',
+  7: 'a contiguous file',
+  g: 'a global extended header',
+  x: 'an extended header',
+  K: 'a GNU long link name',
+  L: 'a GNU long name',
+};
+
+/**
+ * Problems with a tarball's members. npm strips the first folder of every
+ * member, whatever it is called, so anything outside package/ would merge
+ * into the package unchecked. Each member must be a plain file or folder
+ * under package/, named once, by a plain path; package itself a folder.
+ */
+export function memberProblems(members) {
+  const problems = [];
+  const seen = new Set();
+  for (const { name, type } of members) {
+    const where = name.replace(/\/$/, '');
+    const isFolder = type === '5';
+    if (type !== '0' && type !== '\0' && !isFolder) {
+      problems.push(
+        `${name}: ${MEMBER_TYPES[type] ?? `a member of type "${type}"`}, not a plain file or folder`,
+      );
+    } else if (where === 'package') {
+      if (!isFolder) problems.push('package: not a folder');
+    } else if (!where.startsWith('package/')) {
+      problems.push(`${name}: outside package/`);
+    } else if (name.includes('\\') || where.split('/').some((part) => ['', '.', '..'].includes(part))) {
+      problems.push(`${name}: not a plain path`);
+    } else if (seen.has(where)) {
+      problems.push(`${name}: in the tarball twice`);
+    }
+    seen.add(where);
+  }
+  const more = problems.length > 5 ? [`and ${problems.length - 5} more`] : [];
+  return [...problems.slice(0, 5), ...more];
+}
 
 /** Every file under a folder, as sorted relative paths with forward slashes. */
 function listFiles(dir, prefix = '') {
@@ -538,6 +629,7 @@ export async function assess({ root, dir, sha, repository, npm, git, unpack, all
         tarball: tarballName(name, version),
       };
       p.integrity = null;
+      p.contents = null;
       p.files = [];
       p.problems = [];
       let packed = null;
@@ -545,7 +637,17 @@ export async function assess({ root, dir, sha, repository, npm, git, unpack, all
       if (!existsSync(file)) {
         p.problems.push(`${p.tarball} is missing`);
       } else {
+        const gzipped = readFileSync(file);
         p.integrity = integrityOf(file);
+        try {
+          p.problems.push(...memberProblems(tarMembers(gzipped)));
+          p.contents = createHash('sha512').update(gunzipSync(gzipped)).digest('base64');
+        } catch (error) {
+          p.problems.push(`${p.tarball} can't be read: ${error.message}`);
+        }
+      }
+      // Unpacked only once its members are known to be package/'s plain files.
+      if (existsSync(file) && !p.problems.length) {
         const contents = path.join(scratch, p.tarball);
         mkdirSync(contents);
         unpack(file, contents);
@@ -565,7 +667,7 @@ export async function assess({ root, dir, sha, repository, npm, git, unpack, all
 
       const registry = npm.view(name) ?? { versions: [], latest: null };
       const onNpm = registry.versions.includes(version);
-      const npmIntegrity = onNpm ? (npm.served(name, version)?.integrity ?? null) : null;
+      const npmContents = onNpm ? await npm.contentsOf(name, version) : null;
       const tagCommit = git.tagCommit(p.tag);
       let provenanceCommit = null;
       if (onNpm && !tagCommit) {
@@ -576,8 +678,8 @@ export async function assess({ root, dir, sha, repository, npm, git, unpack, all
         name,
         version,
         ...registry,
-        integrity: p.integrity,
-        npmIntegrity,
+        contents: p.contents,
+        npmContents,
         tagCommit,
         provenanceCommit,
         sha,
@@ -644,20 +746,33 @@ async function releaseOne(p, { dir, sha, npm, git, done, pollMs, timeoutMs, slee
     done.push('npm serves this tarball');
   }
   const commit = p.action === 'publish' ? sha : p.tagAt;
-  if (git.remoteHasTag(p.tag)) {
-    done.push('the tag was there already');
-  } else {
-    git.tag(p.tag, commit, `${p.name} ${p.version}`);
+  const message = `${p.name} ${p.version}`;
+  try {
+    if (git.remoteHasTag(p.tag)) {
+      done.push('the tag was there already');
+      return;
+    }
+    git.tag(p.tag, commit, message);
     git.push(p.tag);
     done.push(`tagged ${short(commit)}`);
+  } catch (error) {
+    // GitHub refuses this job's token a tag on a commit whose workflows
+    // differ from main's, as an older commit's can. A person can push it.
+    const byHand =
+      `git -c user.name=${TAGGER.name} -c user.email=${TAGGER.email} tag --annotate --no-sign ` +
+      `'${p.tag}' -m '${message}' ${commit} && git push origin 'refs/tags/${p.tag}'`;
+    const failed = `${p.tag} could not be tagged here (${error.message}). Tag it by hand: ${byHand}`;
+    p.warning = [p.warning, failed].filter(Boolean).join(' ');
+    done.push('not tagged: see the warning');
   }
 }
 
 /**
  * Publishes and tags what `assessed` says, in its order, and pushes what it
  * did onto `results` as it goes. Refused and blocked packages are left out.
- * The first thing that goes wrong with npm or git stops it: the packages
- * after, which may depend on that one, wait for a re-run.
+ * The first thing that goes wrong with npm stops it: the packages after,
+ * which may depend on that one, wait for a re-run. A tag that can't be
+ * pushed is a warning, with the command to push it by hand, and the rest go on.
  */
 export async function release({
   assessed,
@@ -727,6 +842,39 @@ export function provenanceCommitOf(attestations, repository) {
   return null;
 }
 
+/** Whether an address is npm's registry, over https: the only place the release fetches from. */
+export function isNpmAddress(url) {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.host === 'registry.npmjs.org' &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Fetches from npm's registry, where an address in a version's metadata should point; nowhere else. */
+async function fetchFromNpm(url) {
+  if (!isNpmAddress(url)) throw new Error(`refusing to fetch from outside ${NPM_REGISTRY}`);
+  const response = await fetch(url, { redirect: 'error' });
+  if (!response.ok) throw new Error(`HTTP ${response.status} from ${NPM_REGISTRY}`);
+  return response;
+}
+
+/** One field of a version's metadata on npm, or null. */
+function viewField(name, version, field) {
+  const result = run('npm', ['view', `${name}@${version}`, field, '--json', '--prefer-online']);
+  if (result.status !== 0) {
+    if (notFound(result)) return null;
+    throw new Error(`npm view ${name}@${version} failed: ${result.stderr.trim().split('\n').pop()}`);
+  }
+  return result.stdout.trim() ? JSON.parse(result.stdout) : null;
+}
+
 /** The npm registry, through the npm command. */
 export const npmCli = {
   /** { versions, latest } of a package, or null when npm has never had it. */
@@ -753,16 +901,16 @@ export const npmCli = {
   },
   /** The commit npm's provenance for name@version names, or null. */
   async provenanceCommit(name, version, repository) {
-    const args = ['view', `${name}@${version}`, 'dist.attestations', '--json', '--prefer-online'];
-    const result = run('npm', args);
-    if (result.status !== 0 && !notFound(result)) {
-      throw new Error(`npm view ${name}@${version} failed: ${result.stderr.trim().split('\n').pop()}`);
-    }
-    const url = result.status === 0 && result.stdout.trim() ? JSON.parse(result.stdout).url : null;
+    const url = viewField(name, version, 'dist.attestations')?.url;
     if (!url) return null;
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`npm's provenance for ${name}@${version}: HTTP ${response.status}`);
-    return provenanceCommitOf(await response.json(), repository);
+    return provenanceCommitOf(await (await fetchFromNpm(url)).json(), repository);
+  },
+  /** A hash of the tar inside the tarball npm serves for name@version, or null. */
+  async contentsOf(name, version) {
+    const url = viewField(name, version, 'dist.tarball');
+    if (!url) return null;
+    const gzipped = Buffer.from(await (await fetchFromNpm(url)).arrayBuffer());
+    return createHash('sha512').update(gunzipSync(gzipped)).digest('base64');
   },
   /** Throws unless the token works. Says nothing: npm's answer is the account's name. */
   whoami() {
