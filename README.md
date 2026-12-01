@@ -67,7 +67,8 @@ The workflow has two jobs. **plan** installs, builds and packs each package with
 says what a release would do. It runs the dependencies' install and build scripts,
 so it holds no credentials. **publish** installs nothing and takes only the tarballs
 from plan: it checks out the commit itself, reads names, versions and order from it,
-and runs every check on the tarballs again before npm sees one. With
+and runs every check on the tarballs again before npm publishes one, on what npm
+itself makes of each: the tree and manifest the pacote inside npm reads. With
 [`scripts/release.mjs`](scripts/release.mjs), package by package, dependencies first
 (`@catch.dev/core`, then `@catch.dev/react`, then `@catch.dev/next`, ...):
 
@@ -78,9 +79,11 @@ and runs every check on the tarballs again before npm sees one. With
   1.0.6, 1.1.0 or 2.0.0, or a prerelease of one): a version that skips some is
   refused as a likely typo, unless the workflow is run by hand with
   `allow_version_jump`.
-- **Checks the tarball.** Every member is a plain file or folder under `package/`,
-  named once (npm strips the first folder of every member, whatever its name, so a
-  second one would merge into the package); no links. It holds `LICENSE`,
+- **Checks the tarball.** Every member has exactly the header `yarn pack` writes (a
+  plain file: no folders, links or extension headers, no name prefix) and sits under
+  `package/`, named once. Tar readers differ on anything else, and npm strips the
+  first folder of every member, whatever its name. Then the rest runs on the tree and
+  manifest npm's own pacote reads, as `npm publish` will. It holds `LICENSE`,
   `README.md` and `dist/`, every file `package.json` names, and nothing else;
   `dist/` holds only `.js`, `.cjs`, `.mjs`, `.d.ts` and `.map` files and
   `dist/cjs/package.json`, no test files. No
@@ -97,8 +100,9 @@ and runs every check on the tarballs again before npm sees one. With
 A package that can't be released holds back itself and whatever depends on it; the
 rest go out, and the run fails, saying why. A run that stops partway can be re-run:
 what npm has is skipped, and a version npm has without its tag gets one, at the
-commit npm's provenance names. GitHub won't let the job's token push a tag on a
-commit whose workflows differ from main's, as an older commit's can: that is a
+commit npm's provenance names. GitHub refuses the job's token a tag on a commit
+whose workflow files differ from main's, as an older commit's can (catchdev-apple's
+release run 46546276685: both `git push` and the REST API were refused). That is a
 warning with the command to push the tag by hand, and the rest goes on. A package
 changed since its version went out, with no version bump, is pointed out in the
 run's summary.
