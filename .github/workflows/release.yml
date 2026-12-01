@@ -12,7 +12,8 @@
 #   publish  installs nothing, and trusts nothing from plan but the tarball
 #            bytes: it checks out the commit itself, takes names, versions and
 #            order from it, and checks every tarball again: its members must be
-#            yarn pack's own headers, and the rest runs on what the pacote
+#            yarn pack's own headers, its package.json exactly what yarn pack
+#            writes for the commit's, and the rest runs on what the pacote
 #            inside npm unpacks and reads. Then it publishes with provenance,
 #            waits until npm serves each version, and pushes the tags. It alone
 #            has the npm environment, and so the token.

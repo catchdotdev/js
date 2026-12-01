@@ -83,7 +83,10 @@ itself makes of each: the tree and manifest the pacote inside npm reads. With
   plain file: no folders, links or extension headers, no name prefix) and sits under
   `package/`, named once. Tar readers differ on anything else, and npm strips the
   first folder of every member, whatever its name. Then the rest runs on the tree and
-  manifest npm's own pacote reads, as `npm publish` will. It holds `LICENSE`,
+  manifest npm's own pacote reads, as `npm publish` will. Its `package.json` is
+  exactly what `yarn pack` writes for this commit's (`workspace:` ranges written out
+  as versions, and nothing else: no dependency, bin or script the commit lacks), and
+  `README.md` and `LICENSE` are the commit's own. It holds `LICENSE`,
   `README.md` and `dist/`, every file `package.json` names, and nothing else;
   `dist/` holds only `.js`, `.cjs`, `.mjs`, `.d.ts` and `.map` files and
   `dist/cjs/package.json`, no test files. No

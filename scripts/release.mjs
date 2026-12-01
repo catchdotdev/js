@@ -44,6 +44,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 
 /** Who the release tags say made them. Never a person: this repository is public. */
@@ -488,6 +489,9 @@ export function tarMembers(gzipped) {
     const name = header.subarray(0, 100).toString('utf8').replace(/\0.*$/s, '');
     const unlike = (what) =>
       new Error(`${name || 'a member with no name'}: ${what}, not a header yarn pack writes`);
+    // npm's reader cuts a name at its NUL only up to a newline: yarn pads the rest with zeros.
+    const end = header.indexOf(0);
+    if (end !== -1 && end < 100 && !empty(end, 100)) throw unlike('bytes after the end of its name');
     const type = field(156, 157);
     if (type !== '0') throw unlike(MEMBER_TYPES[type] ?? `a member of type "${type}"`);
     if (field(257, 265) !== 'ustar\u0000' + '00') throw unlike('another tar format');
@@ -519,7 +523,10 @@ export function memberProblems(members) {
   for (const { name } of members) {
     if (!name.startsWith('package/')) {
       problems.push(`${name}: outside package/`);
-    } else if (name.includes('\\') || name.split('/').some((part) => ['', '.', '..'].includes(part))) {
+    } else if (
+      /[\\\u0000-\u001f\u007f]/.test(name) ||
+      name.split('/').some((part) => ['', '.', '..'].includes(part))
+    ) {
       problems.push(`${name}: not a plain path`);
     } else if (seen.has(name)) {
       problems.push(`${name}: in the tarball twice`);
@@ -544,7 +551,13 @@ function listFiles(dir, prefix = '') {
 export function tarballProblems(dir, expected) {
   const files = listFiles(dir);
   if (!files.includes('package.json')) return ['package.json is missing'];
-  const manifest = readJson(path.join(dir, 'package.json'));
+  let manifest;
+  try {
+    // As npm reads it: a byte-order mark at the start is dropped.
+    manifest = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    return ['package.json is not JSON'];
+  }
   const papers = ['package.json', 'LICENSE', 'README.md'];
   const problems = manifestProblems(manifest, expected);
   for (const paper of papers.slice(1)) {
@@ -635,6 +648,76 @@ export async function packedProblems(file, into, expected, pacote) {
   return { problems: [...new Set(problems)], files, manifest };
 }
 
+/**
+ * The package.json `yarn pack` writes for a workspace: the checkout's, its
+ * workspace: ranges written out as versions (* as V, ^ as ^V, ~ as ~V, a
+ * range as itself), with two-space indents and no newline at the end. The
+ * seven packages' real tarballs match it byte for byte. yarn also copies some
+ * publishConfig fields (main, exports, bin, ...) into the manifest: none of
+ * ours has one, so one is refused here rather than modelled on a guess.
+ */
+export function packedManifest(manifest, versionOf) {
+  const packed = structuredClone(manifest);
+  for (const key of Object.keys(packed.publishConfig ?? {})) {
+    if (!['access', 'registry'].includes(key)) {
+      throw new Error(`publishConfig.${key} changes what yarn pack writes, which the release doesn't model`);
+    }
+  }
+  for (const field of DEPENDENCY_FIELDS) {
+    for (const [dep, range] of Object.entries(packed[field] ?? {})) {
+      if (!String(range).startsWith('workspace:')) continue;
+      const selector = range.slice('workspace:'.length);
+      const version = versionOf(dep);
+      if (version && selector === '*') packed[field][dep] = version;
+      else if (version && (selector === '^' || selector === '~'))
+        packed[field][dep] = `${selector}${version}`;
+      else if (version && /^[~^]?\d+\.\d+\.\d+\S*$/.test(selector)) packed[field][dep] = selector;
+      else throw new Error(`${field} has ${dep} "${range}", which the release doesn't model`);
+    }
+  }
+  return JSON.stringify(packed, null, 2);
+}
+
+/**
+ * Problems with what a tarball took from the commit. Its package.json must be
+ * exactly what yarn pack writes for the checkout's: no field added or changed
+ * (a dependency, a bin, a script would reach every install). README.md and
+ * LICENSE must be the checkout's own. (dist/ is built, and can't be compared.)
+ */
+export function commitProblems(unpacked, source, versionOf) {
+  const problems = [];
+  const file = (dir, name) => (existsSync(path.join(dir, name)) ? readFileSync(path.join(dir, name)) : null);
+  let expected;
+  try {
+    expected = packedManifest(readJson(path.join(source, 'package.json')), versionOf);
+  } catch (error) {
+    return [`package.json: ${error.message}`];
+  }
+  const actual = file(unpacked, 'package.json')?.toString('utf8');
+  if (actual !== undefined && actual !== expected) {
+    let fields = [];
+    try {
+      const [ours, theirs] = [JSON.parse(expected), JSON.parse(actual)];
+      fields = [...new Set([...Object.keys(ours), ...Object.keys(theirs)])]
+        .filter((key) => !isDeepStrictEqual(ours[key], theirs[key]))
+        .map((key) => (/^[\w.@$-]{1,40}$/.test(key) ? key : 'a field with an odd name'));
+    } catch {
+      // not JSON: said below
+    }
+    problems.push(
+      fields.length
+        ? `package.json differs from this commit's in ${fields.slice(0, 5).join(', ')}`
+        : `package.json is written differently from what yarn pack writes for this commit`,
+    );
+  }
+  for (const paper of ['README.md', 'LICENSE']) {
+    const theirs = file(unpacked, paper);
+    if (theirs && !theirs.equals(file(source, paper) ?? Buffer.alloc(0)))
+      problems.push(`${paper} differs from this commit's`);
+  }
+  return problems;
+}
+
 /** The tarball's file name: @catch.dev/core 1.0.5 → catch.dev-core-1.0.5.tgz. */
 export const tarballName = (name, version) => `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
 
@@ -690,6 +773,12 @@ export async function assess({ root, dir, sha, repository, npm, git, pacote, all
         p.problems.push(...read.problems);
         p.files = read.files;
         packed = read.manifest;
+        if (packed) {
+          const versionOf = (dep) => workspaces.find((w) => w.manifest.name === dep)?.manifest.version;
+          p.problems.push(
+            ...commitProblems(path.join(scratch, p.tarball), path.join(root, folder), versionOf),
+          );
+        }
       }
 
       const registry = npm.view(name) ?? { versions: [], latest: null };

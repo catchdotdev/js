@@ -34,6 +34,7 @@ import {
   memberProblems,
   npmFolder,
   npmPacote,
+  packedManifest,
   packedProblems,
   plan,
   provenanceCommitOf,
@@ -390,6 +391,13 @@ test('a refused package holds back what needs it, through other packages too, an
 
 test('a good tarball passes', (t) => {
   assert.deepEqual(tarballProblems(write(scratch(t), goodTarball()), expected), []);
+});
+
+test('a package.json that is not JSON is refused, and one with a byte-order mark is read as npm reads it', (t) => {
+  const broken = write(scratch(t), goodTarball({ 'package.json': '{ not json' }));
+  assert.deepEqual(tarballProblems(broken, expected), ['package.json is not JSON']);
+  const marked = `\uFEFF${JSON.stringify(manifest('@catch.dev/core', '1.0.5'), null, 2)}`;
+  assert.deepEqual(tarballProblems(write(scratch(t), goodTarball({ 'package.json': marked })), expected), []);
 });
 
 test('a workspace: range left in a packed package.json is refused', (t) => {
@@ -876,7 +884,7 @@ function writeTar(members, { end = true } = {}) {
     const { name, content = '', type = '0', prefix = '', version = '00', checksumWidth = 6 } = member;
     const body = Buffer.isBuffer(content)
       ? content
-      : Buffer.from(typeof content === 'string' ? content : JSON.stringify(content));
+      : Buffer.from(typeof content === 'string' ? content : JSON.stringify(content, null, 2)); // as yarn writes JSON
     const header = Buffer.alloc(512);
     header.write(name, 0, 100, 'utf8');
     header.write('000644 \0', 100, 'latin1');
@@ -935,6 +943,11 @@ test('tarMembers reads the headers yarn pack writes, and refuses every other', (
     unlike({ name: 'package/a.js', version: '\0\0' }, 'another tar format'),
     unlike({ name: 'package/a.js', checksumWidth: 8 }, 'a checksum written another way'),
     unlike({ name: 'a.js', prefix: 'package' }, 'a name prefix'),
+    // npm's reader would keep what follows a NUL and a newline: package/a.js\nx/evil.
+    [
+      { name: 'package/a.js\0\nx/evil' },
+      'package/a.js: bytes after the end of its name, not a header yarn pack writes',
+    ],
   ]) {
     assert.throws(() => tarMembers(tarOf([...goodMembers(), member])), { message: problem }, member.name);
   }
@@ -974,6 +987,7 @@ test('every member goes under package/, once, by a plain path', () => {
     ['package//a.js', 'package//a.js: not a plain path'],
     ['package/./a.js', 'package/./a.js: not a plain path'],
     ['package/a\\b.js', 'package/a\\b.js: not a plain path'],
+    ['package/a\nb.js', 'package/a\nb.js: not a plain path'],
     ['package/LICENSE', 'package/LICENSE: in the tarball twice'],
   ]) {
     assert.deepEqual(memberProblems([...ok, { name }]), [problem], name);
@@ -983,8 +997,8 @@ test('every member goes under package/, once, by a plain path', () => {
 });
 
 /** The release folder of a publish job, with one tarball for core, and assess() run on it. */
-async function assessCore(t, gzipped, npm = nothingOnNpm, git = onlyMain) {
-  const repo = fakeRepository(t, { core: goodTarball() });
+async function assessCore(t, gzipped, { npm = nothingOnNpm, git = onlyMain, source = goodTarball() } = {}) {
+  const repo = fakeRepository(t, { core: source });
   const dir = scratch(t);
   writeFileSync(path.join(dir, 'catch.dev-core-1.0.5.tgz'), gzipped);
   const unpacked = [];
@@ -1064,6 +1078,86 @@ test("a tarball npm can't read is refused", async (t) => {
   const read = await packedProblems(file, path.join(scratch(t), 'npm'), expected, pacote);
   assert.equal(read.problems.length, 1, read.problems.join('\n'));
   assert.match(read.problems[0], /^npm can't read it: /);
+});
+
+test('the expected package.json is what yarn pack writes: workspace ranges as versions, and nothing guessed', () => {
+  const versionOf = (dep) => ({ '@catch.dev/core': '1.0.5' })[dep];
+  const packed = (field, deps, more = {}) =>
+    JSON.parse(packedManifest({ name: 'x', version: '1.0.0', [field]: deps, ...more }, versionOf))[field];
+  const core = (range) => ({ '@catch.dev/core': range });
+  assert.deepEqual(packed('dependencies', core('workspace:*')), core('1.0.5'));
+  assert.deepEqual(packed('peerDependencies', core('workspace:^')), core('^1.0.5'));
+  assert.deepEqual(packed('optionalDependencies', core('workspace:~')), core('~1.0.5'));
+  // As browser-script's real tarball shows: devDependencies too.
+  assert.deepEqual(packed('devDependencies', core('workspace:*')), core('1.0.5'));
+  assert.deepEqual(packed('dependencies', core('workspace:^1.0.4')), core('^1.0.4'));
+  assert.deepEqual(packed('dependencies', { react: '^18' }), { react: '^18' });
+  assert.throws(
+    () => packed('dependencies', core('workspace:packages/core')),
+    /which the release doesn't model/,
+  );
+  assert.throws(
+    () => packed('dependencies', { '@catch.dev/other': 'workspace:*' }),
+    /which the release doesn't model/,
+  );
+  assert.throws(
+    () => packed('dependencies', {}, { publishConfig: { access: 'public', main: './dist/x.js' } }),
+    /publishConfig\.main changes what yarn pack writes/,
+  );
+  // The checkout's key order, two-space indents, no newline at the end.
+  assert.equal(
+    packedManifest({ version: '1.0.0', name: 'x' }, versionOf),
+    '{\n  "version": "1.0.0",\n  "name": "x"\n}',
+  );
+});
+
+/** goodMembers(), with core's package.json given these fields too. */
+const withManifest = (more) => goodMembers({ 'package.json': manifest('@catch.dev/core', '1.0.5', more) });
+
+test('tamper10: a tarball whose package.json gained a dependency and a bin is refused', async (t) => {
+  // yarn's own tarball with package.json alone changed, its header written as yarn writes one.
+  // npm would install the dependency (and run its scripts) for every customer, and the bin
+  // would shadow their own node.
+  const added = { dependencies: { 'an-attackers-package': '1.0.0' }, bin: { node: 'dist/index.js' } };
+  const { core } = await assessCore(t, tarOf(withManifest(added)));
+  assert.deepEqual(core.problems, ["package.json differs from this commit's in dependencies, bin"]);
+  assert.equal(core.refused, true);
+});
+
+test('a changed bin, a changed script, or a field the commit lacks is refused', async (t) => {
+  const commit = { bin: { catch: './dist/index.js' }, scripts: { build: 'rollup -c' } };
+  const source = goodTarball({ 'package.json': manifest('@catch.dev/core', '1.0.5', commit) });
+  assert.deepEqual((await assessCore(t, tarOf(withManifest(commit)), { source })).core.problems, []);
+  for (const [packed, field] of [
+    [{ ...commit, bin: { node: './dist/index.js' } }, 'bin'],
+    [{ ...commit, scripts: { build: 'rollup -c && node steal.js' } }, 'scripts'],
+    [{ ...commit, funding: 'https://catch.dev/funding' }, 'funding'],
+    [{ bin: commit.bin }, 'scripts'],
+  ]) {
+    const { core } = await assessCore(t, tarOf(withManifest(packed)), { source });
+    assert.deepEqual(core.problems, [`package.json differs from this commit's in ${field}`], field);
+  }
+});
+
+test("a package.json written differently, and a README or LICENSE that isn't the commit's, are refused", async (t) => {
+  const text = JSON.stringify(manifest('@catch.dev/core', '1.0.5'), null, 2);
+  for (const written of [
+    `${text}\n`,
+    text.replace('"author": "catch.dev",', '"author": "someone",\n  "author": "catch.dev",'),
+    `﻿${text}`,
+  ]) {
+    const { core } = await assessCore(t, tarOf(goodMembers({ 'package.json': written })));
+    assert.ok(
+      core.problems.includes(
+        'package.json is written differently from what yarn pack writes for this commit',
+      ),
+      `${JSON.stringify(written.slice(0, 30))}: ${core.problems.join('; ')}`,
+    );
+  }
+  for (const paper of ['README.md', 'LICENSE']) {
+    const { core } = await assessCore(t, tarOf(goodMembers({ [paper]: 'Something else\n' })));
+    assert.deepEqual(core.problems, [`${paper} differs from this commit's`], paper);
+  }
 });
 
 /** core's manifest with a script npm runs on every install: what each trick below smuggles in. */
@@ -1148,9 +1242,9 @@ test('a change made without a version bump is told from the tar inside the gzip,
     provenanceCommit: async () => null,
   });
   const tagged = { tagCommit: () => SHA, isOnMain: () => true };
-  const same = await assessCore(t, ours, onNpm(theirs), tagged);
+  const same = await assessCore(t, ours, { npm: onNpm(theirs), git: tagged });
   assert.deepEqual([same.core.action, same.core.warning], ['skip', undefined]);
-  const changed = await assessCore(t, ours, onNpm('another tar'), tagged);
+  const changed = await assessCore(t, ours, { npm: onNpm('another tar'), git: tagged });
   assert.match(changed.core.warning, /has changed since npm got it/);
 });
 
@@ -1628,6 +1722,21 @@ test('the command line refuses a tarball with a second folder beside package/, b
   assert.deepEqual(repo.published(), []);
   assert.match(published.out, /refused: @catch\.dev\/core@1\.0\.5: x\/package\.json: outside package\//);
   assert.match(published.out, /blocked: @catch\.dev\/react@0\.0\.5: it needs @catch\.dev\/core/);
+  assert.equal(repo.originGit('tag', '--list'), '');
+});
+
+test('the command line refuses tamper10, a package.json that gained a dependency and a bin, before npm sees it', (t) => {
+  const repo = cliRepository(t, { core: core(), react: react() });
+  assert.equal(repo.run('plan').status, 0);
+  const added = { dependencies: { 'an-attackers-package': '1.0.0' }, bin: { node: 'dist/index.js' } };
+  writeFileSync(path.join(repo.out, 'catch.dev-core-1.0.5.tgz'), tarOf(withManifest(added)));
+  const published = repo.run('publish');
+  assert.equal(published.status, 1, published.out);
+  assert.deepEqual(repo.published(), []);
+  assert.match(
+    published.out,
+    /refused: @catch\.dev\/core@1\.0\.5: package\.json differs from this commit's in dependencies, bin/,
+  );
   assert.equal(repo.originGit('tag', '--list'), '');
 });
 
