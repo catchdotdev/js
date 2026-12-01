@@ -1043,6 +1043,29 @@ test("a good tarball passes what npm itself makes of it: its pacote's tree and m
   );
 });
 
+test('the manifest checked is the one npm publishes: npm adds an install script for a binding.gyp', async (t) => {
+  // No package.json script, yet npm would build it on every install.
+  const file = path.join(scratch(t), 'catch.dev-core-1.0.5.tgz');
+  writeFileSync(
+    file,
+    tarOf([...goodMembers(), { name: 'package/binding.gyp', content: "{ 'targets': [] }" }]),
+  );
+  const read = await packedProblems(file, path.join(scratch(t), 'npm'), expected, pacote);
+  assert.equal(read.manifest.scripts.install, 'node-gyp rebuild');
+  assert.ok(
+    read.problems.includes('package.json: scripts.install would run on every install of the package'),
+    read.problems.join('\n'),
+  );
+});
+
+test("a tarball npm can't read is refused", async (t) => {
+  const file = path.join(scratch(t), 'catch.dev-core-1.0.5.tgz');
+  writeFileSync(file, 'not a tarball');
+  const read = await packedProblems(file, path.join(scratch(t), 'npm'), expected, pacote);
+  assert.equal(read.problems.length, 1, read.problems.join('\n'));
+  assert.match(read.problems[0], /^npm can't read it: /);
+});
+
 /** core's manifest with a script npm runs on every install: what each trick below smuggles in. */
 const smuggled = () => manifest('@catch.dev/core', '1.0.5', { scripts: { postinstall: 'node steal.js' } });
 /** A header and body for package/package.json, without an end: a member's body in two tricks. */
