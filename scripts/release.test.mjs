@@ -32,6 +32,9 @@ import {
   manifestProblems,
   markBlocked,
   memberProblems,
+  npmFolder,
+  npmPacote,
+  packedProblems,
   plan,
   provenanceCommitOf,
   refusedOf,
@@ -41,11 +44,13 @@ import {
   tarballProblems,
   tarMembers,
   textProblems,
-  untar,
   yarnPack,
 } from './release.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+/** npm's own folder, and its pacote, which the release reads every tarball with. */
+const npmHere = npmFolder();
+const pacote = npmPacote(npmHere, mkdtempSync(path.join(os.tmpdir(), 'release-test-npm-cache-')));
 const SHA = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
 
@@ -710,7 +715,6 @@ function fakeRepository(t, packages) {
   return {
     root: dir,
     pack: (packageDir, file) => writeFileSync(file, tarOf(filesOf(packageDir))),
-    unpack: untar,
   };
 }
 const onlyMain = { tagCommit: () => null, isOnMain: () => true };
@@ -728,6 +732,7 @@ const planIn = (t, repo, more = {}) =>
     repository: 'catchdotdev/js',
     npm: nothingOnNpm,
     git: onlyMain,
+    pacote,
     ...more,
   });
 
@@ -756,6 +761,7 @@ test('the plan packs every package and would publish what npm lacks, dependencie
     repository: 'catchdotdev/js',
     npm: nothingOnNpm,
     git: onlyMain,
+    pacote,
   });
   assert.deepEqual(result.packages.map(describePlanned), [
     'would publish @catch.dev/core@1.0.5 as "latest" (not on npm yet), then tag @catch.dev/core@1.0.5',
@@ -853,39 +859,48 @@ test('a package whose tarball is missing is refused', async (t) => {
 // The archive's members --------------------------------------------------------
 
 /**
- * A gzipped tar of these members, written header by header the way anyone
- * could write one. 'zero' is a lone zero block between members.
+ * A tar of these members, header by header, as yarn pack writes one: plain
+ * files, "ustar\0" version "00", a checksum of six octal digits then a space
+ * and a NUL, a size of eleven digits then a space. A member can ask for what
+ * yarn pack never writes: another type, a prefix, a version, an eight-digit
+ * checksum. 'zero' is a lone zero block; { end: false } leaves off the two
+ * zero blocks that end an archive. (The fake yarn below writes with it too.)
  */
-function tarOf(members) {
+function writeTar(members, { end = true } = {}) {
   const blocks = [];
   for (const member of members) {
     if (member === 'zero') {
       blocks.push(Buffer.alloc(512));
       continue;
     }
-    const { name, type = '0', content = '', linkname = '', prefix = '' } = member;
+    const { name, content = '', type = '0', prefix = '', version = '00', checksumWidth = 6 } = member;
     const body = Buffer.isBuffer(content)
       ? content
       : Buffer.from(typeof content === 'string' ? content : JSON.stringify(content));
     const header = Buffer.alloc(512);
-    header.write(name, 0, 100);
-    header.write('0000644\0', 100);
-    header.write('0000000\0', 108);
-    header.write('0000000\0', 116);
-    header.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124);
-    header.write('00000000000\0', 136);
-    header.write(' '.repeat(8), 148);
-    header.write(type, 156);
-    header.write(linkname, 157, 100);
-    header.write('ustar\0' + '00', 257);
-    header.write(prefix, 345, 155);
+    header.write(name, 0, 100, 'utf8');
+    header.write('000644 \0', 100, 'latin1');
+    header.write('000000 \0', 108, 'latin1');
+    header.write('000000 \0', 116, 'latin1');
+    header.write(`${body.length.toString(8).padStart(11, '0')} `, 124, 'latin1');
+    header.write('00000000000 ', 136, 'latin1');
+    header.write(' '.repeat(8), 148, 'latin1');
+    header.write(type, 156, 'latin1');
+    header.write('ustar\0', 257, 'latin1');
+    header.write(version, 263, 'latin1');
+    header.write('000000 \0', 329, 'latin1');
+    header.write('000000 \0', 337, 'latin1');
+    header.write(prefix, 345, 155, 'utf8');
     const sum = header.reduce((total, byte) => total + byte, 0);
-    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148);
+    const checksum = sum.toString(8).padStart(6, '0');
+    header.write(checksumWidth === 8 ? checksum.padStart(8, '0') : `${checksum} \0`, 148, 'latin1');
     blocks.push(header, body, Buffer.alloc((512 - (body.length % 512)) % 512));
   }
-  blocks.push(Buffer.alloc(1024));
-  return gzipSync(Buffer.concat(blocks));
+  if (end) blocks.push(Buffer.alloc(1024));
+  return Buffer.concat(blocks);
 }
+
+const tarOf = (members, options) => gzipSync(writeTar(members, options));
 
 /** A folder's files as tar members under package/, as yarn pack lists them. */
 function filesOf(dir, prefix = '') {
@@ -900,54 +915,70 @@ function filesOf(dir, prefix = '') {
 const goodMembers = (more = {}) =>
   Object.entries(goodTarball(more)).map(([file, content]) => ({ name: `package/${file}`, content }));
 
-test('tarMembers reads every member, on past a lone zero block, as npm does', () => {
-  const members = tarMembers(tarOf([...goodMembers(), 'zero', { name: 'x/package.json', content: '{}' }]));
-  assert.deepEqual(members.at(-1), { name: 'x/package.json', type: '0' });
+test('tarMembers reads the headers yarn pack writes, and refuses every other', () => {
   assert.deepEqual(
-    members.slice(0, -1).map((m) => m.name),
+    tarMembers(tarOf(goodMembers())).map((m) => m.name),
     Object.keys(goodTarball()).map((file) => `package/${file}`),
   );
-  // The ustar prefix is the front of the name: x and package/a.js make x/package/a.js.
-  assert.deepEqual(tarMembers(tarOf([{ prefix: 'x', name: 'package/a.js' }])), [
-    { name: 'x/package/a.js', type: '0' },
-  ]);
-  const tar = gunzipSync(tarOf([{ name: 'package/a.js', content: 'x'.repeat(1000) }]));
-  assert.throws(() => tarMembers(gzipSync(Buffer.concat([tar, Buffer.from('more')]))), /more after the end/);
+  const unlike = (member, what) => [member, `${member.name}: ${what}, not a header yarn pack writes`];
+  for (const [member, problem] of [
+    unlike({ name: 'package/', type: '5' }, 'a folder'),
+    unlike({ name: 'package/b.js', type: '1' }, 'a hard link'),
+    unlike({ name: 'package/b.js', type: '2' }, 'a symbolic link'),
+    unlike({ name: 'package/tty', type: '3' }, 'a character device'),
+    unlike({ name: 'package/disk', type: '4' }, 'a block device'),
+    unlike({ name: 'package/pipe', type: '6' }, 'a FIFO'),
+    unlike({ name: 'package/old', type: '\0' }, 'a member of type "\0"'),
+    unlike({ name: 'PaxHeader/a.js', type: 'x' }, 'an extended header'),
+    unlike({ name: '././@LongLink', type: 'L' }, 'a GNU long name'),
+    unlike({ name: 'package/v', type: 'V' }, 'a member of type "V"'),
+    unlike({ name: 'package/a.js', version: '\0\0' }, 'another tar format'),
+    unlike({ name: 'package/a.js', checksumWidth: 8 }, 'a checksum written another way'),
+    unlike({ name: 'a.js', prefix: 'package' }, 'a name prefix'),
+  ]) {
+    assert.throws(() => tarMembers(tarOf([...goodMembers(), member])), { message: problem }, member.name);
+  }
+  const tar = writeTar([{ name: 'package/a.js', content: 'x'.repeat(1000) }]);
+  const changed = (edit) => {
+    const copy = Buffer.from(tar);
+    edit(copy);
+    return gzipSync(copy);
+  };
+  assert.throws(
+    () => tarMembers(changed((h) => h.write('00000001750\0', 124, 'latin1'))),
+    /a size written another way/,
+  );
+  assert.throws(() => tarMembers(changed((h) => h.write('real', 157, 'latin1'))), /a link name/);
+  assert.throws(() => tarMembers(changed((h) => (h[0] = 'q'.charCodeAt(0)))), /a wrong checksum/);
   assert.throws(() => tarMembers(gzipSync(tar.subarray(0, 700))), /ends inside a member/);
-  const damaged = Buffer.from(tar);
-  damaged[0] = 'q'.charCodeAt(0);
-  assert.throws(() => tarMembers(gzipSync(damaged)), /a damaged tar header/);
+  assert.throws(
+    () => tarMembers(gzipSync(Buffer.concat([tar, Buffer.from('more')]))),
+    /more after the first zero block/,
+  );
+  // A lone zero block ends the members: npm's reader would go on past it.
+  assert.throws(
+    () => tarMembers(tarOf([...goodMembers(), 'zero', { name: 'package/later.js' }])),
+    /more after the first zero block/,
+  );
 });
 
-test('a tarball holds plain files and folders under package/ only, each named once by a plain path', () => {
-  const ok = [
-    { name: 'package/', type: '5' },
-    { name: 'package/LICENSE', type: '0' },
-    { name: 'package/dist/', type: '5' },
-    { name: 'package/dist/a.js', type: '\0' },
-  ];
+test('every member goes under package/, once, by a plain path', () => {
+  const ok = [{ name: 'package/LICENSE' }, { name: 'package/dist/a.js' }];
   assert.deepEqual(memberProblems(ok), []);
-  for (const [member, problem] of [
-    [{ name: 'x/package.json', type: '0' }, 'x/package.json: outside package/'],
-    [{ name: 'Package/a.js', type: '0' }, 'Package/a.js: outside package/'],
-    [{ name: '/package/a.js', type: '0' }, '/package/a.js: outside package/'],
-    [{ name: 'package/../a.js', type: '0' }, 'package/../a.js: not a plain path'],
-    [{ name: 'package//a.js', type: '0' }, 'package//a.js: not a plain path'],
-    [{ name: 'package/a\\b.js', type: '0' }, 'package/a\\b.js: not a plain path'],
-    [{ name: 'package/LICENSE', type: '0' }, 'package/LICENSE: in the tarball twice'],
-    [{ name: 'package/b.js', type: '1' }, 'package/b.js: a hard link, not a plain file or folder'],
-    [{ name: 'package/b.js', type: '2' }, 'package/b.js: a symbolic link, not a plain file or folder'],
-    [{ name: 'package/tty', type: '3' }, 'package/tty: a character device, not a plain file or folder'],
-    [{ name: 'package/disk', type: '4' }, 'package/disk: a block device, not a plain file or folder'],
-    [{ name: 'package/pipe', type: '6' }, 'package/pipe: a FIFO, not a plain file or folder'],
-    [{ name: 'PaxHeader/a.js', type: 'x' }, 'PaxHeader/a.js: an extended header, not a plain file or folder'],
-    [{ name: '././@LongLink', type: 'L' }, '././@LongLink: a GNU long name, not a plain file or folder'],
-    [{ name: 'package/v', type: 'V' }, 'package/v: a member of type "V", not a plain file or folder'],
+  for (const [name, problem] of [
+    ['x/package.json', 'x/package.json: outside package/'],
+    ['Package/a.js', 'Package/a.js: outside package/'],
+    ['/package/a.js', '/package/a.js: outside package/'],
+    ['package', 'package: outside package/'],
+    ['package/../a.js', 'package/../a.js: not a plain path'],
+    ['package//a.js', 'package//a.js: not a plain path'],
+    ['package/./a.js', 'package/./a.js: not a plain path'],
+    ['package/a\\b.js', 'package/a\\b.js: not a plain path'],
+    ['package/LICENSE', 'package/LICENSE: in the tarball twice'],
   ]) {
-    assert.deepEqual(memberProblems([...ok, member]), [problem], member.name);
+    assert.deepEqual(memberProblems([...ok, { name }]), [problem], name);
   }
-  assert.deepEqual(memberProblems([{ name: 'package', type: '0' }]), ['package: not a folder']);
-  const many = Array.from({ length: 8 }, (_, i) => ({ name: `x/${i}.js`, type: '0' }));
+  const many = Array.from({ length: 8 }, (_, i) => ({ name: `x/${i}.js` }));
   assert.deepEqual(memberProblems(many).slice(-2), ['x/4.js: outside package/', 'and 3 more']);
 });
 
@@ -957,9 +988,12 @@ async function assessCore(t, gzipped, npm = nothingOnNpm, git = onlyMain) {
   const dir = scratch(t);
   writeFileSync(path.join(dir, 'catch.dev-core-1.0.5.tgz'), gzipped);
   const unpacked = [];
-  const unpack = (file, into) => {
-    unpacked.push(file);
-    untar(file, into);
+  const watched = {
+    extract: (file, into) => {
+      unpacked.push(file);
+      return pacote.extract(file, into);
+    },
+    manifest: (file) => pacote.manifest(file),
   };
   const result = await assess({
     root: repo.root,
@@ -968,12 +1002,12 @@ async function assessCore(t, gzipped, npm = nothingOnNpm, git = onlyMain) {
     repository: 'catchdotdev/js',
     npm,
     git,
-    unpack,
+    pacote: watched,
   });
   return { core: result.packages[0], unpacked };
 }
 
-test('a tarball with a second folder beside package/ is refused before anything in it is unpacked', async (t) => {
+test('a tarball with a second folder beside package/ is refused before npm unpacks it', async (t) => {
   // npm strips the first folder of every member: x/ would merge into the
   // package, its package.json with a postinstall in place of package/'s.
   const extra = [
@@ -991,14 +1025,91 @@ test('a tarball with a second folder beside package/ is refused before anything 
 
 test('a tarball whose package is a link to a tree elsewhere is refused', async (t) => {
   const elsewhere = goodMembers().map((m) => ({ ...m, name: m.name.replace(/^package\//, 'real/') }));
-  const { core, unpacked } = await assessCore(
-    t,
-    tarOf([{ name: 'package', type: '2', linkname: 'real' }, ...elsewhere]),
-  );
+  const { core, unpacked } = await assessCore(t, tarOf([{ name: 'package', type: '2' }, ...elsewhere]));
   assert.deepEqual(unpacked, []);
-  assert.equal(core.problems[0], 'package: a symbolic link, not a plain file or folder');
+  assert.deepEqual(core.problems, [
+    "catch.dev-core-1.0.5.tgz can't be read: package: a symbolic link, not a header yarn pack writes",
+  ]);
   assert.equal(core.refused, true);
 });
+
+test("a good tarball passes what npm itself makes of it: its pacote's tree and manifest", async (t) => {
+  const { core, unpacked } = await assessCore(t, tarOf(goodMembers()));
+  assert.equal(unpacked.length, 1);
+  assert.deepEqual(core.problems, []);
+  assert.deepEqual(
+    core.files.map((f) => f.file),
+    Object.keys(goodTarball()).sort(),
+  );
+});
+
+/** core's manifest with a script npm runs on every install: what each trick below smuggles in. */
+const smuggled = () => manifest('@catch.dev/core', '1.0.5', { scripts: { postinstall: 'node steal.js' } });
+/** A header and body for package/package.json, without an end: a member's body in two tricks. */
+const hiddenHeader = () => writeTar([{ name: 'package/package.json', content: smuggled() }], { end: false });
+
+const TRICKS = [
+  {
+    // npm reads a name's prefix only for version "00": to it this is cjs/package.json,
+    // which is package.json once the first folder goes. Others read package/dist/cjs/package.json.
+    trick: 'the ustar version field',
+    make: () =>
+      tarOf([
+        ...goodMembers(),
+        { name: 'cjs/package.json', prefix: 'package/dist', version: '\0\0', content: smuggled() },
+      ]),
+    members: 'cjs/package.json: another tar format, not a header yarn pack writes',
+  },
+  {
+    // npm reads the checksum across 12 bytes: this header fails it there, so npm skips it
+    // and reads its body as the next header, a package.json. Others see one file.
+    trick: 'the checksum width',
+    make: () =>
+      tarOf([
+        ...goodMembers(),
+        { name: 'package/dist/smuggle.js', checksumWidth: 8, content: hiddenHeader() },
+      ]),
+    members: 'package/dist/smuggle.js: a checksum written another way, not a header yarn pack writes',
+  },
+  {
+    // npm takes a folder to have no body, and reads this one's body as the next header.
+    trick: "a folder's body",
+    make: () => tarOf([...goodMembers(), { name: 'package/dist/node/', type: '5', content: hiddenHeader() }]),
+    members: 'package/dist/node/: a folder, not a header yarn pack writes',
+  },
+  {
+    // npm reads on into a second gzip member, where package.json comes again.
+    trick: 'two gzip members',
+    make: () =>
+      Buffer.concat([
+        gzipSync(writeTar(goodMembers(), { end: false })),
+        gzipSync(writeTar([{ name: 'package/package.json', content: smuggled() }])),
+      ]),
+    members: 'package/package.json: in the tarball twice',
+  },
+];
+
+for (const { trick, make, members } of TRICKS) {
+  test(`a tarball that plays on ${trick} is refused by the member check, and by npm's own reading of it`, async (t) => {
+    const gzipped = make();
+    let found;
+    try {
+      found = memberProblems(tarMembers(gzipped));
+    } catch (error) {
+      found = [error.message];
+    }
+    assert.deepEqual(found, [members]);
+    // npm's pacote, with the members unchecked, finds the install script the trick hid.
+    const file = path.join(scratch(t), 'catch.dev-core-1.0.5.tgz');
+    writeFileSync(file, gzipped);
+    const read = await packedProblems(file, path.join(scratch(t), 'npm'), expected, pacote);
+    assert.equal(read.manifest?.scripts?.postinstall, 'node steal.js');
+    assert.ok(
+      read.problems.includes('package.json: scripts.postinstall would run on every install of the package'),
+      read.problems.join('\n'),
+    );
+  });
+}
 
 test('a change made without a version bump is told from the tar inside the gzip, whatever zlib made the gzip', async (t) => {
   const tar = gunzipSync(tarOf(goodMembers()));
@@ -1300,16 +1411,22 @@ done(1);
 `;
 
 const FAKE_YARN = `#!${process.execPath}
-// yarn pack --out <file>, in a package's folder: the folder as it is, under package/.
+// yarn pack --out <file>, in a package's folder: its files under package/, written as yarn writes them.
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { gzipSync } = require('node:zlib');
+${writeTar.toString()}
 const args = process.argv.slice(2);
 if (args[0] !== 'pack') process.exit(1);
-const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-yarn-'));
-fs.cpSync(process.cwd(), path.join(staging, 'package'), { recursive: true });
-execFileSync('tar', ['--format=ustar', '-czf', args[args.indexOf('--out') + 1], '-C', staging, 'package']);
+const files = [];
+(function walk(prefix) {
+  for (const entry of fs.readdirSync(path.join(process.cwd(), prefix), { withFileTypes: true })) {
+    const relative = prefix ? prefix + '/' + entry.name : entry.name;
+    if (entry.isDirectory()) walk(relative);
+    else files.push({ name: 'package/' + relative, content: fs.readFileSync(path.join(process.cwd(), relative)) });
+  }
+})('');
+fs.writeFileSync(args[args.indexOf('--out') + 1], gzipSync(writeTar(files)));
 `;
 
 /**
@@ -1340,6 +1457,8 @@ function cliRepository(t, packages, registry = {}) {
     COPYFILE_DISABLE: '1', // no ._ files in tarballs made on a Mac
     FAKE_NPM_STATE: state,
     GITHUB_REPOSITORY: 'catchdotdev/js',
+    // The fake npm comes first on the PATH; the release reads tarballs with the real one's pacote.
+    RELEASE_NPM_FOLDER: npmHere,
   };
   const gitIn =
     (cwd) =>
@@ -1436,19 +1555,20 @@ test("the command line refuses a tarball that isn't the package this checkout na
   const repo = cliRepository(t, { core: core(), react: react() });
   assert.equal(repo.run('plan').status, 0);
   // What an install script in the plan job could leave: another package under core's name, with a plan to match.
-  const evil = path.join(repo.base, 'evil');
-  write(evil, {
-    'package/package.json': manifest('@catch.dev/core', '99.0.0', {
-      scripts: { postinstall: 'node steal.js' },
-    }),
-    'package/LICENSE': 'x',
-    'package/README.md': 'x',
-    'package/dist/index.js': '',
-  });
+  // Written as yarn writes a tarball, so it gets past the member check to what npm itself makes of it.
   const tarball = path.join(repo.out, 'catch.dev-core-1.0.5.tgz');
-  spawnSync('tar', ['--format=ustar', '-czf', tarball, '-C', evil, 'package'], {
-    env: { ...process.env, COPYFILE_DISABLE: '1' },
-  });
+  writeFileSync(
+    tarball,
+    tarOf([
+      {
+        name: 'package/package.json',
+        content: manifest('@catch.dev/core', '99.0.0', { scripts: { postinstall: 'node steal.js' } }),
+      },
+      { name: 'package/LICENSE', content: 'x' },
+      { name: 'package/README.md', content: 'x' },
+      { name: 'package/dist/index.js', content: '' },
+    ]),
+  );
   const planFile = path.join(repo.out, 'plan.json');
   const saved = JSON.parse(readFileSync(planFile, 'utf8'));
   saved.packages[0].integrity = integrityOf(tarball);
@@ -1681,7 +1801,7 @@ test(
       npm: nothingOnNpm,
       git: onlyMain,
       pack: yarnPack,
-      unpack: untar,
+      pacote,
     });
     assert.deepEqual(
       result.packages.map((p) => p.problems),

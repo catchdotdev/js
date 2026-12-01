@@ -24,6 +24,7 @@
 //   RELEASE_ALLOW_VERSION_JUMP  "true" to release a version that skips some
 //   REPOSITORY_PRIVATE          "false" when the repository is public
 //   NODE_AUTH_TOKEN             npm's token, publish only
+//   RELEASE_NPM_FOLDER          tests only: the npm whose pacote reads the tarballs
 //
 // The rules are the exported functions; release.test.mjs tests them.
 import { spawnSync } from 'node:child_process';
@@ -39,6 +40,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -451,56 +453,12 @@ export function sourceMapProblems(file, map) {
 const DIST_FILE = /^dist\/(?:[^/.][^/]*\/)*[^/.][^/]*\.(?:js|cjs|mjs|d\.ts|map)$|^dist\/cjs\/package\.json$/;
 const TEST_FILE = /(?:^|\/)(?:__tests__|__mocks__)\/|\.(?:test|spec)\.[^/]+$/;
 
-/**
- * The members of a gzipped tar, read header by header the way npm's tar
- * reader reads them: on past a lone zero block, to the end-of-archive pair.
- * Only ustar headers, which is what `yarn pack` writes, are read for names;
- * an extension header (pax, GNU long names) could rename the member after it,
- * so it comes back as a member of its own type, to be refused.
- */
-export function tarMembers(gzipped) {
-  const data = gunzipSync(gzipped);
-  const members = [];
-  let offset = 0;
-  while (offset + 512 <= data.length) {
-    const header = data.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) {
-      const next = data.subarray(offset + 512, offset + 1024);
-      offset += 512;
-      if (next.length === 512 && next.every((byte) => byte === 0)) {
-        offset += 512;
-        break;
-      }
-      continue;
-    }
-    const text = (start, length) => {
-      const field = header.subarray(start, start + length);
-      const end = field.indexOf(0);
-      return field.subarray(0, end === -1 ? length : end).toString('utf8');
-    };
-    let sum = 0;
-    for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 0x20 : header[i];
-    if (sum !== parseInt(text(148, 8).trim(), 8)) throw new Error('a damaged tar header');
-    const size = text(124, 12).trim();
-    if (!/^[0-7]+$/.test(size)) throw new Error("a tar header with a size this can't read");
-    const prefix = header.subarray(257, 263).toString('latin1') === 'ustar\0' ? text(345, 155) : '';
-    members.push({
-      name: prefix ? `${prefix}/${text(0, 100)}` : text(0, 100),
-      type: String.fromCharCode(header[156]),
-    });
-    offset += 512 + Math.ceil(parseInt(size, 8) / 512) * 512;
-  }
-  if (offset > data.length) throw new Error('the archive ends inside a member');
-  if (data.subarray(offset).some((byte) => byte !== 0))
-    throw new Error('there is more after the end of the archive');
-  return members;
-}
-
 const MEMBER_TYPES = {
   1: 'a hard link',
   2: 'a symbolic link',
   3: 'a character device',
   4: 'a block device',
+  5: 'a folder',
   6: 'a FIFO',
   7: 'a contiguous file',
   g: 'a global extended header',
@@ -510,31 +468,63 @@ const MEMBER_TYPES = {
 };
 
 /**
- * Problems with a tarball's members. npm strips the first folder of every
- * member, whatever it is called, so anything outside package/ would merge
- * into the package unchecked. Each member must be a plain file or folder
- * under package/, named once, by a plain path; package itself a folder.
+ * The members of a gzipped tar that `yarn pack` wrote, or an error naming the
+ * first member whose header it didn't write. Tar readers part ways over
+ * anything else (npm's reads a name's prefix only for version "00", a checksum
+ * across 12 bytes, a folder as having no body), so only yarn's exact header
+ * passes: a plain file, "ustar\0" version "00", a checksum of six octal digits
+ * then a space and a NUL, a size of eleven digits then a space, no link name,
+ * no name prefix. The first zero block ends the members; only zeros follow.
+ */
+export function tarMembers(gzipped) {
+  const data = gunzipSync(gzipped);
+  const members = [];
+  let offset = 0;
+  while (offset + 512 <= data.length) {
+    const header = data.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const field = (start, end) => header.subarray(start, end).toString('latin1');
+    const empty = (start, end) => header.subarray(start, end).every((byte) => byte === 0);
+    const name = header.subarray(0, 100).toString('utf8').replace(/\0.*$/s, '');
+    const unlike = (what) =>
+      new Error(`${name || 'a member with no name'}: ${what}, not a header yarn pack writes`);
+    const type = field(156, 157);
+    if (type !== '0') throw unlike(MEMBER_TYPES[type] ?? `a member of type "${type}"`);
+    if (field(257, 265) !== 'ustar\u0000' + '00') throw unlike('another tar format');
+    if (!/^[0-7]{6} \0$/.test(field(148, 156))) throw unlike('a checksum written another way');
+    if (!/^[0-7]{11} $/.test(field(124, 136))) throw unlike('a size written another way');
+    if (!empty(345, 500)) throw unlike('a name prefix');
+    if (!empty(157, 257)) throw unlike('a link name');
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 0x20 : header[i];
+    if (sum !== parseInt(field(148, 154), 8)) throw unlike('a wrong checksum');
+    members.push({ name, type });
+    offset += 512 + Math.ceil(parseInt(field(124, 135), 8) / 512) * 512;
+  }
+  if (offset > data.length) throw new Error('the archive ends inside a member');
+  if (data.subarray(offset).some((byte) => byte !== 0))
+    throw new Error('there is more after the first zero block');
+  return members;
+}
+
+/**
+ * Problems with where a tarball's members go. npm strips the first folder of
+ * every member, whatever it is called, so anything outside package/ would
+ * merge into the package unchecked. Each member is under package/, named
+ * once, by a plain path.
  */
 export function memberProblems(members) {
   const problems = [];
   const seen = new Set();
-  for (const { name, type } of members) {
-    const where = name.replace(/\/$/, '');
-    const isFolder = type === '5';
-    if (type !== '0' && type !== '\0' && !isFolder) {
-      problems.push(
-        `${name}: ${MEMBER_TYPES[type] ?? `a member of type "${type}"`}, not a plain file or folder`,
-      );
-    } else if (where === 'package') {
-      if (!isFolder) problems.push('package: not a folder');
-    } else if (!where.startsWith('package/')) {
+  for (const { name } of members) {
+    if (!name.startsWith('package/')) {
       problems.push(`${name}: outside package/`);
-    } else if (name.includes('\\') || where.split('/').some((part) => ['', '.', '..'].includes(part))) {
+    } else if (name.includes('\\') || name.split('/').some((part) => ['', '.', '..'].includes(part))) {
       problems.push(`${name}: not a plain path`);
-    } else if (seen.has(where)) {
+    } else if (seen.has(name)) {
       problems.push(`${name}: in the tarball twice`);
     }
-    seen.add(where);
+    seen.add(name);
   }
   const more = problems.length > 5 ? [`and ${problems.length - 5} more`] : [];
   return [...problems.slice(0, 5), ...more];
@@ -603,17 +593,60 @@ export function tarballProblems(dir, expected) {
 export const integrityOf = (file) =>
   `sha512-${createHash('sha512').update(readFileSync(file)).digest('base64')}`;
 
+/**
+ * The folder of the npm that publishes: `npm root -g`'s npm, which must be the
+ * npm on the PATH. (RELEASE_NPM_FOLDER, where a test puts a stand-in on the PATH.)
+ */
+export function npmFolder() {
+  if (process.env.RELEASE_NPM_FOLDER) return process.env.RELEASE_NPM_FOLDER;
+  const folder = path.join(check('npm', ['root', '--global']).trim(), 'npm');
+  const onPath = check('npm', ['--version']).trim();
+  const there = existsSync(path.join(folder, 'package.json'))
+    ? readJson(path.join(folder, 'package.json')).version
+    : null;
+  if (there !== onPath)
+    throw new Error(`the npm in ${folder} (${there}) isn't the npm on the PATH (${onPath})`);
+  return folder;
+}
+
+/** The pacote inside that npm, which reads a tarball exactly as its npm publish will. */
+export function npmPacote(folder, cache) {
+  const pacote = createRequire(path.join(folder, 'package.json'))('pacote');
+  return {
+    extract: (file, into) => pacote.extract(`file:${file}`, into, { cache }),
+    manifest: (file) => pacote.manifest(`file:${file}`, { cache, fullMetadata: true, fullReadJson: true }),
+  };
+}
+
+/**
+ * Every check, on what npm itself makes of a tarball: the tree its pacote
+ * unpacks into `into`, and the manifest it reads, which npm publish sends.
+ */
+export async function packedProblems(file, into, expected, pacote) {
+  let manifest;
+  try {
+    await pacote.extract(file, into);
+    manifest = await pacote.manifest(file);
+  } catch (error) {
+    return { problems: [`npm can't read it: ${error.message}`], files: [], manifest: null };
+  }
+  const files = listFiles(into).map((f) => ({ file: f, size: lstatSync(path.join(into, f)).size }));
+  const problems = [...tarballProblems(into, expected), ...manifestProblems(manifest, expected)];
+  return { problems: [...new Set(problems)], files, manifest };
+}
+
 /** The tarball's file name: @catch.dev/core 1.0.5 → catch.dev-core-1.0.5.tgz. */
 export const tarballName = (name, version) => `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
 
 /**
  * What the release would do with each publishable package, in release order.
- * Names, versions and order come from the checkout at `root`; each package's
- * tarball is read from `dir` and checked whole, its own package.json included,
- * then npm and git are asked about it. Talks to the world only through `npm`,
- * `git` and `unpack`, which the tests replace.
+ * Names, versions and order come from the checkout at `root`. Each package's
+ * tarball is read from `dir`: its members must be the plain files yarn pack
+ * writes, under package/, and then every check runs on what npm's own pacote
+ * makes of it. Then npm and git are asked about it. Talks to the world only
+ * through `npm`, `git` and `pacote`, which the tests can replace.
  */
-export async function assess({ root, dir, sha, repository, npm, git, unpack, allowVersionJump = false }) {
+export async function assess({ root, dir, sha, repository, npm, git, pacote, allowVersionJump = false }) {
   const workspaces = readWorkspaces(root);
   const order = releaseOrder(workspaces.filter((w) => !w.manifest.private));
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'release-'));
@@ -646,23 +679,17 @@ export async function assess({ root, dir, sha, repository, npm, git, unpack, all
           p.problems.push(`${p.tarball} can't be read: ${error.message}`);
         }
       }
-      // Unpacked only once its members are known to be package/'s plain files.
+      // Then what the npm that publishes will make of it, its members known to be yarn's.
       if (existsSync(file) && !p.problems.length) {
-        const contents = path.join(scratch, p.tarball);
-        mkdirSync(contents);
-        unpack(file, contents);
-        const unpacked = path.join(contents, 'package');
-        if (!existsSync(unpacked)) {
-          p.problems.push('the tarball has no package/ folder');
-        } else {
-          p.files = listFiles(unpacked).map((f) => ({
-            file: f,
-            size: lstatSync(path.join(unpacked, f)).size,
-          }));
-          p.problems.push(...tarballProblems(unpacked, { name, version, repository }));
-          if (existsSync(path.join(unpacked, 'package.json')))
-            packed = readJson(path.join(unpacked, 'package.json'));
-        }
+        const read = await packedProblems(
+          file,
+          path.join(scratch, p.tarball),
+          { name, version, repository },
+          pacote,
+        );
+        p.problems.push(...read.problems);
+        p.files = read.files;
+        packed = read.manifest;
       }
 
       const registry = npm.view(name) ?? { versions: [], latest: null };
@@ -987,7 +1014,6 @@ export function gitCli(root) {
 
 /** `yarn pack`, which writes workspace: ranges out as the versions they stand for. */
 export const yarnPack = (packageDir, file) => check('yarn', ['pack', '--out', file], { cwd: packageDir });
-export const untar = (file, dir) => check('tar', ['-xzf', file, '-C', dir]);
 
 // The command line -------------------------------------------------------------
 
@@ -1069,7 +1095,8 @@ async function main([command, ...args]) {
       mainNowSkipsCi: mainNow !== sha && SKIP_CI.test(git.message(mainNow)),
     };
   };
-  const common = { sha, repository, npm: npmCli, git, unpack: untar, allowVersionJump };
+  const pacote = npmPacote(npmFolder(), mkdtempSync(path.join(os.tmpdir(), 'release-npm-cache-')));
+  const common = { sha, repository, npm: npmCli, git, pacote, allowVersionJump };
 
   if (command === 'plan') {
     if (head !== sha)
