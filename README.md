@@ -78,10 +78,12 @@ and runs every check on the tarballs again before npm sees one. With
   1.0.6, 1.1.0 or 2.0.0, or a prerelease of one): a version that skips some is
   refused as a likely typo, unless the workflow is run by hand with
   `allow_version_jump`.
-- **Checks the tarball.** It holds `LICENSE`, `README.md` and `dist/`, every file
-  `package.json` names, and nothing else, all plain files (no links); `dist/` holds
-  only `.js`, `.cjs`, `.mjs`,
-  `.d.ts` and `.map` files and `dist/cjs/package.json`, no test files. No
+- **Checks the tarball.** Every member is a plain file or folder under `package/`,
+  named once (npm strips the first folder of every member, whatever its name, so a
+  second one would merge into the package); no links. It holds `LICENSE`,
+  `README.md` and `dist/`, every file `package.json` names, and nothing else;
+  `dist/` holds only `.js`, `.cjs`, `.mjs`, `.d.ts` and `.map` files and
+  `dist/cjs/package.json`, no test files. No
   `workspace:` range is left, no install script (`preinstall`, `install`,
   `postinstall`), no registry but npm's in `publishConfig`; source maps name their
   sources by relative paths; no email address but catch.dev's, no path inside a home
@@ -95,8 +97,11 @@ and runs every check on the tarballs again before npm sees one. With
 A package that can't be released holds back itself and whatever depends on it; the
 rest go out, and the run fails, saying why. A run that stops partway can be re-run:
 what npm has is skipped, and a version npm has without its tag gets one, at the
-commit npm's provenance names. A package changed since its version went out, with
-no version bump, is pointed out in the run's summary.
+commit npm's provenance names. GitHub won't let the job's token push a tag on a
+commit whose workflows differ from main's, as an older commit's can: that is a
+warning with the command to push the tag by hand, and the rest goes on. A package
+changed since its version went out, with no version bump, is pointed out in the
+run's summary.
 
 It publishes nothing, without failing and saying why, until all of these hold:
 
@@ -104,7 +109,7 @@ It publishes nothing, without failing and saying why, until all of these hold:
   and GitHub Free has environments only for public ones. While it is private, the
   publish job doesn't run.
 - **The `npm` environment is set up**, in Settings → Environments:
-  1. New environment, named `npm`.
+  1. New environment, named `npm`. If a run has created it already, open that one.
   2. Deployment branches and tags: **Selected branches and tags** → Add deployment
      branch or tag rule → Branch, `main`. Do this before the secret.
   3. Environment secret `NPM_TOKEN`: an npm granular access token made on the
@@ -112,6 +117,9 @@ It publishes nothing, without failing and saying why, until all of these hold:
      on every package page), with read and write access to the `@catch.dev` scope,
      allowed to bypass 2FA (CI can't answer a prompt). An environment secret, not a
      repository secret: only the publish job sees it.
+
+  No repository or organization secret may be named `NPM_TOKEN`. A run would use it
+  whenever the environment has none, and every branch's workflows could read it.
 
   The first run of the publish job creates the environment if it isn't there yet,
   with no rules, so set it up as soon as the repository is public.
