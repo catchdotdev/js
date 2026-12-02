@@ -74,8 +74,8 @@ const init = (
   initForPlatform(log, logActivity);
 };
 
-// In a browser: remember the app's id for the signed-in user, and count them as
-// active. An empty id forgets the user (call it when they sign out). On a
+// In a browser: remember the app's id for the signed-in user, and say that the
+// site is in use. An empty id forgets the user (call it when they sign out). On a
 // server this does nothing: a process serves many users at once, so a user id
 // goes with the event itself (see the Express handler).
 const identify = (userId: string): void => {

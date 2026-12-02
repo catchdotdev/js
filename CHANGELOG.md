@@ -116,6 +116,9 @@ Browser
   reported instead of throwing inside the SDK.
 - The script-tag settings are read from the real `<script>` element only. An element
   named `currentScript` injected into the page could point the SDK at another server.
+- **changed** An activity ping is marked as one (`type: "activity"`) and carries nothing
+  about the visitor. It was an event called `ping`, with their ids and browser, which the
+  server could not tell from an app's own `log("ping")`.
 - New options: `trackActivity: false` (no activity pings) and `rememberVisitor: false`
   (nothing stored in the browser). Script tag: `data-activity="off"`,
   `data-remember-visitor="off"`. Nothing is written to storage before `init()`.

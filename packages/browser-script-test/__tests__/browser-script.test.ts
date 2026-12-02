@@ -125,7 +125,7 @@ test.describe('the script-tag build, in a real browser', () => {
 
     await expect.poll(() => errors(sent).length).toBe(1);
     await page.waitForTimeout(500);
-    // data-activity="off": the clicks and the key press count nobody.
+    // data-activity="off": the clicks and the key press send nothing.
     expect(sent.filter((event) => event.body.message === 'ping')).toHaveLength(0);
     // data-remember-visitor="off": nothing is stored, and what an earlier visit
     // stored is gone. The error still names a visitor, for this page only.

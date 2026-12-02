@@ -34,9 +34,9 @@ const pageFor = (run: string): string =>
 const answers = (page: Page): Promise<Answer[]> =>
   page.evaluate(() => (window as any).answers);
 
-/** The errors among them: a click also sends a "ping", which counts the visitor. */
+/** The errors among them: a click also sends a "ping", which says the site is in use. */
 const errors = async (page: Page): Promise<Answer[]> =>
-  (await answers(page)).filter((answer) => answer.event.message !== 'ping');
+  (await answers(page)).filter((answer) => answer.event.type !== 'activity');
 
 /** Wait until the backend has answered this many errors, and return them. */
 async function answered(page: Page, count: number): Promise<Answer[]> {
@@ -57,10 +57,10 @@ test.describe('the script-tag build, against a real backend', () => {
     expect(sent.event.stack).toContain('real-backend.html');
     // With the settings from its tag.
     expect(sent.event).toMatchObject({ version: '1.2.3', environment: 'e2e' });
-    // The click counted the visitor as active, and the backend took that too
+    // The click said that the site is in use, and the backend took that too
     // (its answer to the ping may come after its answer to the error).
     const pings = async () =>
-      (await answers(page)).filter((answer) => answer.event.message === 'ping');
+      (await answers(page)).filter((answer) => answer.event.type === 'activity');
     await expect.poll(async () => (await pings()).length, soon).toBe(1);
     expect((await pings())[0].status).toBe(200);
   });

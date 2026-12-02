@@ -66,8 +66,8 @@ test.describe('a Next.js app using @catch.dev/next', () => {
     await expect(page.getByText('Error: Test client-side error')).toBeVisible();
     await page.waitForTimeout(1000);
 
-    // The click counts the visitor as active, once. Nothing else is sent.
-    expect(sent.map((event) => event.body.message)).toEqual(['ping']);
+    // The click says that the site is in use, once. Nothing else is sent.
+    expect(sent.map((event) => event.body.type)).toEqual(['activity']);
   });
 
   test("reports a render error through the ErrorBoundary and shows the app's fallback", async ({

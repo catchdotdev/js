@@ -185,6 +185,35 @@ describe('in the page (browser)', () => {
     init(undefined, undefined, undefined, undefined, { trackActivity: true });
   });
 
+  it("marks an activity ping as one, with nothing about the visitor, and leaves the app's own event called ping alone", async () => {
+    identify('user-42');
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(sentWith('ping')).toEqual([
+      {
+        type: 'activity',
+        message: 'ping',
+        source: '',
+        line: '',
+        column: '',
+        stack: '',
+        time: expect.any(String),
+        key: 'test-key',
+        version: '1.0.0',
+        environment: 'test',
+        meta: {},
+      },
+    ]);
+
+    // Nothing marks this one: the server files it like any other event.
+    await log('ping');
+    await jest.advanceTimersByTimeAsync(0);
+    const own = sentWith('ping')[1];
+    expect(own).not.toHaveProperty('type');
+    expect(own.meta).toMatchObject({ runtime: 'browser', userId: 'user-42' });
+    identify('');
+  });
+
   it('stores nothing when asked not to remember the visitor', async () => {
     // Left behind by an earlier visit, when remembering was on.
     localStorage.setItem('catchdev.visitorId', 'left-by-an-earlier-visit');

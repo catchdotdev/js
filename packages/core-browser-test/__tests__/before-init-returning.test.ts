@@ -41,6 +41,6 @@ describe('before init(), in a browser that has been here before', () => {
       .map((call) => JSON.parse(((call as unknown[])[1] as RequestInit).body as string))
       .filter((body) => body.message === 'ping');
     expect(pings).toHaveLength(1);
-    expect(pings[0].meta.userId).toBe('user-signed-in-today');
+    expect(pings[0].type).toBe('activity');
   });
 });
