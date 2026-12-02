@@ -256,9 +256,9 @@ function buildBody(
 
 // Activity: at most one signal per five minutes says that the app is in use. It
 // goes where errors go, and its `type` tells the server that it is not one: an
-// app's own log("ping") has none, and is filed like any other event. All the
-// server keeps of a signal is when the key last sent one, so nothing about the
-// visitor goes with it.
+// app's own log("ping") has none, and is filed like any other event. The server
+// stores only when the key last sent one, so nothing about the visitor goes with
+// it, and no id is made for a visitor who has met no error.
 
 export type LogActivityFunction = () => void;
 
@@ -270,14 +270,22 @@ export const logActivity: LogActivityFunction = () => {
   const now = Date.now();
   if (now - lastPing < PING_EVERY_MS && now >= lastPing) return;
   // It says that a visitor is there. A server has none.
-  if (!getVisitorId()) return;
+  if (getMeta().runtime !== "browser") return;
   // Before init() there is no key to send it with. Counting it as sent would
   // hold back the first real one for five minutes.
   if (!getKey()) return;
   lastPing = now;
   const body = {
-    ...buildBody("ping", "", undefined, undefined, undefined, {}),
     type: "activity",
+    message: "ping",
+    source: "",
+    line: "",
+    column: "",
+    stack: "",
+    time: new Date().toISOString(),
+    key: getKey(),
+    version: getVersion(),
+    environment: getEnvironment(),
     meta: {},
   };
   void deliver({ url: getBaseUrl(), body, attempts: 0, notBefore: 0 });

@@ -31,6 +31,15 @@ the server first; `init` does nothing there.
 
 ## On the server
 
+Put the settings in the environment, all three. A route handler has a copy of the SDK of its
+own, which doesn't see what another file gave `init`:
+
+```bash
+CATCH_API_KEY=YOUR_ACCESS_KEY
+CATCH_VERSION=1.4.2
+CATCH_ENVIRONMENT=production
+```
+
 Next.js deals with the errors your server code throws, so report them from its own hook, in
 `instrumentation.ts` beside the `app` folder (Next.js 15 or later):
 
@@ -39,7 +48,11 @@ import type { Instrumentation } from 'next';
 import Catch from '@catch.dev/next/node';
 
 export function register() {
-  Catch.init(process.env.CATCH_API_KEY, '1.4.2', 'production');
+  Catch.init(
+    process.env.CATCH_API_KEY,
+    process.env.CATCH_VERSION,
+    process.env.CATCH_ENVIRONMENT,
+  );
 }
 
 export const onRequestError: Instrumentation.onRequestError = (error, request, context) => {

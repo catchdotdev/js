@@ -75,8 +75,8 @@ approximate location derived from it. No cookies are set and none are sent.
 
 When the visitor clicks, types or touches, a `ping` says that the site is in use, at most
 once every five minutes from a page. The dashboard then shows your app as live before it
-has sent an error. A ping carries no id and no browser details, and all the server keeps of
-it is when your access key last sent one.
+has sent an error. A ping carries no id and no browser details, and makes none. The server
+stores nothing of it but when your access key last sent one.
 
 Both are yours to turn off:
 
