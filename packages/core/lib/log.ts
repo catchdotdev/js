@@ -254,7 +254,7 @@ function buildBody(
   };
 }
 
-// Activity, for counting active users: at most one "ping" per five minutes.
+// Activity: at most one "ping" per five minutes says that the app is in use.
 
 export type LogActivityFunction = () => void;
 
@@ -265,7 +265,7 @@ export const logActivity: LogActivityFunction = () => {
   // This runs on every click and key press: the cheap check comes first.
   const now = Date.now();
   if (now - lastPing < PING_EVERY_MS && now >= lastPing) return;
-  // A ping counts a visitor as active. A server has no visitor to count.
+  // A ping says that a visitor is there. A server has none.
   if (!getVisitorId()) return;
   // Before init() there is no key to send it with. Counting it as sent would
   // hold back the first real ping for five minutes.

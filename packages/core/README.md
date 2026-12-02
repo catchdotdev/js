@@ -71,8 +71,9 @@ time, your version and environment, and the access key. In a browser it also car
 The server records the address the event came from and an approximate location derived
 from it. No cookies are set and none are sent.
 
-To count active visitors, a `ping` event is sent when the visitor clicks, types or
-touches, at most once every five minutes.
+When the visitor clicks, types or touches, a `ping` says that the site is in use, at most
+once every five minutes from a page. The dashboard then shows your app as live before it
+has sent an error. All the server keeps of a ping is when your access key last sent one.
 
 Both are yours to turn off:
 

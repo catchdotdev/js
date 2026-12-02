@@ -66,8 +66,9 @@ export const init = (log: LogFunction, logActivity: LogActivityFunction) => {
     },
   );
 
-  // For counting active users: a "ping", at most one per five minutes, when
-  // the visitor does something. Off when the app set trackActivity to false.
+  // To show the app as live before it has sent an error: a "ping", at most one
+  // per five minutes, when the visitor does something. Off when the app set
+  // trackActivity to false.
   const active = () => quietly(logActivity);
   for (const type of ["click", "keydown", "touchstart"]) {
     document.addEventListener(type, active, { passive: true, capture: true });

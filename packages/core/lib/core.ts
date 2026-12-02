@@ -17,8 +17,9 @@ import {
 
 export interface InitOptions {
   /**
-   * Count active visitors: a "ping" is sent when the visitor clicks, types or
-   * touches, at most once per five minutes. Browser only. Default true.
+   * Say that the site is in use: a "ping" is sent when the visitor clicks, types
+   * or touches, at most once per five minutes, and the dashboard shows the app as
+   * live before it has sent an error. Browser only. Default true.
    */
   trackActivity?: boolean;
   /**
