@@ -69,8 +69,9 @@ time, your version and environment, and the access key. In a browser it also car
 | `visitorId` | a random id, kept in `localStorage` under `catchdev.visitorId`, so one browser counts as one visitor |
 | `userId` | only after `identify()`, kept under `catchdev.userId` |
 
-The server records the address the event came from and an approximate location derived
-from it. No cookies are set and none are sent.
+An error in a script written into the page itself names the page's own address as its
+file, query string included. The server records the address the event came from and an
+approximate location derived from it. No cookies are set and none are sent.
 
 When the visitor clicks, types or touches, a `ping` says that the site is in use, at most
 once every five minutes from a page. The dashboard then shows your app as live before it
@@ -96,7 +97,9 @@ An event is sent once, right away. If that fails it is tried again on a timer, f
 times in all, a minute apart at first and further apart after that. A request that gets
 no answer in 10 seconds counts as failed. At most 30 failed events wait at once and at
 most 120 events a minute are sent. Nothing blocks your code, and nothing is printed to
-the console.
+the console. A host that freezes the process between requests, as AWS Lambda and Vercel do,
+freezes an event that hasn't left yet with it: it goes out with the next request, and is lost
+if the host stops the process first.
 
 Without an access key nothing is sent.
 

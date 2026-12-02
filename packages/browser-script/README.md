@@ -23,8 +23,8 @@ It starts on its own and reports uncaught errors and unhandled promise rejection
 | Attribute | |
 |---|---|
 | `data-key` | your access key (required) |
-| `data-version` | your release, shown with each error |
-| `data-environment` | for example `production` |
+| `data-version` | your release: the source maps you upload for it are the ones its stack traces are read with |
+| `data-environment` | for example `production`, shown with each issue |
 | `data-url` | another ingest address, for a self-hosted backend |
 | `data-activity="off"` | do not send activity pings |
 | `data-remember-visitor="off"` | store nothing in the browser |

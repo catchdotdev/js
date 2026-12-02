@@ -141,6 +141,47 @@ test.describe('a Next.js app using @catch.dev/next', () => {
     }
   });
 
+  test('reports what server code throws and Next.js deals with, from the hook the README shows', async ({
+    page,
+    request,
+  }) => {
+    test.skip(process.env.EXPECTED_NEXT_MAJOR === '14', 'Next.js 14 has no onRequestError hook');
+    const received: any[] = [];
+    const sink = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        received.push(JSON.parse(raw));
+        res.writeHead(200).end();
+      });
+    });
+    await new Promise<void>((resolve) => sink.listen(3998, '127.0.0.1', resolve));
+    try {
+      await captureEvents(page); // what the page itself sends goes nowhere
+      expect((await request.get('/api/thrown')).status()).toBe(500);
+      expect((await request.get('/thrown')).status()).toBe(500);
+      await page.goto('/action');
+      await page.getByRole('button', { name: 'Save' }).click();
+
+      await expect.poll(() => received.length).toBe(3);
+      const seen = received.map(({ message, meta }) => [message, meta.method, meta.route]);
+      expect(seen).toEqual(
+        expect.arrayContaining([
+          ['Thrown by a route handler', 'GET', '/api/thrown'],
+          ['Thrown by a server component', 'GET', '/thrown'],
+          ['Thrown by a server action', 'POST', '/action'],
+        ]),
+      );
+      for (const event of received) {
+        expect(event).toMatchObject({ key: 'test-api-key', environment: 'test' });
+        expect(event.stack).toContain(event.message);
+        expect(event.meta.runtime).toBe('node');
+      }
+    } finally {
+      await new Promise((resolve) => sink.close(resolve));
+    }
+  });
+
   test('reports from a route handler that imports the main entry, as browser code does', async ({
     request,
   }) => {

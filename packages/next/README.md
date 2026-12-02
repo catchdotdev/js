@@ -31,10 +31,31 @@ the server first; `init` does nothing there.
 
 ## On the server
 
+Next.js deals with the errors your server code throws, so report them from its own hook, in
+`instrumentation.ts` beside the `app` folder (Next.js 15 or later):
+
 ```ts
+import type { Instrumentation } from 'next';
 import Catch from '@catch.dev/next/node';
 
-Catch.init(process.env.CATCH_API_KEY);
+export function register() {
+  Catch.init(process.env.CATCH_API_KEY, '1.4.2', 'production');
+}
+
+export const onRequestError: Instrumentation.onRequestError = (error, request, context) => {
+  const caught = error instanceof Error ? error : new Error(String(error));
+  Catch.log(caught.message, context.routePath, undefined, undefined, caught, {
+    method: request.method,
+    route: context.routePath,
+  });
+};
+```
+
+That covers server components, route handlers and server actions. An error your code catches
+itself is yours to report:
+
+```ts
+import Catch from '@catch.dev/next/node';
 
 export async function GET() {
   try {
@@ -46,6 +67,9 @@ export async function GET() {
   }
 }
 ```
+
+On a host that freezes your server between requests, as Vercel and AWS Lambda do, a report
+can wait until the next request, and is lost if the host stops the server first.
 
 `init`, `log`, `identify` and (for the browser) `ErrorBoundary` are also named exports.
 `init` sets the tracker up in the browser, so it belongs in a client component (a file

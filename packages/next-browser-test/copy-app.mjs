@@ -13,6 +13,7 @@ if (app === original) throw new Error('run this from another package');
 rmSync(app, { recursive: true, force: true });
 cpSync(path.join(original, 'app'), path.join(app, 'app'), { recursive: true });
 cpSync(path.join(original, 'tsconfig.json'), path.join(app, 'tsconfig.json'));
+cpSync(path.join(original, '../instrumentation.next15.ts'), path.join(app, 'instrumentation.ts'));
 
 // Settings of its own: the original's are for Next.js 14.
 writeFileSync(
