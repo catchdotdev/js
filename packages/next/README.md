@@ -40,7 +40,8 @@ export async function GET() {
   try {
     return Response.json(await loadOrders());
   } catch (error) {
-    Catch.log(error.message, 'orders', undefined, undefined, error);
+    const caught = error instanceof Error ? error : new Error(String(error));
+    Catch.log(caught.message, 'orders', undefined, undefined, caught);
     return Response.json({ error: 'Could not load orders' }, { status: 500 });
   }
 }

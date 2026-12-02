@@ -39,7 +39,8 @@ types.
 try {
   await chargeCard(order);
 } catch (error) {
-  log(error.message, 'checkout', undefined, undefined, error, { orderId: order.id });
+  const caught = error instanceof Error ? error : new Error(String(error));
+  log(caught.message, 'checkout', undefined, undefined, caught, { orderId: order.id });
 }
 ```
 
