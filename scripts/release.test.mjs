@@ -26,6 +26,7 @@ import {
   decide,
   dependencyProblems,
   describe as describePlanned,
+  fetchFromNpm,
   gate,
   integrityOf,
   isNpmAddress,
@@ -610,6 +611,32 @@ test("GitHub Pages addresses must be catchdotdev's too", () => {
       address,
     );
   }
+});
+
+test("a version's files are asked for again while npm doesn't have them, for no other reason, and for six minutes", async () => {
+  const url = 'https://registry.npmjs.org/@catch.dev/core/-/core-1.0.5.tgz';
+  const ask = async (...statuses) => {
+    const asked = [];
+    let waited = 0;
+    const answer = await fetchFromNpm(url, {
+      get: async (address, options) => {
+        asked.push(`${address} ${options.redirect}`);
+        const status = statuses[Math.min(asked.length, statuses.length) - 1];
+        return { ok: status === 200, status };
+      },
+      sleep: async (ms) => {
+        waited += ms;
+      },
+    }).then((response) => response.status, (error) => error.message);
+    assert.deepEqual([...new Set(asked)], [`${url} error`]);
+    return [answer, asked.length, waited / 1000];
+  };
+  assert.deepEqual(await ask(200), [200, 1, 0]);
+  assert.deepEqual(await ask(404, 503, 200), [200, 3, 20]);
+  const gaveUp = (status) => `HTTP ${status} from https://registry.npmjs.org/@catch.dev/core/-/core-1.0.5.tgz`;
+  // Longer than npm's servers repeat a 404 for, which is about five minutes.
+  assert.deepEqual(await ask(404), [gaveUp(404), 36, 350]);
+  assert.deepEqual(await ask(403, 200), [gaveUp(403), 1, 0]);
 });
 
 test("the release fetches from npm's registry, over https, and nowhere else", () => {
@@ -1456,6 +1483,107 @@ test('the first failure stops publishing, so nothing that depends on the failed 
   ]);
 });
 
+test('a release waits a quarter of an hour for each version npm scans, and no longer', async (t) => {
+  const names = [
+    ['@catch.dev/core', '1.0.5'],
+    ['@catch.dev/react', '0.0.5'],
+  ];
+  // On a clock that only the waiting moves.
+  const scanned = async (minutes, stumbles = 0) => {
+    const { dir, assessed } = assessedFolder(t, names);
+    const npm = fakeNpm(dir, assessed);
+    const { served } = npm;
+    const git = fakeGit();
+    let waited = 0;
+    let since = 0;
+    const publish = npm.publish;
+    npm.publish = (...args) => {
+      since = waited;
+      publish(...args);
+    };
+    npm.served = (name, version) => {
+      if (stumbles-- > 0) throw new Error('npm view failed: ECONNRESET');
+      return waited - since >= minutes * 60_000 ? served(name, version) : null;
+    };
+    const sleep = async (ms) => {
+      waited += ms;
+    };
+    const error = await release({ assessed, dir, sha: SHA, npm, git, sleep }).then(() => null, (e) => e);
+    return { error, waited, published: npm.calls.length - 1, tags: Object.keys(git.tags) };
+  };
+  const tags = names.map(([name, version]) => `${name}@${version}`);
+  assert.deepEqual(await scanned(14), { error: null, waited: 28 * 60_000, published: 2, tags });
+  // npm can fail to answer now and then: that isn't "no".
+  assert.deepEqual(await scanned(1, 3), { error: null, waited: 2 * 60_000, published: 2, tags });
+  const held = await scanned(16);
+  assert.deepEqual([held.waited, held.published, held.tags], [15 * 60_000, 1, []]);
+  assert.match(held.error.message, /npm still doesn't serve @catch\.dev\/core@1\.0\.5 after 900 s\. /);
+  assert.match(held.error.message, /raise the version to the next minor/);
+  const dead = await scanned(16, 1000);
+  assert.match(dead.error.message, /after 900 s \(npm view failed: ECONNRESET\)\./);
+});
+
+test('an npm that stops answering is given a quarter of an hour by the clock', async (t) => {
+  const { dir, assessed } = assessedFolder(t, [['@catch.dev/core', '1.0.5']]);
+  let clock = 0;
+  t.mock.method(Date, 'now', () => clock);
+  const npm = {
+    ...fakeNpm(dir, assessed),
+    served() {
+      clock += 71_000; // what npm takes to give up on a server that says 503
+      throw new Error('npm view failed: npm error code E503');
+    },
+  };
+  const sleep = async (ms) => {
+    clock += ms;
+  };
+  await assert.rejects(
+    release({ assessed, dir, sha: SHA, npm, git: fakeGit(), sleep }),
+    /after 900 s \(npm view failed: npm error code E503\)/,
+  );
+  assert.ok(clock <= 17 * 60_000, `it took ${clock / 60_000} min`);
+});
+
+test('a version npm has from an earlier run is waited for, compared and tagged at that run\'s commit', async (t) => {
+  const again = async ({ names = OTHER, onMain = true, serves } = {}) => {
+    const { dir, assessed } = assessedFolder(t, [
+      ['@catch.dev/core', '1.0.5'],
+      ['@catch.dev/react', '0.0.5'],
+    ]);
+    const npm = fakeNpm(dir, assessed);
+    const publish = npm.publish;
+    npm.publish = (tarball, distTag) => {
+      publish(tarball, distTag);
+      return !tarball.includes('core');
+    };
+    const { served } = npm;
+    if (serves) npm.served = (name, version) => ({ ...served(name, version), integrity: serves });
+    npm.provenanceCommit = async (name, version, repository) =>
+      name === '@catch.dev/core' && version === '1.0.5' && repository === 'catchdotdev/js' ? names : null;
+    const git = { ...fakeGit(), isOnMain: () => onMain };
+    const results = [];
+    const error = await release({
+      assessed, dir, sha: SHA, repository: 'catchdotdev/js', npm, git, results, ...fast,
+    }).then(() => null, (e) => e.message);
+    return { error, tagged: git.calls.filter((call) => call.startsWith('tag ')), results, warning: assessed.packages[0].warning };
+  };
+  const core = (commit) => `tag @catch.dev/core@1.0.5 ${commit.slice(0, 7)} "@catch.dev/core 1.0.5"`;
+  const react = `tag @catch.dev/react@0.0.5 ${SHA.slice(0, 7)} "@catch.dev/react 0.0.5"`;
+  const good = await again();
+  assert.deepEqual([good.error, good.tagged], [null, [core(OTHER), react]]);
+  assert.equal(good.results[0].done[0], 'npm had it from an earlier run');
+  // No commit of main to tag: a warning, and the rest goes on.
+  for (const how of [{ names: null }, { onMain: false }]) {
+    const untagged = await again(how);
+    assert.deepEqual([untagged.error, untagged.tagged], [null, [react]]);
+    assert.match(untagged.warning, /names no commit of main to give it one: tag it by hand/);
+  }
+  // Not this tarball: it stops, as it does when it published it itself.
+  const other = await again({ serves: 'sha512-other' });
+  assert.match(other.error, /npm serves a different tarball for @catch\.dev\/core@1\.0\.5/);
+  assert.deepEqual(other.tagged, []);
+});
+
 test("publishing fails when npm doesn't serve the version in time, or serves another tarball", async (t) => {
   const first = assessedFolder(t, [['@catch.dev/core', '1.0.5']]);
   await assert.rejects(
@@ -1499,11 +1627,16 @@ state.calls.push(args);
 const done = (code, out = '') => { if (out) console.log(out); fs.writeFileSync(file, JSON.stringify(state)); process.exit(code); };
 const notFound = () => done(1, JSON.stringify({ error: { code: 'E404', summary: 'Not Found' } }));
 if (args[0] === 'view') {
-  if (state.broken) { console.error('npm error code ECONNRESET'); done(1); }
+  if (state.broken) {
+    console.error('npm error code ECONNRESET\\nnpm error network read ECONNRESET\\nnpm error A complete log of this run can be found in: /x/_logs/debug-0.log');
+    done(1);
+  }
   const [spec, ...fields] = args.slice(1).filter((a) => !a.startsWith('--'));
   const at = spec.lastIndexOf('@');
   const [name, version] = at > 0 ? [spec.slice(0, at), spec.slice(at + 1)] : [spec, null];
   const pkg = state.registry[name];
+  // npm's listing runs behind what it has.
+  if (state.unlisted?.[name] > 0) { state.unlisted[name]--; notFound(); }
   if (!pkg) notFound();
   if (!version) done(0, JSON.stringify({ versions: Object.keys(pkg.versions), 'dist-tags': pkg.distTags }));
   if (!(version in pkg.versions)) notFound();
@@ -1518,6 +1651,7 @@ if (args[0] === 'publish') {
   execFileSync('tar', ['-xzf', tarball, '-C', unpacked]);
   const manifest = JSON.parse(fs.readFileSync(path.join(unpacked, 'package', 'package.json'), 'utf8'));
   if (manifest.name === state.failPublishing) done(1);
+  if (state.refuse?.[manifest.name]) { console.error(state.refuse[manifest.name]); done(1); }
   const integrity = 'sha512-' + createHash('sha512').update(fs.readFileSync(tarball)).digest('base64');
   const pkg = (state.registry[manifest.name] ??= { versions: {}, distTags: {} });
   pkg.versions[manifest.version] = integrity;
@@ -1859,7 +1993,10 @@ test('the command line stops on npm errors other than "not found", and fails whe
   repo.setNpm({ broken: true });
   const broken = repo.run('plan');
   assert.equal(broken.status, 1, broken.out);
-  assert.match(broken.out, /npm view @catch\.dev\/core failed/);
+  assert.match(
+    broken.out,
+    /npm view @catch\.dev\/core failed: npm error code ECONNRESET \/ npm error network read ECONNRESET\n/,
+  );
   repo.setNpm({ broken: false });
   assert.equal(repo.run('plan').status, 0);
   repo.setNpm({ failPublishing: '@catch.dev/core' });
@@ -1869,6 +2006,37 @@ test('the command line stops on npm errors other than "not found", and fails whe
   assert.match(failed.out, /@catch\.dev\/react@0\.0\.5: not reached/);
   assert.equal(repo.originGit('tag', '--list'), '');
 });
+
+// The release of Dec 3, 2026, started again after it had stopped.
+for (const [when, refusal] of [
+  [
+    'while npm scans what it sent',
+    'npm error code E409\nnpm error 409 Conflict - PUT https://registry.npmjs.org/@catch.dev%2fcore - Cannot publish over previously staged version "1.0.5".',
+  ],
+  [
+    "before npm lists what it let out",
+    'npm error code E403\nnpm error 403 403 Forbidden - PUT https://registry.npmjs.org/@catch.dev%2fcore - You cannot publish over the previously published versions: 1.0.5.',
+  ],
+]) {
+  test(`the command line, started again ${when}, takes it as sent and goes on`, (t) => {
+    const repo = cliRepository(t, { core: core(), react: react() });
+    assert.equal(repo.run('plan').status, 0);
+    const integrity = integrityOf(path.join(repo.out, 'catch.dev-core-1.0.5.tgz'));
+    repo.setNpm({
+      registry: { '@catch.dev/core': { versions: { '1.0.5': integrity }, distTags: { latest: '1.0.5' } } },
+      unlisted: { '@catch.dev/core': 2 }, // when it decides, and the first time it looks
+      refuse: { '@catch.dev/core': refusal },
+    });
+    const published = repo.run('publish');
+    assert.equal(published.status, 0, published.out);
+    assert.match(published.out, /@catch\.dev\/core@1\.0\.5: npm had it from an earlier run, npm serves this tarball/);
+    assert.match(published.out, /@catch\.dev\/react@0\.0\.5: published as "latest"/);
+    assert.ok(published.out.includes(refusal.split('\n')[1]), published.out);
+    // The fake npm has no provenance to read a commit from: the unit test above tags it.
+    assert.match(published.out, /::warning::@catch\.dev\/core@1\.0\.5 has no tag/);
+    assert.equal(repo.originGit('tag', '--list'), '@catch.dev/react@0.0.5');
+  });
+}
 
 test('the command line releases a version that skips some only when asked to by hand', (t) => {
   const old = { '@catch.dev/core': { versions: { '1.0.3': 'sha512-old' }, distTags: { latest: '1.0.3' } } };

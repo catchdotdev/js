@@ -165,7 +165,9 @@ jobs:
       github.event.repository.private == false &&
       (github.event_name == 'workflow_run' || !inputs.dry_run)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # npm scans each version before it serves it, for minutes, and the next
+    # package waits for that (SERVED_WITHIN_MS in scripts/release.mjs).
+    timeout-minutes: 120
     environment: npm
     permissions:
       contents: write # push the tags

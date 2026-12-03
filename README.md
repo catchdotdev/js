@@ -98,7 +98,9 @@ itself makes of each: the tree and manifest the pacote inside npm reads. With
 - **Publishes** the tarball with
   [provenance](https://docs.npmjs.com/generating-provenance-statements), waits until
   npm serves exactly it, then tags the commit `<name>@<version>`
-  (`@catch.dev/core@1.0.5`), unsigned, as mecatchdev.
+  (`@catch.dev/core@1.0.5`), unsigned, as mecatchdev. npm scans
+  each version before it lets it out. The first seven took one to five minutes each,
+  and the run waits up to fifteen for each.
 
 A package that can't be released holds back itself and whatever depends on it; the
 rest go out, and the run fails, saying why. A run that stops partway can be re-run:

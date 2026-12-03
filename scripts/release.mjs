@@ -838,30 +838,60 @@ export function describe(p) {
 
 // Publishing -------------------------------------------------------------------
 
-/** Polls npm until it serves name@version. */
+/**
+ * How long npm may take to serve a version it has accepted. It scans each one before letting
+ * it out: 77 to 309 s for our first seven (Dec 3, 2026, UTC), over ten minutes for some of
+ * other people's. When it isn't out by then, the packages after it are not sent, and the run
+ * has to be started again.
+ */
+const SERVED_WITHIN_MS = 15 * 60 * 1000;
+
+/** Polls npm until it serves name@version. No answer is asked again, as "not yet" is. */
 async function waitUntilServed(npm, { name, version }, { pollMs, timeoutMs, sleep }) {
+  const started = Date.now();
   for (let waited = 0; ; waited += pollMs) {
-    const served = npm.served(name, version);
-    if (served?.version === version) return served;
-    if (waited >= timeoutMs) {
-      throw new Error(`npm still doesn't serve ${name}@${version} after ${Math.round(timeoutMs / 1000)} s`);
+    let trouble = '';
+    try {
+      const served = npm.served(name, version);
+      if (served?.version === version) return served;
+    } catch (error) {
+      trouble = ` (${error.message})`;
+    }
+    // By the clock too: an `npm view` that npm doesn't answer takes over a minute by itself.
+    if (Math.max(waited, Date.now() - started) >= timeoutMs) {
+      throw new Error(
+        `npm still doesn't serve ${name}@${version} after ${Math.round(timeoutMs / 1000)} s${trouble}. ` +
+          `It scans each version before letting it out, and can hold one back. Once "npm view ${name}@${version}" ` +
+          'shows it, run the release again. If it never does, raise the version to the next minor.',
+      );
     }
     await sleep(pollMs);
   }
 }
 
 /** Publishes one package, checks npm serves exactly its tarball, and tags it. Notes each step in `done`. */
-async function releaseOne(p, { dir, sha, npm, git, done, pollMs, timeoutMs, sleep }) {
+async function releaseOne(p, { dir, sha, repository, npm, git, done, pollMs, timeoutMs, sleep }) {
+  let commit = p.tagAt;
   if (p.action === 'publish') {
-    npm.publish(path.join(dir, p.tarball), p.distTag);
-    done.push(`published as "${p.distTag}"`);
+    const hadIt = npm.publish(path.join(dir, p.tarball), p.distTag) === false;
+    done.push(hadIt ? 'npm had it from an earlier run' : `published as "${p.distTag}"`);
     const served = await waitUntilServed(npm, p, { pollMs, timeoutMs, sleep });
     if (served.integrity !== p.integrity) {
       throw new Error(`npm serves a different tarball for ${p.tag} than the one checked here`);
     }
     done.push('npm serves this tarball');
+    commit = sha;
+    if (hadIt) {
+      // That run may have been another commit's: npm's provenance says whose.
+      commit = await npm.provenanceCommit(p.name, p.version, repository);
+      if (!commit || !git.isOnMain(commit)) {
+        const untagged = `${p.tag} has no tag, and npm's provenance names no commit of main to give it one: tag it by hand.`;
+        p.warning = [p.warning, untagged].filter(Boolean).join(' ');
+        done.push('not tagged: see the warning');
+        return;
+      }
+    }
   }
-  const commit = p.action === 'publish' ? sha : p.tagAt;
   const message = `${p.name} ${p.version}`;
   try {
     if (git.remoteHasTag(p.tag)) {
@@ -894,11 +924,12 @@ export async function release({
   assessed,
   dir,
   sha,
+  repository,
   npm,
   git,
   results = [],
   pollMs = 5000,
-  timeoutMs = 120000,
+  timeoutMs = SERVED_WITHIN_MS,
   sleep,
 }) {
   sleep ??= (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -910,7 +941,7 @@ export async function release({
   for (const [index, p] of todo.entries()) {
     const done = [];
     try {
-      await releaseOne(p, { dir, sha, npm, git, done, pollMs, timeoutMs, sleep });
+      await releaseOne(p, { dir, sha, repository, npm, git, done, pollMs, timeoutMs, sleep });
     } catch (error) {
       results.push({ tag: p.tag, done: [...done, `stopped: ${error.message}`] });
       for (const later of todo.slice(index + 1)) results.push({ tag: later.tag, done: ['not reached'] });
@@ -973,20 +1004,42 @@ export function isNpmAddress(url) {
   }
 }
 
-/** Fetches from npm's registry, where an address in a version's metadata should point; nowhere else. */
-async function fetchFromNpm(url) {
+/**
+ * Fetches from npm's registry, where an address in a version's metadata should point; nowhere
+ * else. A version's files can be 404 after npm lists it: its servers say so again for about
+ * five minutes to whoever asks, once anyone has asked too early. So they are asked for again,
+ * for close to six.
+ */
+export async function fetchFromNpm(
+  url,
+  { get = fetch, tries = 36, pollMs = 10000, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {},
+) {
   if (!isNpmAddress(url)) throw new Error(`refusing to fetch from outside ${NPM_REGISTRY}`);
-  const response = await fetch(url, { redirect: 'error' });
-  if (!response.ok) throw new Error(`HTTP ${response.status} from ${NPM_REGISTRY}`);
-  return response;
+  for (let tried = 1; ; tried++) {
+    const response = await get(url, { redirect: 'error' });
+    if (response.ok) return response;
+    const later = response.status === 404 || response.status >= 500;
+    if (!later || tried >= tries) {
+      throw new Error(`HTTP ${response.status} from ${NPM_REGISTRY}${new URL(url).pathname}`);
+    }
+    await sleep(pollMs);
+  }
 }
+
+/** What npm said was wrong. (Its last line only says where the log is.) */
+const troubleIn = (result) =>
+  result.stderr
+    .split('\n')
+    .filter((line) => line.startsWith('npm error') && !line.includes('complete log'))
+    .slice(0, 2)
+    .join(' / ');
 
 /** One field of a version's metadata on npm, or null. */
 function viewField(name, version, field) {
   const result = run('npm', ['view', `${name}@${version}`, field, '--json', '--prefer-online']);
   if (result.status !== 0) {
     if (notFound(result)) return null;
-    throw new Error(`npm view ${name}@${version} failed: ${result.stderr.trim().split('\n').pop()}`);
+    throw new Error(`npm view ${name}@${version} failed: ${troubleIn(result)}`);
   }
   return result.stdout.trim() ? JSON.parse(result.stdout) : null;
 }
@@ -998,7 +1051,7 @@ export const npmCli = {
     const result = run('npm', ['view', name, 'versions', 'dist-tags', '--json', '--prefer-online']);
     if (result.status !== 0) {
       if (notFound(result)) return null;
-      throw new Error(`npm view ${name} failed: ${result.stderr.trim().split('\n').pop()}`);
+      throw new Error(`npm view ${name} failed: ${troubleIn(result)}`);
     }
     const data = JSON.parse(result.stdout || '{}');
     return { versions: [].concat(data.versions ?? []), latest: data['dist-tags']?.latest ?? null };
@@ -1009,7 +1062,7 @@ export const npmCli = {
     const result = run('npm', args);
     if (result.status !== 0) {
       if (notFound(result)) return null;
-      throw new Error(`npm view ${name}@${version} failed: ${result.stderr.trim().split('\n').pop()}`);
+      throw new Error(`npm view ${name}@${version} failed: ${troubleIn(result)}`);
     }
     if (!result.stdout.trim()) return null;
     const data = JSON.parse(result.stdout);
@@ -1032,6 +1085,7 @@ export const npmCli = {
   whoami() {
     check('npm', ['whoami']);
   },
+  /** Sends it, and returns true. False when npm has it from an earlier run. */
   publish(tarball, distTag) {
     // A tarball, so no package script runs: npm gets the bytes checked here.
     // Its output goes to the log, provenance links and all.
@@ -1045,12 +1099,15 @@ export const npmCli = {
       '--provenance',
       '--ignore-scripts',
     ];
-    const result = run('npm', args, { stdio: 'inherit' });
-    if (result.status !== 0) {
-      throw new Error(
-        `npm publish ${path.basename(tarball)} failed (exit ${result.status}); its output is above`,
-      );
-    }
+    const result = run('npm', args, { stdio: ['inherit', 'inherit', 'pipe'] });
+    process.stderr.write(result.stderr);
+    if (result.status === 0) return true;
+    // It is still scanning it (409), or has let it out and doesn't list it yet (403). Whose it
+    // was doesn't matter: what it serves is compared with this tarball next.
+    if (/cannot publish over (?:the )?previously (?:staged|published) version/i.test(result.stderr)) return false;
+    throw new Error(
+      `npm publish ${path.basename(tarball)} failed (exit ${result.status}); its output is above`,
+    );
   },
 };
 
@@ -1229,7 +1286,7 @@ async function main([command, ...args]) {
     const results = [];
     try {
       if (!verdict.refusals.length && !verdict.waits.length) {
-        await release({ assessed, dir, sha, npm: npmCli, git, results });
+        await release({ assessed, dir, sha, repository, npm: npmCli, git, results });
       }
     } finally {
       report(assessed, verdict, { heading: 'Release', nothing: 'Nothing was published', results });
