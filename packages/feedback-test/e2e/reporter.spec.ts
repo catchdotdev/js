@@ -1,7 +1,16 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { test, expect as patiently, type Page, type Route } from '@playwright/test';
-import { SEL, field, focused, stubScreenCapture } from './support';
+import {
+  SEL,
+  field,
+  focused,
+  look,
+  pictureIn,
+  sharing,
+  stubScreenCapture,
+  type Picture,
+} from './support';
 
 // More of the widget in a real browser: what the user is told when a report
 // does not get through, the ways an app can open the reporter, the keyboard
@@ -41,50 +50,6 @@ async function pixel(page: Page, x: number, y: number): Promise<number[]> {
     ctx.drawImage(image, 0, 0);
     return Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3));
   }, png.toString('base64'));
-}
-
-interface Picture {
-  filename: string;
-  type: string;
-  bytes: Buffer;
-}
-
-/** The picture in a report, as it was uploaded. */
-function pictureIn(body: Buffer): Picture {
-  const head = /name="screenshot"; filename="([^"]+)"\r\nContent-Type: (\S+)\r\n\r\n/.exec(
-    body.toString('latin1'),
-  );
-  if (!head) throw new Error('The report carries no picture');
-  const from = head.index + head[0].length;
-  // A part ends where the next line is the boundary the body began with.
-  const boundary = body.subarray(0, body.indexOf('\r\n'));
-  const to = body.indexOf(Buffer.concat([Buffer.from('\r\n'), boundary]), from);
-  return { filename: head[1], type: head[2], bytes: body.subarray(from, to) };
-}
-
-/** A picture's size, and its colour at some points of it (fractions of its size). */
-function look(
-  page: Page,
-  picture: Picture,
-  ...points: [x: number, y: number][]
-): Promise<{ size: [width: number, height: number]; colours: number[][] }> {
-  return page.evaluate(
-    async ([encoded, type, at]) => {
-      const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
-      const image = await createImageBitmap(new Blob([bytes], { type }));
-      const canvas = document.createElement('canvas');
-      canvas.width = image.width;
-      canvas.height = image.height;
-      const ctx = canvas.getContext('2d')!;
-      ctx.drawImage(image, 0, 0);
-      const colour = ([x, y]: [number, number]) =>
-        Array.from(
-          ctx.getImageData(Math.round(x * image.width), Math.round(y * image.height), 1, 1).data,
-        ).slice(0, 3);
-      return { size: [image.width, image.height] as [number, number], colours: at.map(colour) };
-    },
-    [picture.bytes.toString('base64'), picture.type, points] as const,
-  );
 }
 
 /** A line across the screenshot, a quarter in from each side, this far down it. */
@@ -339,6 +304,144 @@ test.describe('the screenshot', () => {
     expect(field(body, 'message')).toBe('No picture, but still worth saying');
     expect(body).not.toContain('name="screenshot"');
     expect(await results(page)).toEqual([{ ok: true, id: 'fb_no_shot' }]);
+  });
+
+  test('of a page that stands still is there as well: the widget has it drawn anew', async ({
+    page,
+  }) => {
+    await stubScreenCapture(page, { sends: 'on a change' });
+    // What is set to happen again and again, and not stopped.
+    await page.addInitScript(() => {
+      const going = ((window as any).going = new Set<number>());
+      const { setInterval: start, clearInterval: stop } = window;
+      (window as any).setInterval = (...what: Parameters<typeof start>) => {
+        const id = start(...what) as unknown as number;
+        going.add(id);
+        return id;
+      };
+      (window as any).clearInterval = (id: number) => {
+        going.delete(id);
+        stop(id);
+      };
+    });
+    const going = () => page.evaluate(() => ((window as any).going as Set<number>).size);
+    await page.goto('/feedback-test/test.html');
+    const before = await going();
+    await page.click(SEL.launcher);
+    await expect(page.locator(SEL.screenshot)).toBeVisible();
+    expect(await going()).toBe(before);
+    expect(await sharing(page)).toEqual(['ended']);
+  });
+
+  // Where a page's <body> has a transform or a filter, "fixed" is measured from the body.
+  for (const [where, style] of Object.entries({
+    'one screen tall, and scrolled away': 'html, body { height: 100% } body { filter: grayscale(1) }',
+    'larger than the window': 'body { transform: scale(1.3) }',
+    'larger than the window, and scrolled': 'body { transform: scale(1.3); height: 9000px }',
+  })) {
+    test(`is there also on a page whose <body> is ${where}: the widget draws where it is seen`, async ({ page }) => {
+      await stubScreenCapture(page, { sends: 'on a change' });
+      await page.goto('/feedback-test/test.html');
+      await page.addStyleTag({ content: style });
+      await page.evaluate((scrolls) => {
+        if (!scrolls) return;
+        document.body.appendChild(document.createElement('div')).style.cssText = 'height: 9000px';
+        scrollTo(0, 5000);
+      }, where.includes('scrolled'));
+      const body = await page.evaluate(() => document.body.getBoundingClientRect().toJSON());
+      expect(Math.min(body.left, body.top), 'the corner of <body> is out of view').toBeLessThan(0);
+
+      // Where the page has put the button as well: so not with the mouse, which would scroll to it.
+      await page.locator(SEL.launcher).evaluate((button) => (button as HTMLElement).click());
+      await expect(page.locator(SEL.screenshot)).toBeVisible();
+    });
+  }
+
+  test('what the widget draws for it takes up no room on the page', async ({ page }) => {
+    await stubScreenCapture(page, { sends: 'on a change' });
+    await page.goto('/feedback-test/test.html');
+    // Such a page would have the widget's own "fixed" mean nothing.
+    await page.addStyleTag({ content: 'html, body { height: 100% } body > * { position: relative !important }' });
+    const size = () =>
+      page.evaluate(() => {
+        const { scrollWidth, scrollHeight } = document.documentElement;
+        return { scrollWidth, scrollHeight, inBody: document.body.children.length };
+      });
+    const { inBody, ...before } = await size();
+    await page.click(SEL.launcher);
+    await page.waitForFunction((least) => document.body.children.length > least, inBody);
+    expect(await size()).toEqual({ ...before, inBody: inBody + 1 });
+    await expect(page.locator(SEL.screenshot)).toBeVisible();
+  });
+
+  test('is of the whole page, also where the first one the browser sends has it small in a corner', async ({
+    page,
+  }) => {
+    await stubScreenCapture(page, { sends: 'small at first' });
+    const bodies: Buffer[] = [];
+    await page.route(REPORT, async (route) => {
+      bodies.push(route.request().postDataBuffer()!);
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"fb_whole"}' });
+    });
+    await page.goto('/feedback-test/test.html');
+    for (const note of ['The first', 'and one after it']) {
+      await send(page, note);
+      await expect(page.locator(SEL.success)).toBeVisible();
+      await page.click(SEL.successDone);
+      // The page is orange there. With the page small in the other corner it is black.
+      const { colours } = await look(page, pictureIn(bodies.at(-1)!), [0.98, 0.98]);
+      expect(colours[0][0], `${note}: ${colours[0]}`).toBeGreaterThan(200);
+    }
+  });
+
+  test('when somebody ends the sharing before one came, the reporter opens without, and says so', async ({
+    page,
+  }) => {
+    await stubScreenCapture(page, { sends: 'nothing' });
+    await page.goto('/feedback-test/test.html');
+    await page.click(SEL.launcher);
+    await page.waitForFunction(() => (window as any).shared);
+    await page.evaluate(() => {
+      for (const track of ((window as any).shared as MediaStream).getTracks()) track.stop();
+    });
+
+    // At once: not after the five seconds that a browser has for its picture.
+    await expect(
+      page.getByText("Couldn't capture a screenshot — your note will still be sent."),
+    ).toBeVisible({ timeout: 3_000 });
+    await expect(page.locator(SEL.screenshot)).toHaveCount(0);
+  });
+
+  test('when the browser never sends one, the reporter opens without, and nothing stays shared', async ({
+    page,
+  }) => {
+    await stubScreenCapture(page, { sends: 'nothing' });
+    await page.goto('/feedback-test/test.html');
+    const onThePage = () => page.evaluate(() => document.body.children.length);
+    const before = await onThePage();
+    await page.click(SEL.launcher);
+
+    await expect(
+      page.getByText("Couldn't capture a screenshot — your note will still be sent."),
+    ).toBeVisible();
+    expect(await sharing(page)).toEqual(['ended']);
+    await page.keyboard.press('Escape');
+    await expect(page.locator(SEL.message)).toHaveCount(0);
+    // The button is back, and the widget has left nothing else behind.
+    await expect(page.locator(SEL.launcher)).toBeVisible();
+    expect(await onThePage()).toBe(before);
+  });
+
+  test('is there when the page is in the background, where no animation frame comes', async ({
+    page,
+  }) => {
+    // Somebody shared another tab, and the browser took them to it.
+    await page.addInitScript(() => {
+      window.requestAnimationFrame = () => 0;
+    });
+    await page.goto('/feedback-test/test.html');
+    await page.click(SEL.launcher);
+    await expect(page.locator(SEL.screenshot)).toBeVisible();
   });
 
   test('is uploaded as a WebP image, named for what it is', async ({ page }) => {

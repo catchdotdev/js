@@ -5,6 +5,21 @@
 Changes on main that no version on npm has yet. Raising a package's version releases
 them: move them under that version's heading in the same change.
 
+### @catch.dev/feedback
+
+- The reporter opens on a page that stands still. Chrome shares the tab, but may send no
+  picture of it until something on the page is drawn anew. So the reporter often never
+  opened, while the button stayed hidden and the tab stayed shared. The widget now has the
+  page drawn anew, with a line too faint to see, until the picture is taken.
+- The picture is of the whole page. With a browser window smaller than the screen, Chrome
+  scales the page up as it begins to share it, and the widget could catch it halfway: the
+  page small in one corner and the rest black, or a part of it magnified. It now waits 0.4
+  seconds for the page to settle.
+- Someone who ends the sharing before the picture is taken gets the reporter without one,
+  and it says so. A small black square used to be attached.
+- A browser that sends no picture within 5 seconds no longer holds the reporter up: it
+  opens without one and says so, the button comes back and the sharing ends.
+
 ## First release on npm
 
 `@catch.dev/core` 1.0.5, `@catch.dev/react` 0.0.5, `@catch.dev/next` 1.0.8,
