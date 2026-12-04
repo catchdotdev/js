@@ -139,10 +139,21 @@ test.describe('what the script-tag build reports, in a real browser', () => {
         return route.fulfill({ status: 200, body: '' });
       },
     );
+    // How many tries of the event the page has heard the end of.
+    await page.addInitScript(() => {
+      (window as any).ended = 0;
+      const send = window.fetch;
+      window.fetch = (address, request) =>
+        send(address, request).finally(() => {
+          if (String(request?.body).includes('Test error')) (window as any).ended += 1;
+        });
+    });
     await page.clock.install();
     await page.goto('./test.html');
     await page.click('#throw-error');
-    await expect.poll(() => tries.length).toBe(1);
+    // The minute begins when the page hears that the try was lost, not when it left.
+    await page.waitForFunction(() => (window as any).ended === 1);
+    expect(tries).toHaveLength(1);
 
     // Not before a minute has passed...
     await page.clock.fastForward('00:50');
