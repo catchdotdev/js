@@ -27,11 +27,13 @@ export const SEL = {
  * `noise` puts a colour of its own in every pixel, which is more than a PNG can
  * make small: what a photo is to one.
  *
- * `sends` is when the picture comes. A browser may wait until something on the page is
- * drawn anew where it can be seen ('on a change'), and miss what is drawn in the first
- * moment: Chrome often does. Where the screen is larger than its window, Chrome's first
- * picture can have the page small in a corner and black beside it, until the page is drawn
- * anew ('small at first'). Or the browser never sends one ('nothing').
+ * `sends` is when the picture comes. Ten times a second from the start ('at once'): on a
+ * busy machine the first is now and then lost, before the widget's video is ready for it.
+ * A browser may wait until something on the page is drawn anew where it can be seen
+ * ('on a change'), and miss what is drawn in the first moment: Chrome often does. Where the
+ * screen is larger than its window, Chrome's first picture can have the page small in a
+ * corner and black beside it, until the page is drawn anew ('small at first'). Or the
+ * browser never sends one ('nothing').
  */
 export async function stubScreenCapture(
   page: Page,
@@ -81,7 +83,10 @@ export async function stubScreenCapture(
       (window as any).shared = stream;
       // A stream has a frame once its canvas is painted on.
       const send = () => ctx.drawImage(whole, 0, 0);
-      if (sends === 'at once') send();
+      if (sends === 'at once') {
+        send();
+        const again = setInterval(() => (stream.active ? send() : clearInterval(again)), 100);
+      }
       if (sends === 'small at first') {
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, 0, width, height);

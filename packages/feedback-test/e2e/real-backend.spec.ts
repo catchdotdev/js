@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { test, expect, type Page, type Response } from '@playwright/test';
 import { SEL, stubScreenCapture } from './support';
 
@@ -39,6 +42,9 @@ const isReportAnswer = (response: Response): boolean =>
   response.url() === `${ENDPOINT}/api/v1/feedback/report`;
 
 const results = (page: Page) => page.evaluate(() => (window as any).feedbackResults);
+
+/** What a site's script tag loads. */
+const BUNDLE = new URL('../../feedback/dist/feedback.iife.js', import.meta.url);
 
 /** A value written into an HTML attribute, as text. */
 const attribute = (value: string): string =>
@@ -236,30 +242,34 @@ test("with the Contact email field on, sends the address typed into it in place 
   ]);
 });
 
-// check: web <run>-widget-tag-anonymous <sdk version> screenName=/feedback-test/real-backend-tag.html userId=- email=- meta.e2eRun=-
-// check: web <run>-widget-tag-typed <sdk version> screenName=/feedback-test/real-backend-tag.html userId=- email=visitor@example.test meta.e2eRun=-
+// check: web <run>-widget-tag-anonymous <sdk version> screenName=/menu userId=- email=- meta.e2eRun=-
+// check: web <run>-widget-tag-typed <sdk version> screenName=/menu userId=- email=visitor@example.test meta.e2eRun=-
 test('a site with nothing but the script tag, Contact email field on, sends what a visitor typed', async ({
   page,
 }) => {
   const run = `${RUN}-widget-tag`;
   // The tag as a site pastes it in, with this run's backend and key, and no script
   // of the site's own: no start(), no user, no details.
-  await page.route('**/feedback-test/real-backend-tag.html', (route) =>
-    route.fulfill({
-      contentType: 'text/html',
-      body: [
-        '<!doctype html>',
-        '<html lang="en">',
-        '<head><meta charset="utf-8" /><title>A site with the widget on it</title></head>',
-        '<body>',
-        '<h1>A site with the widget on it</h1>',
-        `<script src="/feedback/dist/feedback.iife.js" data-key="${attribute(KEY)}" data-url="${attribute(ENDPOINT)}" data-environment="e2e" data-contact-field="on"></script>`,
-        '</body>',
-        '</html>',
-      ].join('\n'),
-    }),
-  );
-  await page.goto('/feedback-test/real-backend-tag.html');
+  const html = [
+    '<!doctype html>',
+    '<html lang="en">',
+    '<head><meta charset="utf-8" /><title>A site with the widget on it</title></head>',
+    '<body>',
+    '<h1>A site with the widget on it</h1>',
+    `<script src="/feedback.iife.js" data-key="${attribute(KEY)}" data-url="${attribute(ENDPOINT)}" data-environment="e2e" data-contact-field="on"></script>`,
+    '</body>',
+    '</html>',
+  ].join('\n');
+  // Served by a real server, as a site is. A page that the test makes up for the browser
+  // (page.route) has no address, and Chrome lets no such page send to this machine.
+  const site = createServer((request, response) => {
+    const script = request.url === '/feedback.iife.js';
+    response.writeHead(200, { 'content-type': script ? 'text/javascript' : 'text/html' });
+    response.end(script ? readFileSync(BUNDLE) : html);
+  });
+  site.unref();
+  await new Promise<void>((resolve) => site.listen(0, '127.0.0.1', resolve));
+  await page.goto(`http://localhost:${(site.address() as AddressInfo).port}/menu`);
 
   // A visitor the site has not named, who leaves the field empty: no email at all.
   await page.click(SEL.launcher);
