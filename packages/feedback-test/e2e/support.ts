@@ -23,12 +23,18 @@ export const SEL = {
  * as a page has (one flat colour encodes to a few hundred bytes), and is the
  * same every time the reporter is opened. The page counts how often the
  * screen was asked for in `window.captureRequests`.
+ *
+ * `noise` puts a colour of its own in every pixel, which is more than a PNG can
+ * make small: what a photo is to one.
  */
-export async function stubScreenCapture(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+export async function stubScreenCapture(
+  page: Page,
+  screen: { width: number; height: number; noise?: boolean } = { width: 1280, height: 800 },
+): Promise<void> {
+  await page.addInitScript(({ width, height, noise }) => {
     const canvas = document.createElement('canvas');
-    canvas.width = 1280;
-    canvas.height = 800;
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d')!;
     const shade = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
     shade.addColorStop(0, '#4338ca');
@@ -39,6 +45,15 @@ export async function stubScreenCapture(page: Page): Promise<void> {
     ctx.font = '28px sans-serif';
     for (let line = 0; line < 20; line++) {
       ctx.fillText(`Line ${line + 1} of the page somebody was looking at`, 40, 60 + line * 36);
+    }
+    if (noise) {
+      const pixels = ctx.createImageData(width, height);
+      let seed = 1;
+      for (let i = 0; i < pixels.data.length; i++) {
+        seed = (seed * 48271) % 2147483647;
+        pixels.data[i] = i % 4 === 3 ? 255 : (seed >> 8) & 255;
+      }
+      ctx.putImageData(pixels, 0, 0);
     }
     (window as any).captureRequests = 0;
     (navigator.mediaDevices as MediaDevices).getDisplayMedia = async () => {
@@ -52,7 +67,7 @@ export async function stubScreenCapture(page: Page): Promise<void> {
       ctx.fillRect(0, 0, 1, 1);
       return stream;
     };
-  });
+  }, screen);
 }
 
 /** The text of one field of a report, as it was posted. */

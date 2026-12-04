@@ -43,6 +43,61 @@ async function pixel(page: Page, x: number, y: number): Promise<number[]> {
   }, png.toString('base64'));
 }
 
+interface Picture {
+  filename: string;
+  type: string;
+  bytes: Buffer;
+}
+
+/** The picture in a report, as it was uploaded. */
+function pictureIn(body: Buffer): Picture {
+  const head = /name="screenshot"; filename="([^"]+)"\r\nContent-Type: (\S+)\r\n\r\n/.exec(
+    body.toString('latin1'),
+  );
+  if (!head) throw new Error('The report carries no picture');
+  const from = head.index + head[0].length;
+  // A part ends where the next line is the boundary the body began with.
+  const boundary = body.subarray(0, body.indexOf('\r\n'));
+  const to = body.indexOf(Buffer.concat([Buffer.from('\r\n'), boundary]), from);
+  return { filename: head[1], type: head[2], bytes: body.subarray(from, to) };
+}
+
+/** A picture's size, and its colour at some points of it (fractions of its size). */
+function look(
+  page: Page,
+  picture: Picture,
+  ...points: [x: number, y: number][]
+): Promise<{ size: [width: number, height: number]; colours: number[][] }> {
+  return page.evaluate(
+    async ([encoded, type, at]) => {
+      const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+      const image = await createImageBitmap(new Blob([bytes], { type }));
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(image, 0, 0);
+      const colour = ([x, y]: [number, number]) =>
+        Array.from(
+          ctx.getImageData(Math.round(x * image.width), Math.round(y * image.height), 1, 1).data,
+        ).slice(0, 3);
+      return { size: [image.width, image.height] as [number, number], colours: at.map(colour) };
+    },
+    [picture.bytes.toString('base64'), picture.type, points] as const,
+  );
+}
+
+/** A line across the screenshot, a quarter in from each side, this far down it. */
+async function drawAcross(page: Page, down: number): Promise<void> {
+  const box = (await page.locator(SEL.screenshot).boundingBox())!;
+  const y = box.y + box.height * down;
+  await page.mouse.move(box.x + box.width * 0.25, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, y, { steps: 5 });
+  await page.mouse.move(box.x + box.width * 0.75, y, { steps: 5 });
+  await page.mouse.up();
+}
+
 /** Open the reporter from the launcher, write a note and click Send. */
 async function send(page: Page, note: string): Promise<void> {
   await page.click(SEL.launcher);
@@ -304,53 +359,91 @@ test.describe('the screenshot', () => {
     );
   });
 
+  /** Open the reporter on this screen, draw one line across its middle, send, and get the picture. */
+  async function reportOf(page: Page): Promise<Picture> {
+    const bodies: Buffer[] = [];
+    await page.route(REPORT, async (route) => {
+      bodies.push(route.request().postDataBuffer()!);
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"fb_shot"}' });
+    });
+    await page.goto('/feedback-test/test.html');
+    await page.click(SEL.launcher);
+    await expect(page.locator(SEL.screenshot)).toBeVisible();
+    await drawAcross(page, 0.5);
+    await page.fill(SEL.message, 'With a picture');
+    await page.click(SEL.send);
+    await expect(page.locator(SEL.send)).toHaveCount(0);
+    expect(bodies).toHaveLength(1);
+    return pictureIn(bodies[0]);
+  }
+  const isPen = ([red, green, blue]: number[]) => red > 200 && green < 120 && blue < 120;
+
+  test('of a 5K screen is uploaded 2560 pixels wide: all of it, with the drawing in its place', async ({
+    page,
+  }) => {
+    await stubScreenCapture(page, { width: 5120, height: 2880 });
+    const picture = await reportOf(page);
+
+    const { size, colours } = await look(page, picture, [0.01, 0.005], [0.99, 0.99], [0.5, 0.5]);
+    expect(size).toEqual([2560, 1440]);
+    const [topLeft, bottomRight, middle] = colours;
+    expect(topLeft[2], 'the blue corner of the page').toBeGreaterThan(150);
+    expect(bottomRight[0], 'the orange corner of the page').toBeGreaterThan(200);
+    expect(bottomRight[2], 'the orange corner of the page').toBeLessThan(60);
+    expect(isPen(middle), `the line that was drawn: ${middle}`).toBe(true);
+  });
+
+  test.describe('in a browser that writes no WebP, as Safari', () => {
+    // Asked for a type it can't write, a browser hands over a PNG.
+    test.beforeEach(async ({ page }) => {
+      await page.addInitScript(() => {
+        const toBlob = HTMLCanvasElement.prototype.toBlob;
+        HTMLCanvasElement.prototype.toBlob = function (done, type, quality) {
+          toBlob.call(this, done, type === 'image/webp' ? 'image/png' : type, quality);
+        };
+      });
+    });
+
+    test('is uploaded as a PNG, named for what it is', async ({ page }) => {
+      const picture = await reportOf(page);
+
+      expect([picture.filename, picture.type]).toEqual(['screenshot.png', 'image/png']);
+      expect(picture.bytes.subarray(0, 4).toString('latin1')).toBe('\x89PNG');
+      const { size, colours } = await look(page, picture, [0.5, 0.5]);
+      expect(size).toEqual([1280, 800]);
+      expect(isPen(colours[0]), `the line that was drawn: ${colours[0]}`).toBe(true);
+    });
+
+    test('is uploaded as a JPEG when the server would refuse the PNG for its size', async ({
+      page,
+    }) => {
+      // The largest picture the widget makes, and one that a PNG can't make small. The server takes
+      // 8 MB, and stores the report without a picture that is larger.
+      await stubScreenCapture(page, { width: 2560, height: 2560, noise: true });
+      const picture = await reportOf(page);
+
+      expect([picture.filename, picture.type]).toEqual(['screenshot.jpg', 'image/jpeg']);
+      expect(picture.bytes.subarray(0, 3).toString('hex')).toBe('ffd8ff');
+      expect(picture.bytes.length).toBeLessThan(8 * 1024 * 1024);
+      const { size, colours } = await look(page, picture, [0.5, 0.5]);
+      expect(size).toEqual([2560, 2560]);
+      expect(isPen(colours[0]), `the line that was drawn: ${colours[0]}`).toBe(true);
+    });
+  });
+
   test('carries what the user drew on it, and not what they took back with Undo or Clear', async ({
     page,
   }) => {
     // The picture in each report, as it was uploaded.
-    const pictures: Buffer[] = [];
+    const pictures: Picture[] = [];
     await page.route(REPORT, async (route) => {
-      const body = route.request().postDataBuffer()!;
-      const header = 'Content-Type: image/webp\r\n\r\n';
-      const from = body.indexOf(header) + header.length;
-      // A part ends where the next line is the boundary the body began with.
-      const boundary = body.subarray(0, body.indexOf('\r\n'));
-      const to = body.indexOf(Buffer.concat([Buffer.from('\r\n'), boundary]), from);
-      pictures.push(body.subarray(from, to));
+      pictures.push(pictureIn(route.request().postDataBuffer()!));
       await route.fulfill({ status: 200, contentType: 'application/json', body: '{"id":"fb_drawn"}' });
     });
-    /** Whether the uploaded picture is the red of the pen at this point (fractions of its size). */
-    const drawnOn = (picture: Buffer, x: number, y: number): Promise<boolean> =>
-      page.evaluate(
-        async ([encoded, atX, atY]) => {
-          const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
-          const image = await createImageBitmap(new Blob([bytes], { type: 'image/webp' }));
-          const canvas = document.createElement('canvas');
-          canvas.width = image.width;
-          canvas.height = image.height;
-          const ctx = canvas.getContext('2d')!;
-          ctx.drawImage(image, 0, 0);
-          const [red, green, blue] = ctx.getImageData(
-            Math.round(atX * image.width),
-            Math.round(atY * image.height),
-            1,
-            1,
-          ).data;
-          return red > 200 && green < 120 && blue < 120;
-        },
-        [picture.toString('base64'), x, y] as const,
-      );
-    /** A line across the screenshot, a quarter in from each side, this far down it. */
-    const draw = async (down: number): Promise<void> => {
-      const box = (await page.locator(SEL.screenshot).boundingBox())!;
-      const y = box.y + box.height * down;
-      await page.mouse.move(box.x + box.width * 0.25, y);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width * 0.5, y, { steps: 5 });
-      await page.mouse.move(box.x + box.width * 0.75, y, { steps: 5 });
-      await page.mouse.up();
-    };
-    const sendReport = async (note: string): Promise<Buffer> => {
+    const drawnOn = async (picture: Picture, x: number, y: number): Promise<boolean> =>
+      isPen((await look(page, picture, [x, y])).colours[0]);
+    const draw = (down: number): Promise<void> => drawAcross(page, down);
+    const sendReport = async (note: string): Promise<Picture> => {
       const before = pictures.length;
       await page.fill(SEL.message, note);
       await page.click(SEL.send);
