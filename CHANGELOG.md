@@ -5,7 +5,7 @@
 Changes on main that no version on npm has yet. Raising a package's version releases
 them: move them under that version's heading in the same change.
 
-### @catch.dev/feedback
+## @catch.dev/feedback 0.1.1
 
 - The reporter opens on a page that stands still. Chrome shares the tab, but may send no
   picture of it until something on the page is drawn anew. So the reporter often never

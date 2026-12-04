@@ -1,6 +1,6 @@
 {
   "name": "@catch.dev/feedback",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "In-app bug reporting for the web — a floating widget that captures a screenshot, lets users annotate it, and sends feedback to catch.dev.",
   "type": "module",
   "sideEffects": [
