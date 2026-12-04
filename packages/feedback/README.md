@@ -48,11 +48,31 @@ The script auto-starts from `data-key` and exposes `window.CatchDev`. It also re
 call `CatchDev.start()` yourself. Loaded twice (a tag manager that fires twice), the
 second copy leaves the first in place.
 
+## Who sent a report
+
+Where your site signs someone in, and after `start` on a page that opens with someone signed
+in, pass your own user id and their email:
+
+```ts
+CatchDev.setUser(user.id, user.email);
+```
+
+Each report then says who sent it. The email is what lets you answer: a report with one has
+**Reply by email** in your dashboard, which opens your own mail app. Catch itself never writes
+to it.
+
+When they sign out without the page reloading, forget them:
+
+```ts
+CatchDev.setUser();
+CatchDev.setMetadata({});
+```
+
 ## API
 
 ```ts
 CatchDev.start(apiKey, options?);     // or CatchDev.start({ apiKey, ...options })
-CatchDev.setUser(id, email);          // attach an end-user identity
+CatchDev.setUser(id, email);          // who is signed in, see above
 CatchDev.setMetadata({ plan: 'pro' });// custom key/values (sent as JSON `meta`)
 CatchDev.putMetadata('cartId', '42'); // merge a single key
 CatchDev.setEnvironment('production');
