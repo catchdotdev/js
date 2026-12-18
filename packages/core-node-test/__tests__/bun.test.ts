@@ -631,7 +631,10 @@ onBun('the Node build on Bun', () => {
 
         expect(plain.code).toBe(code);
         expect(result.code).toBe(code);
-        expect(printed(plain.stderr)).toMatch(/^error: a plain string\n\s+at .*case\.mjs:10$/);
+        // Without the package, Bun shows the line the value was thrown from.
+        expect(printed(plain.stderr)).toMatch(
+          /\n\s*10 \| setTimeout\(\(\) => \{ throw 'a plain string'; \}, 10\);\nerror: a plain string\n\s+at .*case\.mjs:10$/,
+        );
         expect(printed(result.stderr)).toBe('error: a plain string\na plain string');
         if (!rest) expect(messages()).toEqual(['a plain string']);
       }
