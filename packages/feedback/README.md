@@ -207,12 +207,25 @@ import { traceparent } from '@catch.dev/feedback';
 await fetch('/api/orders', { headers: { traceparent: traceparent() } });
 ```
 
-`CatchDev.traceparent()` is the same function, for a page with the script tag. Each call
-puts the page's trace in a header with a new span id. Each time the widget (or Catch's error
+`CatchDev.traceparent()` is the same function, for a page with the script tag. The tag may
+not have run (a blocker, a network error or a Content-Security-Policy can stop it), so add
+the header only when it did, and the request goes out either way:
+
+```js
+const traced = window.CatchDev ? { traceparent: window.CatchDev.traceparent() } : {};
+await fetch('/api/orders', { headers: traced });
+```
+
+Each call puts the page's trace in a header with a new span id. Each time the widget (or Catch's error
 tracker) needs the trace, it compares the page's path with the one found the time before:
 the same path keeps the trace, and a different one starts a new trace. Nothing watches the
 page in between, so a page that leaves a path and comes back, with nothing asking for the
 trace on the way, keeps the first trace.
+
+A router that loads the next page's data before it changes the address, such as React
+Router's data routers, Remix, SvelteKit's `load` and TanStack Router, sends those requests
+with the trace of the page before. An error your server reports while answering one is
+linked to the page the user came from, not to the page that shows the error.
 
 Catch's error tracker uses the same trace on the same page when the copy of it that started
 first there is `@catch.dev/core` 1.1.0 or later, or the script tag

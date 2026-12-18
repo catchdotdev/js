@@ -120,6 +120,47 @@ test("sends the page's trace with the report, the one the page's requests carry"
   expect(body).toContain(`name="traceId"\r\n\r\n${traceId}\r\n`);
 });
 
+// Safari 12.0, Chrome 64 to 70 and Firefox 58 to 64 run the widget's ES2018 but
+// have no globalThis: reading it there throws. The page asks for the header
+// itself and writes the answer on <html>: page.evaluate needs globalThis in the
+// page, and locators read from a world of their own.
+test('opens, sends and names the trace in a browser older than globalThis', async ({ page }) => {
+  await page.addInitScript(() => {
+    delete (globalThis as { globalThis?: unknown }).globalThis;
+    window.addEventListener('load', () => {
+      const html = document.documentElement;
+      html.setAttribute('data-global-this', typeof globalThis);
+      try {
+        html.setAttribute('data-traceparent', (window as any).CatchDev.traceparent());
+      } catch (error) {
+        html.setAttribute('data-traceparent', `threw ${String(error)}`);
+      }
+    });
+  });
+  let body = '';
+  await page.route('**/api/v1/feedback/report', async (route) => {
+    body = route.request().postData() ?? '';
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'fb_older' }),
+    });
+  });
+  await page.goto('/feedback-test/test.html');
+  const html = page.locator('html');
+  await expect(html).toHaveAttribute('data-global-this', 'undefined');
+  await expect(html).toHaveAttribute('data-traceparent', /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+  const [, traceId] = (await html.getAttribute('data-traceparent'))!.split('-');
+
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.screenshot)).toBeVisible();
+  await page.fill(SEL.message, 'Sent from an older browser');
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+
+  expect(body).toContain(`name="traceId"\r\n\r\n${traceId}\r\n`);
+});
+
 test('does not submit or dismiss when the message is empty', async ({ page }) => {
   let called = false;
   await page.route('**/api/v1/feedback/report', async (route) => {

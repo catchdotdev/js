@@ -32,10 +32,16 @@ It starts on its own and reports uncaught errors and unhandled promise rejection
 ## From your own code
 
 ```js
-window.CatchDevErrors.identify(user.id); // after sign-in; '' after sign-out
-window.CatchDevErrors.log('Could not load the cart');
-fetch('/api/cart', { headers: { traceparent: window.CatchDevErrors.traceparent() } });
+window.CatchDevErrors?.identify(user.id); // after sign-in; '' after sign-out
+window.CatchDevErrors?.log('Could not load the cart');
+
+const traced = window.CatchDevErrors ? { traceparent: window.CatchDevErrors.traceparent() } : {};
+fetch('/api/cart', { headers: traced });
 ```
+
+The tag may not have run: a blocker, a network error or a Content-Security-Policy can stop
+it. Check for it, as above, so that your own code and requests go on without it. Leave the
+header out rather than send it empty: `traceparent: undefined` sends the word `undefined`.
 
 `traceparent()` is a W3C Trace Context header for the requests the page makes to your own
 servers: an error they report while answering one then names the page's trace. See

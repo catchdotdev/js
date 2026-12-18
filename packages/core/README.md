@@ -80,6 +80,12 @@ on the way, keeps the first trace. The feedback widget,
 [`@catch.dev/feedback`](https://www.npmjs.com/package/@catch.dev/feedback), uses the same
 trace on the same page, so a report names it too.
 
+A router that loads the next page's data before it changes the address, such as React
+Router's data routers, Remix, SvelteKit's `load` and TanStack Router, sends those requests
+with the trace of the page before. An error your server reports while answering one is
+linked to the page the user came from, not to the page that shows the error and its own
+errors.
+
 The page's errors carry its trace when the copy of Catch that started first on the page is
 `@catch.dev/core` 1.1.0 or later, or the script tag (`@catch.dev/browser-script`) 1.1.0 or
 later. The hooks that catch the page's errors belong to that copy, so an older script tag

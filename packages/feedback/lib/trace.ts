@@ -17,10 +17,22 @@ const TRACE_ID = /^[0-9a-f]{32}$/;
 
 type RandomSource = { getRandomValues?: (array: Uint8Array) => Uint8Array };
 
+/**
+ * The global object: the window on a page, `self` in a worker. Browsers older
+ * than `globalThis` (Safari 12.0, Chrome 64 to 70, Firefox 58 to 64) run this
+ * package's ES2018 without it, and a bare `globalThis` there throws.
+ */
+function theGlobal(): Record<PropertyKey, unknown> | undefined {
+  if (typeof globalThis !== 'undefined') return globalThis as unknown as Record<PropertyKey, unknown>;
+  if (typeof window !== 'undefined') return window as unknown as Record<PropertyKey, unknown>;
+  if (typeof self !== 'undefined') return self as unknown as Record<PropertyKey, unknown>;
+  return undefined;
+}
+
 /** Random bytes from `crypto`, where there is one. */
 function fromCrypto(values: Uint8Array): void {
-  const random = (globalThis as { crypto?: RandomSource }).crypto;
   try {
+    const random = theGlobal()?.crypto as RandomSource | undefined;
     if (typeof random?.getRandomValues === 'function') random.getRandomValues(values);
   } catch {
     // Refused: the bytes are left as they were.
@@ -81,8 +93,8 @@ function pagePath(): string | undefined {
  */
 export function pageTraceId(): string | undefined {
   const path = pagePath();
-  if (path === undefined) return undefined;
-  const page = globalThis as unknown as Record<symbol, unknown>;
+  const page = theGlobal();
+  if (path === undefined || page === undefined) return undefined;
   try {
     const kept = page[PAGE_TRACE] as { traceId?: unknown; path?: unknown } | null;
     if (
