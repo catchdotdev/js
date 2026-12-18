@@ -1,7 +1,7 @@
 import type { LogFunction, LogActivityFunction } from "../log";
 import { logAndWait } from "../log";
 import { builtin } from "./builtin.js";
-import { stopWaiting } from "./fetch.js";
+import { programEnds, stopWaiting } from "./fetch.js";
 import { rejectionMode, rejectionModeGiven } from "./rejections.js";
 
 // Hooks into the process.
@@ -65,6 +65,15 @@ const SHARED = Symbol.for("catch.dev/process-hooks");
 const OUT_OF_WORK = Symbol.for("catch.dev/out-of-work");
 const isOutOfWork = (listener: unknown): boolean =>
   typeof listener === "function" && OUT_OF_WORK in listener;
+
+// What marks the process.reallyExit that this package put in place on Bun, to
+// end the process with exit code 1 (see endWithOne).
+const ENDS_WITH_ONE = Symbol.for("catch.dev/ends-with-one");
+
+// What marks the process.exit that this package put in place in a worker
+// thread on Bun, and holds what each copy of the package does when it is
+// called (see watchExit).
+const ENDING = Symbol.for("catch.dev/ending");
 
 // Next.js 16 sets this once it has put its own handler in front of every
 // `unhandledRejection` listener (see onRejection).
@@ -169,6 +178,24 @@ function calledByTheRuntime(listener: Listener): boolean {
     } catch {
       // Left as they could be.
     }
+  }
+}
+
+/**
+ * On Bun, the number of the timer or immediate made last, by anyone: Bun
+ * numbers setTimeout, setInterval and setImmediate in one sequence, as they
+ * are made, and a timer turns into its number (Bun 1.3). Asked of a timer of
+ * this package's, cleared at once, so never run. Not a number where that
+ * cannot be had.
+ */
+function newestTimer(): number {
+  try {
+    const probe = setTimeout(() => {}, 0);
+    clearTimeout(probe);
+    const number = Number(probe);
+    return Number.isSafeInteger(number) ? number : NaN;
+  } catch {
+    return NaN;
   }
 }
 
@@ -370,6 +397,54 @@ function mainThread(): boolean {
 }
 
 /**
+ * In a worker thread on Bun: what process.exit() does first, put in place
+ * once however many copies of this package there are (each adds what it does
+ * to the first's). This package's requests that are still on their way are
+ * given up on, and none is started from then on (see programEnds): Bun 1.3
+ * does not end a worker that ends itself once it has run out of work while a
+ * request is open, and then tells its listeners for 'beforeExit' again. And
+ * `own` may give the exit code instead (see handBack): Bun 1.3 tells a
+ * worker's listeners for 'exit' only where it ends itself as it starts, not
+ * from a timer, an immediate or a listener for 'beforeExit', so it is here
+ * that this package learns that the worker is ending. A worker that ends itself while it has work to do ends at once, as
+ * on Node: what had not left by then never does.
+ */
+function watchExit(own?: () => number | undefined): void {
+  if (!bun || mainThread()) return;
+  const mine = (): number | undefined => {
+    programEnds();
+    return own?.();
+  };
+  try {
+    const copies = (process.exit as unknown as { [ENDING]?: unknown })[ENDING];
+    if (Array.isArray(copies)) {
+      copies.push(mine);
+      return;
+    }
+    const exitBefore = process.exit;
+    const told: Array<() => number | undefined> = [mine];
+    const exit = function exit(this: unknown, ...args: unknown[]): unknown {
+      let instead: number | undefined;
+      for (const asked of told) {
+        try {
+          instead = asked() ?? instead;
+        } catch {
+          // Then as that copy would have it.
+        }
+      }
+      return (exitBefore as (...given: unknown[]) => unknown).apply(
+        this,
+        instead === undefined ? args : [instead],
+      );
+    };
+    Object.defineProperty(exit, ENDING, { value: told });
+    process.exit = exit as typeof process.exit;
+  } catch {
+    // Then as Bun does it.
+  }
+}
+
+/**
  * What a reason is remembered by: the value itself, and for one that is no
  * object (a number, nothing at all) its text. The text is all the runtime
  * keeps of such a reason when it raises the rejection as an uncaught
@@ -410,6 +485,7 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   const reporters = shared[SHARED];
   if (reporters) {
     reporters.push(logAndWait);
+    watchExit();
     return;
   }
   const all: Reporter[] = [logAndWait];
@@ -420,6 +496,10 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // does nothing or throws, and Bun, left to itself, ends such a process
   // whatever process.exit is.
   const exitAsAtStart = process.exit;
+  // In a worker thread on Bun, while a crash is held back: what process.exit()
+  // ends the worker with instead (see handBack).
+  let exitAsked: (() => number | undefined) | undefined;
+  watchExit(() => exitAsked?.());
   // The exit code that the app has given, or 0.
   const theirs = (): number => {
     const code = Number(process.exitCode ?? 0);
@@ -461,9 +541,15 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // On Bun: the rejections among such crashes, each with what marks that the
   // app has handled it since (see onRejection).
   const whenHandled = new WeakMap<object, () => void>();
-  // On Bun: what puts this package's listener for 'beforeExit' back in front
-  // of the app's own (see the end of this file).
-  let keepInFront: (() => void) | undefined;
+  // On Bun: what puts this package's listener for 'beforeExit' where it
+  // belongs, once a listener has been added for it (see the end of this file).
+  let putInPlace: (() => void) | undefined;
+  // On Bun: as a crash held back where the event loop ran out of work is left
+  // to the app's own listeners for 'beforeExit', the number of the newest timer
+  // or immediate (see newestTimer); and whether they made any as they were
+  // told (see decide).
+  let newestBeforeTelling: number | undefined;
+  let startedWhileTold = false;
   // On Bun: once what came where the event loop had run out of work has been
   // dealt with, how the process ends the next time it runs out of work (see
   // handBack and the end of this file): with `code`, before the app's own
@@ -480,8 +566,15 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // (Bun runs it only where that is more than a few milliseconds off: work
   // that ends sooner is taken for none.) Then the process goes on as it does
   // without this package (`busy` "goOn"), or, after a crash ("after"), it
-  // ends once those listeners have been told again, as Bun ends it.
-  const endSoon = (code: () => number, busy: "goOn" | "after"): void => {
+  // ends once those listeners have been told again, as Bun ends it. So too
+  // where they made a timer or an immediate as they were told (`started`, see
+  // decide), however soon it ran: a listener that works through a queue a
+  // step at a time is told again after each step.
+  const endSoon = (code: () => number, busy: "goOn" | "after", started = false): void => {
+    if (started) {
+      atEndNext = busy === "goOn" ? undefined : { code, when: "after" };
+      return;
+    }
     const next: { code: () => number; when: "before" | "after" } = { code, when: "before" };
     atEndNext = next;
     try {
@@ -505,29 +598,46 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // Then with that code, once nothing is left to run.
     }
   };
+  // On Bun, from a listener for 'exit': the process ends with exit code 1,
+  // whatever code it was given. Bun takes the code from process.exit() before
+  // it tells the listeners for 'exit', and does not look at process.exitCode
+  // again: it ends the process with process.reallyExit(code) once it has told
+  // them all (Bun 1.3, whose process.exit() fails without it), and that is
+  // given 1 here. Every listener is still told, with the code given, also one
+  // added after this one.
+  const endWithOne = (): void => {
+    const host = process as unknown as { reallyExit?: unknown };
+    const reallyExit = host.reallyExit;
+    if (typeof reallyExit !== "function") return;
+    if ((reallyExit as { [ENDS_WITH_ONE]?: unknown })[ENDS_WITH_ONE]) return;
+    const instead = function (this: unknown): unknown {
+      if (host.reallyExit === instead) host.reallyExit = reallyExit;
+      return reallyExit.call(this, 1);
+    };
+    Object.defineProperty(instead, ENDS_WITH_ONE, { value: true });
+    host.reallyExit = instead;
+  };
   // On Bun, once a crash that came where the event loop had run out of work
   // has been printed: the process ends with exit code 1, whatever ends it.
   // What the app's listeners for 'beforeExit' started may still end it with a
-  // code of its own (process.exit(0) once a flush is done), and Bun takes the
-  // code from process.exit() before it tells the listeners for 'exit', and
-  // does not look at process.exitCode again. There it is given again with
-  // process.exit(1), which tells no listener after this one: so only from the
-  // last. (Not the last, Bun ends with the code given.)
+  // code of its own (process.exit(0) once a flush is done).
   const keepOne = (code?: unknown): void => {
     process.exitCode = 1;
-    if (code !== 1 && lastOn("exit", keepOne)) {
-      try {
-        exitAsAtStart.call(process, 1);
-      } catch {
-        // Then with the code given.
-      }
-    }
+    if (code !== 1) endWithOne();
   };
   // On Bun: what waits for the app's own listeners for 'beforeExit' to have
   // been told, for each rejection that the event loop ran out of work with
   // (see reportAtEnd).
   let waitingAtEnd: Array<() => void> = [];
   const decide = (): void => {
+    // Whether the app's listeners made a timer or an immediate as they were
+    // told (see endSoon): what their microtasks made has been made by now too.
+    // Counted from the number of the newest one before they were told, and
+    // that of one made here, the next after them.
+    if (newestBeforeTelling !== undefined) {
+      startedWhileTold = newestTimer() - newestBeforeTelling > 1;
+      newestBeforeTelling = undefined;
+    }
     const waiting = waitingAtEnd;
     waitingAtEnd = [];
     for (const go of waiting) go();
@@ -830,25 +940,11 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // program that ends itself there still owes the crash, as on Node (named
       // in the README). Unless the app has handled the rejections there:
       // nothing is owed then, and of some, only what it has not handled.
-      if (dropped) {
-        // A worker thread that the app ends from what its listeners queued (an
-        // async one's code after an `await`) runs the microtasks still queued
-        // then, and no other callback: not the turn in which this package
-        // decides whether they handled the rejection (see reportAtEnd). So it
-        // decides now, while a report can still leave (the worker waits for
-        // it). By now Bun has said which were handled before that code ran,
-        // but not one handled in the same run that ends the worker: that one
-        // is reported. Not while Bun is still telling the listeners: a worker
-        // ended from one of them directly still runs that turn.
-        if (!telling) {
-          try {
-            decide();
-          } catch {
-            // Then it is not reported.
-          }
-        }
-        return;
-      }
+      // A worker thread that drops it has no listener for 'beforeExit' of the
+      // app's (see putInPlace), so nothing of the app's ends it there. Its
+      // parent may, with terminate(): Bun then tells this listener once the
+      // worker is done, and the rejection is dropped, as Bun drops it.
+      if (dropped) return;
       if (telling && turn && sameTurn === turn) return;
       const left = owed();
       if (left.length === 0) return;
@@ -916,18 +1012,28 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       if (turn && sameTurn === turn && !lastTurn) return;
       process.exitCode = 1;
       // Bun takes the code from process.exit() before it tells the listeners,
-      // and does not look at process.exitCode again. There the code is given
-      // again, with process.exit(1), which tells no listener after this one:
-      // so only from the last. (Not the last, Bun ends with the app's code.)
-      if (bun && code !== 1 && lastOn("exit", endedSomeOtherWay)) {
-        try {
-          exitAsAtStart.call(process, 1);
-        } catch {
-          // Then with the app's code.
-        }
-      }
+      // and does not look at process.exitCode again (see endWithOne).
+      if (bun && code !== 1) endWithOne();
     };
     process.on("exit", endedSomeOtherWay);
+    // In a worker thread on Bun, the same from process.exit() itself (see
+    // watchExit), as long as the report is on its way. Bun, left to itself,
+    // had ended the worker over the crash already, with exit code 1 and none
+    // of its later code run, what ends it included. So what is owed is
+    // printed, and the worker ends with exit code 1. (Its parent hears no
+    // 'error'.)
+    const asked = (): number | undefined => {
+      if (done || dropped) return undefined;
+      const left = owed();
+      if (left.length === 0) return undefined;
+      done = true;
+      clearTimeout(giveUp);
+      process.removeListener("exit", endedSomeOtherWay);
+      for (const { value } of left) sayError(value);
+      process.exitCode = 1;
+      return 1;
+    };
+    if (bun && !mainThread()) exitAsked = asked;
     // On Bun, the other crashes of the turn, after this one: thrown again as
     // they were thrown, rejected again as they were rejected, once this
     // package has stepped aside for rejections. Not in a worker thread, where
@@ -955,182 +1061,201 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
         // They were reported.
       }
     };
+    // Hands the crash back, or what is left of it (see giveBack).
+    const back = (): void => {
+      process.removeListener("exit", endedSomeOtherWay);
+      if (exitAsked === asked) exitAsked = undefined;
+      // Taken away here, in the turn that hands the error back, and not when
+      // the wait ended: a second crash in between would put `hold` back and
+      // leave it there, and the error handed back would then be handled, by
+      // `hold`, which does nothing with it. The crashed process stayed up,
+      // with nothing printed.
+      release();
+      returned = error;
+      cameBack = false;
+      // From here on a crash is a crash of its own, and no longer "a second
+      // one while the first is on its way out". (A turn later was too late:
+      // if something else has begun to listen, the process lives on, and
+      // what goes wrong in its listener was swallowed.)
+      ending = false;
+      // Only reached if the process outlives what follows: the same error
+      // thrown again later is then a new event.
+      const forget = (): void => {
+        setImmediate(() => {
+          returned = NOTHING;
+          thrownAfterIt.length = 0;
+        });
+      };
+      if (dropped) {
+        // Steps aside as for a rejection given back (see onRejection), and
+        // gives nothing back: the worker goes on as it does without this
+        // package, and ends with its own code. (The app has no listener for
+        // 'beforeExit' of its own in this worker, see putInPlace: nothing of
+        // the app's is told again.) The other rejections of its turn were
+        // reported too.
+        try {
+          asRejection();
+        } catch {
+          // Nothing of this package's is worth a crash.
+        }
+        forget();
+        return;
+      }
+      const left = owed();
+      if (left.length === 0) {
+        // Handled by the app in what its listeners for 'beforeExit' did: Bun,
+        // left to itself, lets such rejections pass, and the process goes on
+        // to its end, with the app's code. So it does here (see endSoon),
+        // and this package goes on as before.
+        if (bun && came === "atEnd") endSoon(theirs, "goOn", startedWhileTold);
+        forget();
+        return;
+      }
+      // A listener of the app's that has come since takes the crash, and
+      // decides what becomes of the process: the exit code is not the
+      // crash's, as it is not where such a listener was there before. Bun
+      // keeps a code once it is set (it ignores `undefined`), so one that
+      // was never set is put back as 0.
+      if (
+        setsCode &&
+        process.exitCode === 1 &&
+        (captured() || othersOn("uncaughtException").length > 0)
+      ) {
+        process.exitCode = codeBefore ?? 0;
+      }
+      let rejected = false;
+      try {
+        rejected = asRejection();
+      } catch {
+        // Thrown, then: nothing of this package's may be what ends the
+        // process in place of the app's own error.
+      }
+      if (bun && came === "atEnd") {
+        forget();
+        if (!rejected && othersForRejections() > 0 && left.every(({ thrown }) => !thrown)) {
+          // Something has come to listen for rejections while Bun told the
+          // app's listeners for 'beforeExit' (one of them added it). Bun,
+          // left to itself, deals with these rejections once it has told
+          // those listeners, and would have told it of them: so it is told
+          // here. (This package's listener has heard of them already.) The
+          // process then ends with the app's code (see endSoon).
+          for (const { value } of left) heard.add(rejectForTheRuntime(value));
+          endSoon(theirs, "goOn", startedWhileTold);
+          return;
+        }
+        // Bun, left to itself, deals with rejections made in the program's
+        // last callback once it has told the listeners for 'beforeExit': it
+        // prints each and sets exit code 1, runs what those listeners started
+        // that is due within a few milliseconds, tells them again, and ends
+        // the process. Given back now, in a turn of their own, they would be
+        // crashes that Bun tells those listeners of again first, also where
+        // they started nothing. So they are printed here, with exit code 1,
+        // and the process ends with it (see endSoon): what those listeners
+        // started runs to its end (for 2 seconds at most, see below), and they
+        // are then told again. (A listener for 'exit' is told 1, or the code
+        // that work gave process.exit(), and the process ends with 1 all the
+        // same, see keepOne. Bun, left to itself, tells it the code the app
+        // had set, or 0.)
+        for (const { value } of left) sayError(value);
+        process.exitCode = 1;
+        process.removeListener("exit", keepOne);
+        process.on("exit", keepOne);
+        // Nothing goes back to Bun, so this package goes on holding
+        // rejections while the process runs on: one made in what those
+        // listeners started is a crash of its own, reported before Bun
+        // ends the process over it.
+        always = holdsRejections;
+        settle();
+        endSoon(() => 1, "after", startedWhileTold);
+        // And the program runs on for no longer than a crash waits for its
+        // report: 2 seconds after the crash it ends, whatever of the app's
+        // is still running. (Not while another crash is held back: that one
+        // ends it.)
+        try {
+          const bound = setTimeout(
+            () => {
+              if (!ending) endNow(1);
+            },
+            Math.max(0, crashedAt + LAST_REPORT_MS - Date.now()),
+          );
+          (bound as { unref?: () => unknown }).unref?.();
+        } catch {
+          // Then once it runs out of work.
+        }
+        return;
+      }
+      if (rejected) {
+        // It came as a rejection and goes back as one, so that it is raised
+        // the way it was the first time: printed as a rejection is, and
+        // with the same origin for whoever is told.
+        rejectForTheRuntime(error);
+        if (bun) {
+          // Bun ends the process over it and raises nothing that could be
+          // seen to come round. Before that it prints every crash of the
+          // turn, as it does those of the turn this one came in.
+          theRest();
+          forget();
+          return;
+        }
+        setImmediate(() => {
+          if (cameBack) {
+            returned = NOTHING;
+            return;
+          }
+          // It was not raised. Then this process is not in the mode it was
+          // taken to be in (an app can change NODE_OPTIONS before it loads
+          // this package, and a worker thread is given its parent's copy):
+          // Node only warned about the rejection, or ignored it. The crash
+          // is still owed, so it is thrown, as any other is handed back.
+          forget();
+          throw error;
+        });
+        return;
+      }
+      forget();
+      if (bun && mainThread()) {
+        // Bun prints an error thrown from here as one thrown from here: this
+        // package's line of source, and none of the app's frames. Thrown
+        // from process.nextTick, which runs as soon as this returns and
+        // before anything else, it prints the error's own stack, as it does
+        // without this package. Not in a worker thread: there Bun 1.3 ends
+        // the whole process (exit code 133, nothing printed) over an error
+        // thrown from process.nextTick, where it ends only the worker over
+        // one thrown from here.
+        let queued = false;
+        try {
+          process.nextTick(throwAgain, error);
+          queued = true;
+        } catch {
+          // Then from here.
+        }
+        if (queued) {
+          theRest();
+          return;
+        }
+      }
+      throw error;
+    };
     const giveBack = (): void => {
       if (done) return;
       done = true;
       clearTimeout(giveUp);
-      setImmediate(() => {
-        process.removeListener("exit", endedSomeOtherWay);
-        // Taken away here, in the turn that hands the error back, and not when
-        // the wait ended: a second crash in between would put `hold` back and
-        // leave it there, and the error handed back would then be handled, by
-        // `hold`, which does nothing with it. The crashed process stayed up,
-        // with nothing printed.
-        release();
-        returned = error;
-        cameBack = false;
-        // From here on a crash is a crash of its own, and no longer "a second
-        // one while the first is on its way out". (A turn later was too late:
-        // if something else has begun to listen, the process lives on, and
-        // what goes wrong in its listener was swallowed.)
-        ending = false;
-        // Only reached if the process outlives what follows: the same error
-        // thrown again later is then a new event.
-        const forget = (): void => {
-          setImmediate(() => {
-            returned = NOTHING;
-            thrownAfterIt.length = 0;
-          });
-        };
-        if (dropped) {
-          // Steps aside as for a rejection given back (see onRejection), and
-          // gives nothing back: the worker goes on as it does without this
-          // package, and ends with its own code. (Bun tells its listeners for
-          // 'beforeExit' again once the report has left. In a worker thread,
-          // a listener of this package's that ends the worker does not keep
-          // Bun from telling the others.) The other rejections of its turn
-          // were reported too.
-          try {
-            asRejection();
-          } catch {
-            // Nothing of this package's is worth a crash.
-          }
-          forget();
-          return;
-        }
-        const left = owed();
-        if (left.length === 0) {
-          // Handled by the app in what its listeners for 'beforeExit' did: Bun,
-          // left to itself, lets such rejections pass, and the process goes on
-          // to its end, with the app's code. So it does here (see endSoon),
-          // and this package goes on as before.
-          if (bun && came === "atEnd") endSoon(theirs, "goOn");
-          forget();
-          return;
-        }
-        // A listener of the app's that has come since takes the crash, and
-        // decides what becomes of the process: the exit code is not the
-        // crash's, as it is not where such a listener was there before. Bun
-        // keeps a code once it is set (it ignores `undefined`), so one that
-        // was never set is put back as 0.
-        if (
-          setsCode &&
-          process.exitCode === 1 &&
-          (captured() || othersOn("uncaughtException").length > 0)
-        ) {
-          process.exitCode = codeBefore ?? 0;
-        }
-        let rejected = false;
+      // Where the event loop had run out of work, at once: nothing goes back
+      // to Bun from there to be raised in a turn of its own (see above), and
+      // in the turn this is called in, what the app's listeners for
+      // 'beforeExit' started has not run yet. Done a turn later, a rejection
+      // made in that was taken for a second crash while this one was on its
+      // way out: reported, and neither printed nor dealt with, where Bun, left
+      // to itself, ends the process over it.
+      if (bun && came === "atEnd") {
         try {
-          rejected = asRejection();
+          back();
         } catch {
-          // Thrown, then: nothing of this package's may be what ends the
-          // process in place of the app's own error.
+          // Nothing of this package's is worth a crash.
         }
-        if (bun && came === "atEnd") {
-          forget();
-          if (!rejected && othersForRejections() > 0 && left.every(({ thrown }) => !thrown)) {
-            // Something has come to listen for rejections while Bun told the
-            // app's listeners for 'beforeExit' (one of them added it). Bun,
-            // left to itself, deals with these rejections once it has told
-            // those listeners, and would have told it of them: so it is told
-            // here. (This package's listener has heard of them already.) The
-            // process then ends with the app's code (see endSoon).
-            for (const { value } of left) heard.add(rejectForTheRuntime(value));
-            endSoon(theirs, "goOn");
-            return;
-          }
-          // Bun, left to itself, deals with rejections made in the program's
-          // last callback once it has told the listeners for 'beforeExit': it
-          // prints each, sets exit code 1, and ends the process, but runs what
-          // those listeners started first, and tells them again once that is
-          // done. Given back now, in a turn of their own, they would be crashes
-          // that Bun tells those listeners of again first, also where they
-          // started nothing. So they are printed here, with exit code 1, and
-          // the process ends with it (see endSoon): what those listeners
-          // started and is still running runs to its end, and they are then
-          // told again. (A listener for 'exit' is told 1, as on Node. Bun,
-          // left to itself, tells it the code the app had set, or 0.)
-          for (const { value } of left) sayError(value);
-          process.exitCode = 1;
-          process.removeListener("exit", keepOne);
-          process.on("exit", keepOne);
-          // Nothing goes back to Bun, so this package goes on holding
-          // rejections while the process runs on: one made in what those
-          // listeners started is a crash of its own, reported before Bun
-          // ends the process over it.
-          always = holdsRejections;
-          settle();
-          endSoon(() => 1, "after");
-          // And the program runs on for no longer than a crash waits for its
-          // report: 2 seconds after the crash it ends, whatever of the app's
-          // is still running. (Not while another crash is held back: that one
-          // ends it.)
-          try {
-            const bound = setTimeout(
-              () => {
-                if (!ending) endNow(1);
-              },
-              Math.max(0, crashedAt + LAST_REPORT_MS - Date.now()),
-            );
-            (bound as { unref?: () => unknown }).unref?.();
-          } catch {
-            // Then once it runs out of work.
-          }
-          return;
-        }
-        if (rejected) {
-          // It came as a rejection and goes back as one, so that it is raised
-          // the way it was the first time: printed as a rejection is, and
-          // with the same origin for whoever is told.
-          rejectForTheRuntime(error);
-          if (bun) {
-            // Bun ends the process over it and raises nothing that could be
-            // seen to come round. Before that it prints every crash of the
-            // turn, as it does those of the turn this one came in.
-            theRest();
-            forget();
-            return;
-          }
-          setImmediate(() => {
-            if (cameBack) {
-              returned = NOTHING;
-              return;
-            }
-            // It was not raised. Then this process is not in the mode it was
-            // taken to be in (an app can change NODE_OPTIONS before it loads
-            // this package, and a worker thread is given its parent's copy):
-            // Node only warned about the rejection, or ignored it. The crash
-            // is still owed, so it is thrown, as any other is handed back.
-            forget();
-            throw error;
-          });
-          return;
-        }
-        forget();
-        if (bun && mainThread()) {
-          // Bun prints an error thrown from here as one thrown from here: this
-          // package's line of source, and none of the app's frames. Thrown
-          // from process.nextTick, which runs as soon as this returns and
-          // before anything else, it prints the error's own stack, as it does
-          // without this package. Not in a worker thread: there Bun 1.3 ends
-          // the whole process (exit code 133, nothing printed) over an error
-          // thrown from process.nextTick, where it ends only the worker over
-          // one thrown from here.
-          let queued = false;
-          try {
-            process.nextTick(throwAgain, error);
-            queued = true;
-          } catch {
-            // Then from here.
-          }
-          if (queued) {
-            theRest();
-            return;
-          }
-        }
-        throw error;
-      });
+        return;
+      }
+      setImmediate(back);
     };
     const giveUp = setTimeout(() => {
       // On Bun, where the program may run on after a crash that came as the
@@ -1566,10 +1691,9 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   };
 
   process.on("newListener", (event: unknown, listener: unknown) => {
-    if (event === "beforeExit" && keepInFront && !isOutOfWork(listener)) {
-      // Whether the new one goes in front of this package's listener is seen
-      // once it is in place.
-      soon(keepInFront);
+    if (event === "beforeExit" && putInPlace && !isOutOfWork(listener)) {
+      // Where the new one goes is seen once it is in place.
+      soon(putInPlace);
       return;
     }
     if (event !== "unhandledRejection" || byUs) return;
@@ -1629,7 +1753,8 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     // microtask by then but the ones they queue, which it runs only in a
     // program that has used process.nextTick, and which draining here would
     // run. (So this package's listener goes back in front of one that the app
-    // puts there.) And only when Bun itself says that the event loop is out of
+    // puts there. In a worker thread it listens only while the app does not:
+    // see putInPlace.) And only when Bun itself says that the event loop is out of
     // work, not when a library emits the event by hand, in the middle of its
     // turn: draining then ran its microtasks out of turn.
     const jsc = builtin<{ drainMicrotasks?: unknown }>("bun:jsc");
@@ -1658,8 +1783,12 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
           // for 'beforeExit' while Bun tells them, and no longer (see handBack).
           // They come after this package's listener: a microtask queued here
           // runs once they have all been told, and before any that they queued.
+          // Whatever timer or immediate is made from here on is theirs, until
+          // this package decides (see decide).
           if (toldAtEnd.length > 0) {
             const told = toldAtEnd.splice(0);
+            startedWhileTold = false;
+            newestBeforeTelling = newestTimer();
             queueMicrotask(() => {
               for (const done of told) done();
             });
@@ -1693,22 +1822,52 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     // Another copy of this package's is not one of the app's: two that each
     // went back in front of the other would never stop.
     Object.defineProperty(outOfWork, OUT_OF_WORK, { value: true });
-    process.prependListener("beforeExit", outOfWork);
-    keepInFront = () => {
-      try {
-        const all = process.listeners("beforeExit") as unknown[];
-        const at = all.indexOf(outOfWork);
-        // In front already.
-        if (at >= 0 && all.slice(0, at).every(isOutOfWork)) return;
-        // Behind one of the app's, or taken away with every other (by
-        // removeAllListeners, which Bun never says): a framework that does
-        // that puts back its own, and this package's goes in front of it.
-        if (at >= 0) process.removeListener("beforeExit", outOfWork);
-        process.prependListener("beforeExit", outOfWork);
-      } catch {
-        // Then where it is.
-      }
-    };
+    if (mainThread()) {
+      putInPlace = () => {
+        try {
+          const all = process.listeners("beforeExit") as unknown[];
+          const at = all.indexOf(outOfWork);
+          // In front already.
+          if (at >= 0 && all.slice(0, at).every(isOutOfWork)) return;
+          // Behind one of the app's, or taken away with every other (by
+          // removeAllListeners, which Bun never says): a framework that does
+          // that puts back its own, and this package's goes in front of it.
+          if (at >= 0) process.removeListener("beforeExit", outOfWork);
+          process.prependListener("beforeExit", outOfWork);
+        } catch {
+          // Then where it is.
+        }
+      };
+    } else {
+      // In a worker thread, only while the app has no listener for
+      // 'beforeExit' of its own. Bun 1.3 tells such listeners again after a
+      // worker has ended itself from work that one of them started ("flush,
+      // then exit", or what it does after an `await`), and leaves out the
+      // first of them that time: with this package's in front, the app's was
+      // told again, started its work again, and the worker never ended. With
+      // this package's behind it, Bun told no listener for 'exit'. So where
+      // the app has one, Bun deals with a rejection made in the worker's last
+      // callback as it does without this package: once it has told the app's
+      // listeners, where they started work (and then this package reports it,
+      // as any other), and not at all where they started none. (Bun never
+      // says when a listener goes: once the app's have gone, taken away with
+      // `off()` or added with `once()` and told, this package's does not come
+      // back.)
+      putInPlace = () => {
+        try {
+          const all = process.listeners("beforeExit") as unknown[];
+          const there = all.includes(outOfWork);
+          if (all.some((listener) => !isOutOfWork(listener))) {
+            if (there) process.removeListener("beforeExit", outOfWork);
+          } else if (!there) {
+            process.on("beforeExit", outOfWork);
+          }
+        } catch {
+          // Then where it is.
+        }
+      };
+    }
+    putInPlace();
     // Bun says so when a rejection that its listeners were told of is handled
     // after all.
     process.on("rejectionHandled", (promise: unknown) => {

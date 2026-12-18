@@ -243,10 +243,11 @@ Bun ([below](#bun)) deals with rejections in its own way. What the SDK does ther
   your listener again; with the SDK all of that work runs to its end, watched as any
   other, and your listener is told again only if the work outlasts the report. The
   process then ends with exit code 1, also where that work ends it with a code of its
-  own (`process.exit(0)`), and at most 2 seconds after the crash where that work would
-  keep it going (a server, an interval). A report that gets no answer is given up after
-  2 seconds too. A listener for `exit` is told 1, as on Node, where Bun tells it 0 or the
-  code your app set. The SDK ends the process with the `process.exit` there was when
+  own (`process.exit(0)`; a listener for `exit` that the work adds first is told that
+  code), and at most 2 seconds after the crash where that work would keep it going (a
+  server, an interval). A report that gets no answer is given up after 2 seconds too, and
+  is not sent again. A listener for `exit` is told 1, as on Node, where Bun tells it 0 or
+  the code your app set. The SDK ends the process with the `process.exit` there was when
   `init()` ran, so one that a test runner puts in its place later does not keep it
   going. If your listener for `beforeExit` handles the rejection (`Promise.allSettled`
   over the work it started, or a `.catch` it adds), the process goes on, as it does
@@ -265,12 +266,14 @@ Bun ([below](#bun)) deals with rejections in its own way. What the SDK does ther
   work it started, is printed and ends the process with exit code 1, and is not reported
   (Bun 1.3). A rejection there is reported. In a worker thread Bun does nothing with such
   a rejection: the worker ends with exit code 0, and its parent hears nothing. The SDK
-  reports it, and the worker ends as it does without the SDK (at most 2 seconds later,
-  where the report gets no answer), but for its listeners for `beforeExit`: Bun tells
-  them again once the SDK is done with the rejection, and runs what they do after an
-  `await` meanwhile. A worker that one of them ends, there or after an `await`, ends
-  with the code it is given 2 seconds after the rejection, or at once where the
-  listener handled the rejection before that `await`.
+  reports it, and the worker ends as it does without the SDK, at most 2 seconds later
+  where the report gets no answer (see [below](#bun) for a worker that its parent ends
+  with `terminate()` meanwhile). While your app listens for `beforeExit` in a worker,
+  the SDK leaves such a rejection to Bun: where your listener starts work, Bun tells the
+  worker's parent of it (its `Worker` emits `error`) and ends the worker, and the SDK
+  reports it; where your listener starts none, Bun drops it, and it is not reported.
+  Bun never says that a listener has gone, so once yours have (taken away with `off()`,
+  or added with `once()` and told), the SDK does not take their place again.
 - **Started with `--unhandled-rejections`** (on the command line or in `BUN_OPTIONS`;
   Bun does not read `NODE_OPTIONS`), Bun raises, warns or ends the process as Node
   does in that mode, and the SDK does what it does on Node, with these differences:
@@ -343,13 +346,13 @@ these differences:
   `process.exit()` there ends the process with its code (with exit code 1 if it gives
   none), before the report has left. If the program ends itself later, while a report
   is on its way (`process.exit(0)` in a shutdown handler), the SDK prints the error, and
-  the exit code is 1, as the crash would have made it. Where something began to listen
-  for `exit` after the crash, Bun ends the process with the code the program gave.
+  the exit code is 1, as the crash would have made it, also where something began to
+  listen for `exit` after the crash (it is told the code the program gave).
 - In a worker thread, Bun ends the worker as soon as a crash is printed, with exit code 1,
-  and tells its parent. With the SDK, a worker that ends itself while the report leaves,
-  or in the crash's turn, ends with the code it gives, and its parent is not told of the
-  error: Bun does nothing with what a worker's listener for `exit` does. The error is
-  printed and reported.
+  and tells its parent, whose `Worker` emits `error`. With the SDK, the worker runs on
+  while the report leaves. If it ends itself in that time, in the crash's turn or later,
+  it ends with exit code 1, and the error is printed and reported, but its parent hears
+  only the exit code, not the error.
 - Where that turn ends is not quite where Bun ends it. Left to itself, Bun also runs a
   little of what comes straight after: after a rejection, the timers then due, and after
   an exception, what the turn's `setImmediate` callbacks queue. A program that ends
@@ -415,6 +418,19 @@ the same program on Node, or on Bun without the SDK.
   at once and tells no listener, yours included (Bun 1.3). An exception thrown in work
   that a `beforeExit` listener started is printed, and not reported. A rejection there
   is reported.
+- **A worker thread that ends itself** with `process.exit()` ends at once, as on Node:
+  what it logged that has not left by then is not sent, and nothing is sent from then
+  on. (Bun 1.3, left to itself, does not end a worker that ends itself from a listener
+  for `beforeExit` while a request is open, and tells that listener again once the
+  request is answered: the SDK gives up its own requests as the worker ends.) Where your
+  listener for `beforeExit` logs and then ends the worker in the same callback, Bun tells
+  it once more before the worker ends, as it does any such listener that starts work and
+  then ends the worker.
+- **A worker thread that its parent ends with `terminate()`** once the worker has run out
+  of work (while your listener for `beforeExit` runs, or while the SDK reports a rejection
+  made in the worker's last callback) ends once what the SDK is sending is answered, and
+  10 seconds after it left at most. Bun 1.3 runs nothing more of such a worker's, and
+  does not end it while a request is open, your app's own included.
 
 ## The access key
 

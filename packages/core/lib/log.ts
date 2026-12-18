@@ -57,7 +57,10 @@ async function deliver(item: Pending): Promise<void> {
       answer.status !== 429;
     if (refused) return;
     serverAskedMs = (answer.retryAfterSeconds ?? 0) * 1000;
-  } catch {
+  } catch (error) {
+    // Given up on by this package as the program ends (the Node build's
+    // stopWaiting): the server may have it already, so it is not sent again.
+    if ((error as { givenUp?: unknown } | null | undefined)?.givenUp === true) return;
     // The request never got an answer. Try again later.
   }
 

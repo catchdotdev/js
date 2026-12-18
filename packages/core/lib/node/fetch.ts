@@ -8,20 +8,33 @@ const TIMEOUT_MS = 10 * 1000;
 
 const bun = typeof process !== "undefined" && typeof process.versions?.bun === "string";
 
-// What gives up each request that is on its way (see stopWaiting).
+// What gives up each request that is on its way (see stopWaiting), and which
+// of them were given up that way.
 const onTheirWay = new Set<AbortController>();
+const givenUp = new WeakSet<AbortController>();
+// Whether the program has been told to end (see programEnds).
+let ended = false;
 
 /**
- * Gives up on every request of this package's that is still on its way. Each
- * fails as one that got no answer, and the event waits to be tried again (see
- * log.ts), on a timer that does not keep a program going. For when this
- * package has stopped waiting for the report of a crash and the program goes
- * on (see init.ts): on Bun, an open request keeps going a program that would
- * otherwise end, for up to ten seconds, and a worker thread that ends itself
- * then does not end until it is answered.
+ * What a request fails with that this package gave up on (see stopWaiting).
+ * It is not tried again (see log.ts): the server may have it already, and
+ * would then have it twice.
+ */
+class GivenUp extends Error {
+  readonly givenUp = true;
+}
+
+/**
+ * Gives up on every request of this package's that is still on its way. For
+ * when this package has stopped waiting for the report of a crash and the
+ * program goes on (see init.ts): on Bun, an open request keeps going a program
+ * that would otherwise end, for up to ten seconds. Each fails as given up on,
+ * and is not tried again: the program is ending, and the server may have taken
+ * it in already (a slow answer is not a request that never arrived).
  */
 export function stopWaiting(): void {
   for (const controller of onTheirWay) {
+    givenUp.add(controller);
     try {
       controller.abort();
     } catch {
@@ -29,6 +42,40 @@ export function stopWaiting(): void {
     }
   }
   onTheirWay.clear();
+}
+
+/**
+ * For a worker thread on Bun that has been told to end (process.exit(), see
+ * init.ts): every request of this package's that is on its way is given up on
+ * (see stopWaiting), and none is started from then on. Bun 1.3 does not end
+ * such a worker while a request is open where it was told to end once it had
+ * run out of work, and runs none of its timers then: the one here that gives
+ * a request up after ten seconds included (see signalFor for what still ends
+ * it). Once the request is answered, it tells the listeners for 'beforeExit'
+ * again: one that logged and then ended the worker was told 121 times, and its
+ * line sent 120 times. A request that has left by then still arrives.
+ */
+export function programEnds(): void {
+  ended = true;
+  stopWaiting();
+}
+
+/**
+ * What a request is sent with: on Bun, a signal that also ends it after ten
+ * seconds by itself, without the timer above. Where a worker thread's parent
+ * ends it with terminate() once it has run out of work, Bun 1.3 runs none of
+ * the worker's timers from then on, and does not end it while a request is
+ * open: a report that never got an answer kept such a worker, and its parent
+ * waiting for it, going for good. Bun's own AbortSignal.timeout still ends a
+ * request there.
+ */
+function signalFor(controller: AbortController): AbortSignal {
+  if (!bun) return controller.signal;
+  try {
+    return AbortSignal.any([controller.signal, AbortSignal.timeout(TIMEOUT_MS)]);
+  } catch {
+    return controller.signal;
+  }
 }
 
 const waitAsked = (header: unknown): number | undefined => {
@@ -56,6 +103,8 @@ export async function post(url: string, body: unknown): Promise<Answer> {
     if (client) return postWith(client, url, body);
   }
 
+  if (ended) throw new GivenUp("the program is ending");
+
   const controller = new AbortController();
   onTheirWay.add(controller);
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -67,12 +116,15 @@ export async function post(url: string, body: unknown): Promise<Answer> {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal: signalFor(controller),
     });
     return {
       status: response.status,
       retryAfterSeconds: waitAsked(response.headers?.get?.("retry-after")),
     };
+  } catch (error) {
+    if (givenUp.has(controller)) throw new GivenUp("given up on");
+    throw error;
   } finally {
     clearTimeout(timer);
     onTheirWay.delete(controller);

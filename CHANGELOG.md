@@ -18,18 +18,23 @@ Bun
 - A program that calls `process.exit()` while the report of its crash leaves ends with
   exit code 1, as the crash would have made it. It used to end with the code it gave, 0
   for none. Called in the rest of the crash's own turn of the event loop, which Bun runs
-  too, `process.exit()` ends the process with its code, as without the SDK.
+  too, `process.exit()` ends the process with its code, as without the SDK. A worker
+  thread ends with exit code 1 in both cases, as Bun ends it at the crash; its parent
+  hears the exit code, and not the error.
 - A program that fails as it starts ends with exit code 1, as without the SDK. A
   `process.exit()` it had queued used to set the code.
 - A rejection made in a program's last callback (an `async main()` that fails as a
-  script ends) is reported, in a worker thread too. Bun ended the process as soon as it
-  had told the SDK of it, so the report never left. The process then ends as without
+  script ends) is reported, in a worker thread too, unless the app listens for
+  `beforeExit` there and starts no work as it is told. Bun ended the process as soon as
+  it had told the SDK of it, so the report never left. The process then ends as without
   the SDK: with exit code 1 and the error printed, also where an async listener of the
   app's for `beforeExit` ends it after an `await`, or where what that listener starts
   ends it with a code of its own. Where that listener handles the rejection, it is not
-  reported, and the process ends with the app's code. What that listener starts runs to
-  its end, and after a crash for 2 seconds at most. A report that gets no answer is
-  given up after 2 seconds, in a worker thread too.
+  reported, and the process goes on as without the SDK, but where the code that handles
+  it comes after an `await` and also ends the process (the README says more). What that
+  listener starts runs to its end, and after a crash for 2 seconds at most. A report
+  that gets no answer is given up after 2 seconds, in a worker thread too, and is not
+  sent again.
 - What an async listener of the app's for `beforeExit` does after an `await` runs only
   where Bun runs it without the SDK: in a program that has used `process.nextTick`,
   directly or through a module such as `node:http`, or while something is still running,
@@ -38,6 +43,14 @@ Bun
   `--unhandled-rejections=strict`, to send what the app logs, which now goes with `fetch`.
 - The stack of a program that failed as it started, in a top-level `await`, keeps its
   message.
+- A worker thread that ends itself with `process.exit()` from a listener for
+  `beforeExit` ends at once, with its code, also while something it logged is on its
+  way, which is then not sent, as on Node. It used to wait for the answer, for good
+  where none came, and Bun then told that listener again: one that logged and then
+  ended the worker sent its line over a hundred times.
+- A request that gets no answer is given up after 10 seconds also in a worker thread
+  that its parent ended with `terminate()` once it had run out of work, where Bun runs
+  none of the worker's timers. Such a worker, and its parent, used to wait for good.
 
 Node.js
 

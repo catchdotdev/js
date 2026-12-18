@@ -43,6 +43,13 @@ onBun('the Node build on Bun', () => {
       let raw = '';
       req.on('data', (chunk) => (raw += chunk));
       req.on('end', () => {
+        // The app's own requests (a flush as it ends), answered after the
+        // time their path names: not this package's, and not received.
+        const slow = /^\/slow\/(\d+)$/.exec(req.url ?? '');
+        if (slow) {
+          setTimeout(() => res.end(), Number(slow[1]));
+          return;
+        }
         received.push({ at: Date.now(), url: req.url, body: JSON.parse(raw) });
         if (answer.never) return;
         setTimeout(() => res.writeHead(answer.status).end(), answer.afterMs);
@@ -99,6 +106,8 @@ onBun('the Node build on Bun', () => {
     ext?: 'mjs' | 'cjs' | 'ts';
     /** The folder it runs in, and is written to. */
     cwd?: string;
+    /** How long it may run before it is stopped and the test fails. */
+    limitMs?: number;
   };
 
   // None of Catch's settings but those a case gives. Taken out, not emptied:
@@ -126,10 +135,11 @@ onBun('the Node build on Bun', () => {
       let stderr = '';
       child.stdout.on('data', (chunk) => (stdout += chunk));
       child.stderr.on('data', (chunk) => (stderr += chunk));
+      const limitMs = how.limitMs ?? 30000;
       const stuck = setTimeout(() => {
         child.kill('SIGKILL');
-        reject(new Error(`still running after 30 s\n${stdout}\n${stderr}`));
-      }, 30000);
+        reject(new Error(`still running after ${limitMs / 1000} s\n${stdout}\n${stderr}`));
+      }, limitMs);
       child.on('close', (code, signal) => {
         clearTimeout(stuck);
         started.delete(child);
@@ -561,26 +571,30 @@ onBun('the Node build on Bun', () => {
       expect(messages()).toEqual(['ended by a shutdown']);
     });
 
-    it('ends with the code the program gave where something began to listen for exit after the crash', async () => {
-      // Bun takes the code from process.exit() before it tells the listeners,
-      // and the package can give it again only from the last of them (named
-      // in the README). A listener that came after the crash is still told.
+    it('ends with exit code 1 also where something began to listen for exit after the crash', async () => {
+      // Bun takes the code from process.exit() before it tells the listeners
+      // for 'exit', and ends the process with process.reallyExit() once it
+      // has told them all: the package gives that one 1. A listener that came
+      // after the crash is still told, with the code the program gave.
       answer.afterMs = 500;
-      const script =
-        setUp() +
-        `setInterval(() => {}, 60000);\n` +
-        `setTimeout(() => { throw new Error('crashed'); }, 10);\n` +
-        `setTimeout(() => process.on('exit', (code) => console.log('a later exit listener: ' + code)), 50);\n` +
-        `setTimeout(() => process.exit(0), 100);\n`;
-      const result = await run(script);
-      const plain = await run(without(script));
+      for (const ends of ['process.exit(0)', 'process.exit(3)']) {
+        received = [];
+        const script =
+          setUp() +
+          `setInterval(() => {}, 60000);\n` +
+          `setTimeout(() => { throw new Error('crashed'); }, 10);\n` +
+          `setTimeout(() => process.on('exit', (code) => console.log('a later exit listener: ' + code)), 50);\n` +
+          `setTimeout(() => ${ends}, 100);\n`;
+        const result = await run(script);
+        const plain = await run(without(script));
 
-      expect(plain.code).toBe(1);
-      expect(plain.stdout).toBe('');
-      expect(result.code).toBe(0);
-      expect(result.stdout).toBe('a later exit listener: 0\n');
-      expect(result.stderr).toContain('error: crashed');
-      expect(messages()).toEqual(['crashed']);
+        expect(plain.code).toBe(1);
+        expect(plain.stdout).toBe('');
+        expect(result.code).toBe(1);
+        expect(result.stdout).toBe(`a later exit listener: ${ends.slice(13, 14)}\n`);
+        expect(result.stderr).toContain('error: crashed');
+        expect(messages()).toEqual(['crashed']);
+      }
     });
 
     it('prints every crash of a turn also when the program ends itself while their reports leave', async () => {
@@ -1055,6 +1069,18 @@ onBun('the Node build on Bun', () => {
       noFrameOfOurs(result.stderr);
       expect(messages()).toEqual(['the job failed']);
 
+      // The same where what it starts is a request of the app's own, which
+      // makes no timer.
+      received = [];
+      const sends = flushes.replace(
+        "setTimeout(() => console.log('flushed'), 300)",
+        `fetch('${sinkUrl()}/slow/300', { method: 'POST', body: 'logs' }).then(() => console.log('flushed'))`,
+      );
+      const request = await run(setUp() + sends + fails);
+      expect(request.code).toBe(1);
+      expect(request.stdout).toBe('out of work 1\nflushed\nout of work 2\n');
+      expect(messages()).toEqual(['the job failed']);
+
       // A rejection made in that work is a crash of its own, reported too.
       received = [];
       const flushFails =
@@ -1112,8 +1138,18 @@ onBun('the Node build on Bun', () => {
     it("lets the app's own listener for beforeExit work through its steps, one each time it is told, when it handles a rejection made in the program's last callback, as Bun does", async () => {
       // A listener that starts one step of its work each time the event loop
       // runs out of it. Once the rejection is handled, Bun tells it again
-      // after each step, and the program goes on until the steps are done.
-      for (const ms of [5, 100]) {
+      // after each step, and the program goes on until the steps are done:
+      // steps that end at once (an immediate, a timer of 0 or 1 ms) included.
+      for (const starts of [
+        'setImmediate(done)',
+        'setTimeout(done, 0)',
+        'setTimeout(done, 1)',
+        'setTimeout(done, 5)',
+        'setTimeout(done, 100)',
+        // A request of the app's own, which makes no timer.
+        `fetch('${sinkUrl()}/slow/0', { method: 'POST', body: step }).then(done)`,
+        `fetch('${sinkUrl()}/slow/100', { method: 'POST', body: step }).then(done)`,
+      ]) {
         received = [];
         const script =
           setUp() +
@@ -1129,7 +1165,8 @@ onBun('the Node build on Bun', () => {
           `  const step = steps.shift();\n` +
           `  if (!step) return;\n` +
           `  console.log('start: ' + step);\n` +
-          `  setTimeout(() => console.log('done: ' + step), ${ms});\n` +
+          `  const done = () => console.log('done: ' + step);\n` +
+          `  ${starts};\n` +
           `});\n`;
         const result = await run(script);
         const plain = await run(without(script));
@@ -1146,9 +1183,10 @@ onBun('the Node build on Bun', () => {
     });
 
     it("ends with exit code 1 where, once the app's own listener for beforeExit has handled a rejection made in the program's last callback, the work it starts fails, as Bun does", async () => {
-      // A crash of its own, in a timer that the listener started, of 0 ms or
-      // a little longer. (One thrown there is not reported: see below.)
-      for (const ms of [0, 5]) {
+      // A crash of its own, in an immediate or a timer that the listener
+      // started, of 0 ms or a little longer. (One thrown there is not
+      // reported: see below.)
+      for (const starts of ['setImmediate(fail)', 'setTimeout(fail, 0)', 'setTimeout(fail, 5)']) {
         received = [];
         const script =
           setUp() +
@@ -1160,7 +1198,8 @@ onBun('the Node build on Bun', () => {
           `process.once('beforeExit', () => {\n` +
           `  console.log('out of work');\n` +
           `  Promise.allSettled(jobs);\n` +
-          `  setTimeout(() => { Promise.reject(new Error('the upload failed')); }, ${ms});\n` +
+          `  const fail = () => { Promise.reject(new Error('the upload failed')); };\n` +
+          `  ${starts};\n` +
           `});\n`;
         const result = await run(script);
         const plain = await run(without(script));
@@ -1244,8 +1283,18 @@ onBun('the Node build on Bun', () => {
     it("ends with exit code 1 where what the app's own listener for beforeExit starts after a crash at the end outlasts the report, and then ends the program with a code of its own", async () => {
       // Bun, left to itself, ends the program at the crash, and the flush
       // never runs. With the package it runs while the report leaves, and
-      // whatever it ends the program with, the crash's code is kept.
-      for (const ends of ['process.exit(0)', 'process.exit(3)', 'process.exitCode = 0']) {
+      // whatever it ends the program with, the crash's code is kept: also
+      // where it first adds a listener for 'exit' of its own (as a library
+      // that adds one when it is first used does), which is told the code
+      // given.
+      for (const [ends, told] of [
+        ['process.exit(0)', ''],
+        ['process.exit(3)', ''],
+        ['process.exitCode = 0', ''],
+        [`process.on('exit', (code) => console.log('cleanup, told ' + code)); process.exit(0)`, 'cleanup, told 0\n'],
+        [`process.once('exit', (code) => console.log('cleanup, told ' + code)); process.exit(0)`, 'cleanup, told 0\n'],
+        [`process.on('exit', (code) => console.log('cleanup, told ' + code)); process.exit(3)`, 'cleanup, told 3\n'],
+      ] as const) {
         received = [];
         const script =
           setUp() +
@@ -1260,27 +1309,53 @@ onBun('the Node build on Bun', () => {
         expect(plain.code).toBe(1);
         expect(plain.stdout).toBe('flushing\n');
         expect(result.code).toBe(1);
-        expect(result.stdout).toBe('flushing\nflushed\n');
+        expect(result.stdout).toBe(`flushing\nflushed\n${told}`);
         expect(printed(result.stderr)).toBe(printed(plain.stderr));
         expect(messages()).toEqual(['the job failed']);
       }
     });
 
-    it("ends a crashed program once the app's own listener for beforeExit, which starts work each time it is told, has been told twice, as Bun does", async () => {
+    it("does not send the report of a crash again once it has stopped waiting for it, though the program runs on", async () => {
+      // The server took it in and answers late. The package stops waiting for
+      // it after 2 seconds; the program, which the app's own listener for
+      // beforeExit keeps going, outlasts the minute after which a report that
+      // got no answer is tried again. It was sent a second time.
+      answer.afterMs = 3000;
       const script =
         setUp() +
-        `let told = 0;\n` +
-        `process.on('beforeExit', () => { told++; console.log('told ' + told); setTimeout(() => {}, 400); });\n` +
+        `process.once('beforeExit', () => {\n` +
+        `  console.log('out of work');\n` +
+        `  process.on('unhandledRejection', (reason) => console.log('handed: ' + reason.message));\n` +
+        `  setTimeout(() => console.log('done'), 63000);\n` +
+        `});\n` +
         failsAtTheEnd;
-      const result = await run(script);
-      const plain = await run(without(script));
+      const result = await run(script, { limitMs: 80000 });
 
-      expect(plain.code).toBe(1);
-      expect(plain.stdout).toBe('told 1\ntold 2\n');
-      expect(result.code).toBe(1);
-      expect(result.stdout).toBe(plain.stdout);
-      expect(printed(result.stderr)).toBe(printed(plain.stderr));
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe('out of work\nhanded: the job failed\ndone\n');
       expect(messages()).toEqual(['the job failed']);
+    }, 120000);
+
+    it("ends a crashed program once the app's own listener for beforeExit, which starts work each time it is told, has been told twice, as Bun does", async () => {
+      // The work a timer, or a request of the app's own (a flush), which
+      // makes no timer.
+      for (const starts of ['setTimeout(() => {}, 400)', `fetch('${sinkUrl()}/slow/400', { method: 'POST', body: 'logs' })`]) {
+        received = [];
+        const script =
+          setUp() +
+          `let told = 0;\n` +
+          `process.on('beforeExit', () => { told++; console.log('told ' + told); if (told < 6) ${starts}; });\n` +
+          failsAtTheEnd;
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(1);
+        expect(plain.stdout).toBe('told 1\ntold 2\n');
+        expect(result.code).toBe(1);
+        expect(result.stdout).toBe(plain.stdout);
+        expect(printed(result.stderr)).toBe(printed(plain.stderr));
+        expect(messages()).toEqual(['the job failed']);
+      }
     });
 
     it("ends a crashed program 2 seconds after a crash at the end, where what the app's own listener for beforeExit starts would keep it going", async () => {
@@ -1532,18 +1607,15 @@ onBun('the Node build on Bun', () => {
       expect(received[0].body.meta.runtime).toBe('bun');
     });
 
-    it('reports a crash in a worker thread that ends itself while the report leaves, which then ends with its own code', async () => {
+    it('reports a crash in a worker thread that ends itself while the report leaves, which then ends with exit code 1, as Bun ends it without the package', async () => {
       // Bun, left to itself, ends the worker at once, with exit code 1, and
       // tells its parent. With the package the worker runs on while the
       // report leaves. If it ends itself then, later or in the crash's own
-      // turn, nothing can change how: Bun does nothing with what a worker's
-      // listener for 'exit' does (but for a throw, after which the parent
-      // never hears that the worker ended). The error is printed.
+      // turn, it ends with exit code 1, and the error is printed. (Its parent
+      // hears no 'error', and Bun tells a worker's listeners for 'exit' only
+      // now and then: see the README.)
       answer.afterMs = 1500;
-      for (const [ends, code] of [
-        [`setTimeout(() => process.exit(0), 300);\n`, 0],
-        [`setTimeout(() => process.exit(5), 10);\n`, 5],
-      ] as const) {
+      for (const ends of [`setTimeout(() => process.exit(0), 300);\n`, `setTimeout(() => process.exit(5), 10);\n`]) {
         const body =
           `setInterval(() => {}, 60000);\n` +
           `setTimeout(() => { throw new Error('the worker failed'); }, 10);\n` +
@@ -1558,12 +1630,20 @@ onBun('the Node build on Bun', () => {
         const plain = await run(worker(body));
 
         expect(plain.stdout).toBe('the parent heard: the worker failed\nthe worker ended with 1\n');
-        expect(result.stdout).toBe(`the worker ended with ${code}\n`);
+        expect(result.stdout).toBe('the worker ended with 1\n');
         expect(result.stderr).toContain('error: the worker failed');
         expect(result.code).toBe(0);
-        if (code === 0) expect(messages()).toEqual(['the worker failed']);
+        if (ends.includes('300')) expect(messages()).toEqual(['the worker failed']);
+        // At once: the report is not waited for.
+        expect(result.ms).toBeLessThan(1400);
       }
     });
+
+    const inAWorker = (code: string) =>
+      `import { Worker } from 'node:worker_threads';\n` +
+      `const worker = new Worker(${JSON.stringify(code)}, { eval: true });\n` +
+      `worker.on('error', (error) => console.log('the parent heard: ' + error.message));\n` +
+      `worker.on('exit', (code) => console.log('the worker ended with ' + code));\n`;
 
     it("reports a rejection made in a worker thread's last callback, which Bun drops, and the worker ends as without the package", async () => {
       // Bun, left to itself, does nothing with such a rejection in a worker:
@@ -1588,6 +1668,36 @@ onBun('the Node build on Bun', () => {
       expect(messages()).toEqual(['the job failed']);
     });
 
+    it("ends a worker thread that its parent ends with terminate() while the report of a rejection made in its last callback leaves, also where the report gets no answer", async () => {
+      // Bun, left to itself, drops such a rejection, and the worker ends at
+      // once. Once its parent has called terminate(), Bun 1.3 runs none of
+      // the worker's code (its timers included), and does not end it while a
+      // request is open. The worker ends once the report is answered, with
+      // exit code 0, the rejection dropped and printed by nothing; without an
+      // answer, 10 seconds after the report left. (It never ended: the
+      // package's own timers gave the request up.)
+      const body =
+        `async function main() {\n  await new Promise((resolve) => setTimeout(resolve, 10));\n  throw new Error('the job failed');\n}\nmain();\n`;
+      const parent = (code: string) =>
+        `${inAWorker(code)}setTimeout(() => worker.terminate(), 300);\n`;
+      for (const never of [false, true]) {
+        received = [];
+        answer.afterMs = 1500;
+        answer.never = never;
+        const result = await run(parent(setUp() + body), { limitMs: 20000 });
+        const plain = await run(parent(body));
+        answer.never = false;
+
+        expect(plain.stdout).toBe('the worker ended with 0\n');
+        expect(result.stdout).toBe(plain.stdout);
+        expect(result.stderr).toBe(plain.stderr);
+        expect(result.code).toBe(0);
+        expect(messages()).toEqual(['the job failed']);
+        if (never) expect(result.ms).toBeLessThan(12500);
+        else expect(result.ms).toBeLessThan(3500);
+      }
+    }, 60000);
+
     it("ends a worker thread 2 seconds after a rejection made in its last callback whose report gets no answer", async () => {
       // An open request of the package's would keep the worker going until it
       // was answered: in a worker that has run out of work once, Bun does not
@@ -1608,31 +1718,31 @@ onBun('the Node build on Bun', () => {
       expect(result.ms).toBeLessThan(6000);
     });
 
-    it("reports a rejection made in a worker thread's last callback where the app's own listener for beforeExit ends the worker, unless Bun has said by then that it was handled", async () => {
-      // Bun, left to itself, never runs a listener's code after its `await`
-      // (named in the README): it ends the worker with exit code 0 once it has
-      // told the listener. With the package that code runs, and a worker ended
-      // there runs microtasks and nothing else: the package decides as it is
-      // ended. Bun has said by then that the rejection was handled before the
-      // `await` (not reported, and the worker ends at once), but not where it
-      // was handled in the code that ends the worker: that one is reported. A
-      // worker ended from the listener itself still runs the turn in which the
-      // package decides once it has been told. A worker whose rejection is
-      // reported ends with the listener's code once the package has stopped
-      // waiting for the report, after 2 seconds.
+    it("leaves a rejection made in a worker thread's last callback to Bun where the app's own listener for beforeExit ends the worker, as Bun drops it", async () => {
+      // Bun, left to itself, drops such a rejection where the app's own
+      // listener for 'beforeExit' starts no work: the worker ends as that
+      // listener ends it (code after an `await` there never runs), and its
+      // parent hears nothing. The package leaves it so (named in the README):
+      // in a worker thread it does not listen for 'beforeExit' while the app
+      // does, as Bun then tells the app's listener again and again (see the
+      // tests below).
       const worker = (code: string) =>
         `import { Worker } from 'node:worker_threads';\n` +
         `const worker = new Worker(${JSON.stringify(code)}, { eval: true });\n` +
         `worker.on('error', (error) => console.log('the parent heard: ' + error.message));\n` +
         `worker.on('exit', (code) => console.log('the worker ended with ' + code));\n`;
-      for (const [handles, reported, plainCode, atOnce] of [
-        [`await null; process.exit(5);`, true, 0, false],
-        [`failing.catch(() => {}); await null; process.exit(5);`, false, 0, true],
-        [`await null; failing.catch(() => {}); process.exit(5);`, true, 0, false],
-        [`process.exit(5);`, true, 5, false],
-        [`failing.catch(() => {}); process.exit(5);`, false, 5, false],
-      ] as const) {
+      const cases = [
+        [`await null; process.exit(5);`, 0],
+        [`failing.catch(() => {}); await null; process.exit(5);`, 0],
+        [`await null; failing.catch(() => {}); process.exit(5);`, 0],
+        [`process.exit(5);`, 5],
+        [`failing.catch(() => {}); process.exit(5);`, 5],
+      ] as const;
+      // Also where the server would never answer: no request of the
+      // package's is left open to keep the worker going.
+      for (const [[handles, plainCode], never] of cases.flatMap((each) => [[each, false], [each, true]] as const)) {
         received = [];
+        answer.never = never;
         const body =
           `let failing;\n` +
           `process.on('beforeExit', async () => { console.log('out of work'); ${handles} });\n` +
@@ -1641,13 +1751,109 @@ onBun('the Node build on Bun', () => {
         const result = await run(worker(setUp() + body));
         const plain = await run(worker(body));
 
+        answer.never = false;
+
         expect(plain.stdout).toBe(`out of work\nthe worker ended with ${plainCode}\n`);
-        expect(result.stdout).toBe('out of work\nout of work\nthe worker ended with 5\n');
+        expect(result.stdout).toBe(plain.stdout);
         expect(result.stderr).toBe(plain.stderr);
         expect(result.code).toBe(0);
-        expect(messages()).toEqual(reported ? ['the job failed'] : []);
-        if (reported) expect(result.ms).toBeGreaterThanOrEqual(1900);
-        expect(result.ms).toBeLessThan(atOnce ? 1500 : 6000);
+        expect(received).toEqual([]);
+        expect(result.ms).toBeLessThan(1500);
+      }
+    });
+
+    it("reports a rejection made in a worker thread's last callback where the app's own listener for beforeExit starts work, and the worker ends as without the package", async () => {
+      // Bun, left to itself, deals with such a rejection once it has told
+      // that listener, where it started work: it tells the worker's parent,
+      // and ends the worker without waiting for that work. So it does with
+      // the package, which reports it.
+      const body =
+        `process.on('beforeExit', () => { console.log('out of work'); setTimeout(() => console.log('work done'), 300); });\n` +
+        `async function main() {\n  await new Promise((resolve) => setTimeout(resolve, 10));\n  throw new Error('the job failed');\n}\n` +
+        `main();\n`;
+      const result = await run(inAWorker(setUp() + body));
+      const plain = await run(inAWorker(body));
+
+      expect(plain.stdout).toBe('out of work\nthe parent heard: the job failed\nthe worker ended with 0\n');
+      expect(result.stdout).toBe(plain.stdout);
+      expect(result.code).toBe(0);
+      expect(messages()).toEqual(['the job failed']);
+    });
+
+    it("ends a worker thread whose own listener for beforeExit flushes and then ends it, as Bun ends it without the package", async () => {
+      // "Flush, then exit", in a worker where nothing failed. Once a worker
+      // has ended itself from what such a listener started, Bun 1.3 tells the
+      // listeners for 'beforeExit' again, and leaves out the first of them.
+      // With one of the package's in front of the app's, the app's was told
+      // again and again (with an immediate, a busy loop), and the worker never
+      // ended. (This one stops after a few times, and the test then fails.)
+      for (const flush of [
+        `await new Promise((resolve) => setTimeout(resolve, 20));`,
+        `await new Promise((resolve) => setImmediate(resolve));`,
+        `await fetch('${sinkUrl()}/flush', { method: 'POST', body: JSON.stringify({ message: 'flushed' }) });`,
+      ]) {
+        received = [];
+        const body =
+          `let told = 0;\n` +
+          `process.on('beforeExit', async () => {\n` +
+          `  told++;\n` +
+          `  console.log('flushing');\n` +
+          `  if (told > 3) return;\n` +
+          `  ${flush}\n` +
+          `  process.exit(7);\n` +
+          `});\n` +
+          `setTimeout(() => {}, 10);\n`;
+        const result = await run(inAWorker(setUp() + body));
+        const plain = await run(inAWorker(body));
+
+        expect(plain.stdout).toBe('flushing\nthe worker ended with 7\n');
+        expect(result.stdout).toBe(plain.stdout);
+        expect(result.code).toBe(0);
+        expect(result.ms).toBeLessThan(3000);
+      }
+    });
+
+    it("ends a worker thread at once where the app's own listener for beforeExit logs and then ends it, whether or not the server answers", async () => {
+      // Bun 1.3 does not end a worker that has ended itself once it ran out of
+      // work while a request is open, runs none of its timers then, and once
+      // the request is answered tells its listeners for 'beforeExit' again.
+      // One that logged and then ended the worker was told 121 times, and its
+      // line sent 120 times; with a server that never answered, the worker
+      // never ended. The package gives its requests up as the worker ends
+      // itself, and starts none after: a line arrives if it had left by then,
+      // as on Node. Where the listener ends the worker in the callback that
+      // logged, Bun tells it once more all the same (named in the README).
+      for (const never of [false, true]) {
+        for (const [ends, told] of [
+          [`process.exit(5);`, 2],
+          [`await new Promise((resolve) => setTimeout(resolve, 300)); process.exit(5);`, 1],
+        ] as const) {
+          received = [];
+          answer.never = never;
+          const body =
+            `let told = 0;\n` +
+            `process.on('beforeExit', async () => {\n` +
+            `  told++;\n` +
+            `  console.log('out of work');\n` +
+            `  if (told > 3) return;\n` +
+            `  log('the worker is done');\n` +
+            `  ${ends}\n` +
+            `});\n` +
+            `setTimeout(() => {}, 10);\n`;
+          const result = await run(inAWorker(setUp() + body));
+          const plain = await run(inAWorker(`const log = () => {};\n${body}`));
+          answer.never = false;
+
+          expect(plain.stdout).toBe('out of work\nthe worker ended with 5\n');
+          expect(result.stdout).toBe(`${'out of work\n'.repeat(told)}the worker ended with 5\n`);
+          expect(result.code).toBe(0);
+          expect(result.ms).toBeLessThan(1500);
+          // The worker did not wait for the answer: what it sent may still be
+          // on its way in here.
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          if (told === 1) expect(messages()).toEqual(['the worker is done']);
+          else expect(messages().length).toBeLessThanOrEqual(1);
+        }
       }
     });
 
