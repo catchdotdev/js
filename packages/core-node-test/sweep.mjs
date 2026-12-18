@@ -222,14 +222,21 @@ const shownValues = { string: ['a string'], object: ['{', '  a: 1,', '}'], nothi
 /**
  * Whether a monitor listener was told of every crash it was told of without the
  * package, in that order, and of each at most twice, the second time maybe as
- * an exception. Each sighting is a line "M <origin>".
+ * an exception. Each sighting is a line "M <origin>". `unseenRejection`: also
+ * of a rejection that Bun, without the package, told it nothing of.
  */
-function sightingsKnown(plainOut, sdkOut) {
+function sightingsKnown(plainOut, sdkOut, unseenRejection = false) {
   const sighting = (line) => /^M /.test(line);
   const plainSeen = plainOut.split('\n').filter(sighting);
   const sdkSeen = sdkOut.split('\n').filter(sighting);
-  if (!within(plainSeen, sdkSeen) || sdkSeen.length > 2 * plainSeen.length) return false;
-  return sdkSeen.every((line) => line === 'M uncaughtException' || plainSeen.includes(line));
+  const most = 2 * (plainSeen.length + (unseenRejection ? 1 : 0));
+  if (!within(plainSeen, sdkSeen) || sdkSeen.length > most) return false;
+  return sdkSeen.every(
+    (line) =>
+      line === 'M uncaughtException' ||
+      plainSeen.includes(line) ||
+      (unseenRejection && line === 'M unhandledRejection'),
+  );
 }
 
 /** What a run printed to stdout, without what a monitor listener was told. */
@@ -256,8 +263,17 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
         .map((block) => block.split('\n').filter((line) => !value.has(line) && !/^\s+at /.test(line)).join('\n'))
         .filter(Boolean);
     }
-    // With "throw", Bun prints an error it raises from a rejection twice.
-    if (mode.endsWith('=throw')) all = all.filter((block, at) => block !== all[at - 1]);
+    // With "throw", Bun prints the error it raises from a rejection, then what
+    // the promise was rejected with: an error twice, any other value once
+    // wrapped (ERR_UNHANDLED_REJECTION) and once as it is. With the package,
+    // the first.
+    if (mode.endsWith('=throw')) {
+      all = all.filter(
+        (block, at) =>
+          block !== all[at - 1] &&
+          !(/^ code: "ERR_UNHANDLED_REJECTION"$/.test(all[at - 1] ?? '') && /^error(: |$)/.test(block)),
+      );
+    }
     // An error a listener throws again is shown with the frames of where it was made.
     if (listener === 'rejectionRethrows') all = all.map((block) => block.split('\n')[0]);
     return all;
@@ -273,7 +289,11 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
     : among(warnings(plainBlocks), warnings(sdkBlocks)) &&
       warnings(plainBlocks).length === warnings(sdkBlocks).length;
   const sameEnd = plain.code === sdk.code && plain.signal === sdk.signal;
-  const sightings = sightingsKnown(plain.out, sdk.out);
+  // With "throw" and "strict", a rejection made in the turn of an exception:
+  // Bun ends the process over the two and tells no listener of the rejection.
+  // With the package, which holds the exception, they are told of it.
+  const sameTurnRejection = /=(throw|strict)$/.test(mode) && trigger === 'rejectThenThrow';
+  const sightings = sightingsKnown(plain.out, sdk.out, sameTurnRejection);
   const plainOut = withoutSightings(plain.out);
   const sdkOut = withoutSightings(sdk.out);
   if (
@@ -307,6 +327,8 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
     trigger === 'rejectThenThrow' &&
     code.includes("'unhandledRejection'") &&
     (sameEnd || sdk.code === 7) &&
+    sightings &&
+    within(plainOut.filter(Boolean), sdkOut.filter(Boolean)) &&
     within(others(plainBlocks), sdkBlocks)
   ) {
     return 'named';

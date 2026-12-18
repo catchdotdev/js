@@ -251,11 +251,13 @@ Bun ([below](#bun)) deals with rejections in its own way. What the SDK does ther
     raising it, also when nothing listens for `uncaughtException`. Node ends the
     process first in that case; Bun ends it once your listener has run, and the
     report may not have left by then. If your listener throws the rejection again,
-    it is reported once, whatever it was rejected with. When the same turn of the
-    event loop also threw an exception, Bun ends the process over the two without
-    telling your listener. With the SDK, which holds the exception while it is
-    reported, your listener is told, and one that ends the process with a code of
-    its own ends it with that code.
+    it is reported once, whatever it was rejected with.
+  - With `throw` and `strict`, when the turn of the event loop that made a rejection
+    also threw an exception that nothing handles, Bun ends the process over the two
+    and tells no listener of the rejection, a listener for `uncaughtExceptionMonitor`
+    included. With the SDK, which holds the exception while it is reported, they are
+    told of it, and one that ends the process with a code of its own ends it with that
+    code.
   - With `throw` and `strict`, Bun raises a rejection made in the program's last
     callback once the event loop is done, and tells no listener of it, yours
     included (Bun 1.3). It is printed, the exit code is 1, and it is not reported.
@@ -276,8 +278,10 @@ these differences:
   `strict`), the warning about a rejection made in the same turn as a crash comes before
   the crash's error instead of after it. With `strict`, it is printed also where Bun,
   without the SDK, ends the process over an exception of that turn before it warns.
-- With `--unhandled-rejections=throw`, Bun prints an error that it raises from a
-  rejection twice. With the SDK it prints it once.
+- With `--unhandled-rejections=throw`, Bun prints the error it raises from a rejection,
+  then what the promise was rejected with: an error twice, and any other value once in
+  the error Bun wraps it in (`ERR_UNHANDLED_REJECTION`) and once as it is. With the SDK
+  it prints the first only. The report has the value as it is.
 - A listener for `uncaughtExceptionMonitor` is told of a crash twice, as on Node. A
   rejection that Bun raised as an exception (with `throw` or `strict`, and a program
   that fails as it starts) is called an `uncaughtException` the second time.
