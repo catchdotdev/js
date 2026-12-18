@@ -35,4 +35,26 @@ describe('the widget, loaded on a server', () => {
     expect(result.stdout).toBe('undefined false\n');
     expect(result.status).toBe(0);
   });
+
+  // There is no page, so no page's trace: each header begins one of its own.
+  const headers =
+    `const one = traceparent(), two = CatchDev.traceparent({ sampled: false });\n` +
+    `console.log(JSON.stringify([one, two, globalThis[Symbol.for('catch.dev/trace')] ?? null]));\n`;
+  it.each([
+    ['an ES module', ['--input-type=module', '-e', `import { CatchDev, traceparent } from '@catch.dev/feedback';\n${headers}`]],
+    ['CommonJS', ['-e', `const { CatchDev, traceparent } = require('@catch.dev/feedback');\n${headers}`]],
+  ])('writes traceparent headers as %s with a new trace each, and keeps nothing', (_how, args) => {
+    const result = spawnSync(process.execPath, args, {
+      encoding: 'utf8',
+      env: { ...process.env, NODE_OPTIONS: '' },
+      timeout: 30000,
+    });
+
+    expect(result.stderr).toBe('');
+    const [one, two, kept] = JSON.parse(result.stdout);
+    expect(one).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(two).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-00$/);
+    expect(two.split('-')[1]).not.toBe(one.split('-')[1]);
+    expect(kept).toBeNull();
+  });
 });

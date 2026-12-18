@@ -49,6 +49,10 @@ export class Catch {
           // The route as declared ("/users/:id"), never the address as
           // requested: addresses carry ids, tokens and query strings.
           route: req?.route?.path,
+          // The caller's trace, when it sent one: the error is reported as
+          // part of it. @catch.dev/core reads the header, and leaves out
+          // anything that isn't one valid header.
+          traceparent: req?.headers?.traceparent,
         });
       }
     } catch {

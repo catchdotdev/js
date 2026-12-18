@@ -122,6 +122,34 @@ describe('CatchDev', () => {
     reporter.querySelector<HTMLButtonElement>('[data-catchdev="catchdev.reporter.cancel"]')!.click();
   });
 
+  it("sends the page's trace from when the reporter opened, the one the app's requests carry", async () => {
+    const fetchMock = jest
+      .fn<typeof fetch>()
+      .mockResolvedValue({ ok: true, status: 200, json: async () => ({ id: 'fb_traced' }) } as Response);
+    global.fetch = fetchMock as unknown as typeof fetch;
+    history.pushState({}, '', '/orders/42');
+    // What the app sent its own requests with on that page.
+    const [, traceId] = CatchDev.traceparent().split('-');
+    expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+
+    CatchDev.presentReporter();
+    await settled();
+    // The app moves on before the person sends: the report keeps the page it was opened on.
+    history.pushState({}, '', '/checkout');
+    const reporter = document.querySelector(REPORTER)!.shadowRoot!;
+    reporter.querySelector('textarea')!.value = 'the total on the order page is wrong';
+    reporter.querySelector<HTMLButtonElement>('[data-catchdev="catchdev.reporter.send"]')!.click();
+    await settled();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((fetchMock.mock.calls[0][1]!.body as FormData).get('traceId')).toBe(traceId);
+    expect(CatchDev.traceparent().split('-')[1]).not.toBe(traceId);
+    reporter
+      .querySelector<HTMLButtonElement>('[data-catchdev="catchdev.reporter.success.done"]')!
+      .click();
+    history.pushState({}, '', '/');
+  });
+
   // Last: it moves the clock on.
   it('waits out a 429 in the next reporter too, without asking the server again', async () => {
     jest.useFakeTimers();

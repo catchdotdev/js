@@ -72,6 +72,18 @@ export const markStarted = () => {
 };
 export const hasStarted = () => started;
 
+/**
+ * The path of the page this runs in ("/orders/42"), or undefined where there is
+ * no page: on a server, rendering the app's first HTML.
+ */
+export const pagePath = (): string | undefined => {
+  try {
+    return typeof location === "undefined" ? undefined : String(location.pathname);
+  } catch {
+    return undefined;
+  }
+};
+
 export const getMeta = () => {
   // No page: this build is running on a server, rendering the app's first HTML.
   if (typeof window === "undefined" || typeof navigator === "undefined") {

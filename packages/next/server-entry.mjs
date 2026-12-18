@@ -15,7 +15,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-const names = ['ErrorBoundary', 'identify', 'init', 'log'];
+const names = ['ErrorBoundary', 'identify', 'init', 'log', 'traceparent'];
+// Every name but the boundary comes from the server build.
+const functions = names.filter((name) => name !== 'ErrorBoundary').join(', ');
 const written = '// Written by server-entry.mjs: see there.';
 
 const write = (file, lines) => {
@@ -26,7 +28,7 @@ const write = (file, lines) => {
 write('dist/server/index.js', [
   written,
   `import { ErrorBoundary } from '../browser/index.js';`,
-  `import { identify, init, log } from '../node/index.js';`,
+  `import { ${functions} } from '../node/index.js';`,
   ``,
   `export { ${names.join(', ')} };`,
   `export default { ${names.join(', ')} };`,
@@ -37,7 +39,7 @@ write('dist/cjs/server/index.js', [
   written,
   `Object.defineProperty(exports, '__esModule', { value: true });`,
   `const { ErrorBoundary } = require('../browser/index.js');`,
-  `const { identify, init, log } = require('../node/index.js');`,
+  `const { ${functions} } = require('../node/index.js');`,
   ``,
   ...names.map((name) => `exports.${name} = ${name};`),
   `exports.default = { ${names.join(', ')} };`,

@@ -45,16 +45,21 @@ async function answered(page: Page, count: number): Promise<Answer[]> {
 }
 
 test.describe('the script-tag build, against a real backend', () => {
-  // check-event: <run>-browser-uncaught environment=e2e meta.runtime=browser visitorId=* userAgent=* language=* source=* userId=-
+  // check-event: <run>-browser-uncaught environment=e2e meta.runtime=browser visitorId=* userAgent=* language=* source=* userId=- traceId~="^[0-9a-f]{32}$" spanId=-
   test('reports an uncaught error, and the backend takes it', async ({ page }) => {
     const run = `${RUN}-browser-uncaught`;
     await page.goto(pageFor(run));
+    // The trace the page's own requests carry.
+    const header: string = await page.evaluate(() => (window as any).CatchDevErrors.traceparent());
     await page.click('#throw-error');
 
     const [sent] = await answered(page, 1);
     expect(sent.status).toBe(200);
     expect(sent.event.message).toContain(`SDK e2e ${run}: nobody caught this`);
     expect(sent.event.stack).toContain('real-backend.html');
+    // In the same trace, and with no span: the page's requests have one each.
+    expect(sent.event.traceId).toBe(header.split('-')[1]);
+    expect(sent.event.spanId).toBeUndefined();
     // With the settings from its tag.
     expect(sent.event).toMatchObject({ version: '1.2.3', environment: 'e2e' });
     // The click said that the site is in use, and the backend took that too

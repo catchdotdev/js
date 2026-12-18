@@ -58,6 +58,56 @@ In a browser the id is attached to later events. On a server `identify` does not
 process serves many users at once, so pass the user with the event (`meta.userId`), which
 is what the Express package does for you.
 
+## Traces
+
+`traceparent()` returns a [W3C Trace Context](https://www.w3.org/TR/trace-context/)
+header. Send it with a page's requests to your own servers, and an error a server reports
+while it answers one names the same trace as the page's own errors.
+
+```ts
+import { traceparent } from '@catch.dev/core';
+
+const orders = await fetch('/api/orders', { headers: { traceparent: traceparent() } });
+```
+
+In a browser, one trace lasts while the page stays on one path. The page's errors carry
+it, and each call to `traceparent()` makes a new span in it, one per request. A move to
+another path, `history.pushState` included, starts a new trace. A change to the query
+string or the fragment does not. The feedback widget,
+[`@catch.dev/feedback`](https://www.npmjs.com/package/@catch.dev/feedback), uses the same
+trace on the same page, so a report names it too.
+
+On the server, the header comes in with the request:
+
+- The Express, NestJS and Next.js packages report an error with the trace of the request
+  it happened in. Elsewhere, give `log` the request's header in `meta`, as `traceparent`.
+  The event then carries the trace and the caller's span, and the header itself is not
+  sent:
+
+  ```ts
+  log(caught.message, 'orders', undefined, undefined, caught, {
+    traceparent: request.headers.traceparent,
+  });
+  ```
+
+  A value that is not one valid `traceparent` header, such as two of them joined by a
+  comma, is left out.
+- A server with OpenTelemetry continues the same trace in its own spans.
+
+On a server, `traceparent()` starts a new trace on every call and keeps nothing: a process
+answers many requests at once, so the trace of an error there is the one of the request
+it was answering.
+
+`traceparent({ sampled: false })` sets the header's sampled flag to `00` instead of `01`.
+OpenTelemetry's default sampler then records nothing of that trace on your servers.
+Catch reports the trace either way.
+
+**Requests to another origin.** A `traceparent` header turns a cross-origin request into
+one the browser checks first: it sends an `OPTIONS` request (a preflight), which costs a
+round trip, and blocks the request unless the server answers with
+`Access-Control-Allow-Headers: traceparent`. Add the header only to requests to servers
+you run and allow it on.
+
 ## What is sent, and what is stored
 
 Each event carries the message, the stack trace, the source file, line and column, the
@@ -68,6 +118,10 @@ time, your version and environment, and the access key. In a browser it also car
 | `userAgent`, `language` | from the browser |
 | `visitorId` | a random id, kept in `localStorage` under `catchdev.visitorId`, so one browser counts as one visitor |
 | `userId` | only after `identify()`, kept under `catchdev.userId` |
+| `traceId` | the page's trace (see [Traces](#traces)): a random id, kept in memory while the page stays on one path |
+
+An event reported with a request's `traceparent` header carries that trace's id and the
+caller's span id instead.
 
 An error in a script written into the page itself names the page's own address as its
 file, query string included. The server records the address the event came from and an

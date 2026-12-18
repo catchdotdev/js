@@ -13,5 +13,6 @@ export const onRequestError: Instrumentation.onRequestError = (error, request, c
   Catch.log(caught.message, context.routePath, undefined, undefined, caught, {
     method: request.method,
     route: context.routePath,
+    traceparent: request.headers.traceparent,
   });
 };

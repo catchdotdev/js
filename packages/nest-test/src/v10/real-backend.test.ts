@@ -120,9 +120,9 @@ withBackend('a NestJS app, against a real backend', () => {
     return [];
   }
 
-  // check-event: <run>-nest-express environment=e2e meta.runtime=node meta.method=GET meta.route=/orders/:id
+  // check-event: <run>-nest-express environment=e2e meta.runtime=node meta.method=GET meta.route=/orders/:id traceId=0af7651916cd43dd8448eb211c80319c spanId=b7ad6b7169203331
   // check: absent <run>-nest-refused-express
-  // check-event: <run>-nest-fastify environment=e2e meta.runtime=node meta.method=GET meta.route=/orders/:id
+  // check-event: <run>-nest-fastify environment=e2e meta.runtime=node meta.method=GET meta.route=/orders/:id traceId=0af7651916cd43dd8448eb211c80319c spanId=53995c3f42cd8ad8
   // check: absent <run>-nest-refused-fastify
   it.each<Platform>(['express', 'fastify'])(
     'reports a request that failed, with the route as declared, and not one the app turned down (%s)',
@@ -130,11 +130,16 @@ withBackend('a NestJS app, against a real backend', () => {
       const failed = `${RUN}-nest-${platform}`;
       const refused = `${RUN}-nest-refused-${platform}`;
       const app = await listening(appModule(failed, refused), platform);
+      // The caller's request, one span of the trace.
+      const span = platform === 'express' ? 'b7ad6b7169203331' : '53995c3f42cd8ad8';
+      const traceparent = `00-0af7651916cd43dd8448eb211c80319c-${span}-01`;
 
       // The app saying no, then the app failing.
-      const no = await fetch(`${app}/invoices/7`);
+      const no = await fetch(`${app}/invoices/7`, { headers: { traceparent } });
       expect(no.status).toBe(404);
-      const failure = await fetch(`${app}/orders/7?token=secret-token`);
+      const failure = await fetch(`${app}/orders/7?token=secret-token`, {
+        headers: { traceparent },
+      });
       // Nest's own answer to an error nobody planned for.
       expect(failure.status).toBe(500);
       expect(await failure.json()).toEqual({
@@ -151,6 +156,8 @@ withBackend('a NestJS app, against a real backend', () => {
         method: 'GET',
         route: '/orders/:id',
       });
+      expect(events[0].event.traceId).toBe('0af7651916cd43dd8448eb211c80319c');
+      expect(events[0].event.spanId).toBe(span);
       // The address as it was requested stays in the app.
       expect(JSON.stringify(events[0].event)).not.toContain('secret-token');
       // The request turned down ended first, and would have been reported first.

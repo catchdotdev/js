@@ -26,9 +26,12 @@ test.skip(
   'No backend given: set CATCH_E2E_ENDPOINT, CATCH_E2E_KEY and CATCH_E2E_RUN',
 );
 
-// check-event: <run>-next-route environment=e2e meta.runtime=node source=api userId=- visitorId=-
+// check-event: <run>-next-route environment=e2e meta.runtime=node source=api userId=- visitorId=- traceId=4bf92f3577b34da6a3ce929d0e0e4736 spanId=00f067aa0ba902b7 meta.traceparent=-
 test('reports an error from a route handler to a real backend', async ({ request }) => {
-  const response = await request.get(`/api/real-backend?run=${RUN}-next-route`);
+  // From a caller whose request names its trace.
+  const response = await request.get(`/api/real-backend?run=${RUN}-next-route`, {
+    headers: { traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' },
+  });
 
   // The app's own answer, with what the tracker said of the report: handed to
   // the network. Whether it arrived is for the check above to say.

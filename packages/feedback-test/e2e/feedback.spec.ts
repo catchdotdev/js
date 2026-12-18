@@ -93,6 +93,33 @@ test('captures, annotates, and submits a feedback report', async ({ page }) => {
   expect(received!.body).toContain('name="screenshot"');
 });
 
+test("sends the page's trace with the report, the one the page's requests carry", async ({
+  page,
+}) => {
+  let body = '';
+  await page.route('**/api/v1/feedback/report', async (route) => {
+    body = route.request().postData() ?? '';
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'fb_traced' }),
+    });
+  });
+  await page.goto('/feedback-test/test.html');
+  // What the app sends its own requests with.
+  const header: string = await page.evaluate(() => (window as any).CatchDev.traceparent());
+  expect(header).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+  const [, traceId] = header.split('-');
+
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.screenshot)).toBeVisible();
+  await page.fill(SEL.message, 'The total on this page is wrong');
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+
+  expect(body).toContain(`name="traceId"\r\n\r\n${traceId}\r\n`);
+});
+
 test('does not submit or dismiss when the message is empty', async ({ page }) => {
   let called = false;
   await page.route('**/api/v1/feedback/report', async (route) => {

@@ -98,4 +98,34 @@ describe('Catch.errorHandler in an Express 5 app', () => {
     expect(events).toHaveLength(1);
     expect(events[0].message).toBe('something went wrong');
   });
+
+  const TRACE = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const SPAN = '00f067aa0ba902b7';
+
+  it("reports the error as part of the caller's trace when the request names one", async () => {
+    await request(server).get('/fake-error').set('traceparent', `00-${TRACE}-${SPAN}-01`);
+
+    const [event] = reported();
+    expect(event.traceId).toBe(TRACE);
+    expect(event.spanId).toBe(SPAN);
+    // As the event's own fields, never as meta.
+    expect(event.meta.traceparent).toBeUndefined();
+  });
+
+  it('reports the error with no trace when the request names none, or not one valid one', async () => {
+    await request(server).get('/fake-error');
+    await request(server).get('/fake-error').set('traceparent', `ff-${TRACE}-${SPAN}-01`);
+    // Sent twice, as two lines: Node hands the app both, joined into one value.
+    await request(server)
+      .get('/fake-error')
+      .set({ traceparent: [`00-${TRACE}-${SPAN}-01`, `00-${TRACE}-${SPAN}-01`] });
+
+    const events = reported();
+    expect(events).toHaveLength(3);
+    for (const event of events) {
+      expect('traceId' in event).toBe(false);
+      expect('spanId' in event).toBe(false);
+      expect(JSON.stringify(event)).not.toContain(TRACE);
+    }
+  });
 });

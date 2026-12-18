@@ -31,6 +31,8 @@ export interface FeedbackReport {
   sdkVersion: string;
   time: string;
   metadata: Record<string, string>;
+  /** The page's trace when the reporter opened (W3C Trace Context): 32 hex characters. */
+  traceId?: string;
   image?: Blob;
   imageFilename?: string;
 }
@@ -74,6 +76,9 @@ export function generateReportId(): string {
  * `contactEmail` is what the user typed into the reporter's Contact email field. When
  * there is anything in it, it is the report's email in place of the user's; empty, or
  * with the field not shown, the user's email is sent (as on iOS and Android).
+ *
+ * `traceId` is the page's trace when the reporter opened, which links the report to
+ * the page's requests and errors.
  */
 export function buildReport(
   config: Configuration,
@@ -82,6 +87,7 @@ export function buildReport(
   imageFilename?: string,
   reportId: string = generateReportId(),
   contactEmail?: string,
+  traceId?: string,
 ): FeedbackReport {
   const ctx = gatherDeviceContext();
   return {
@@ -101,6 +107,7 @@ export function buildReport(
     sdkVersion: SDK_VERSION,
     time: ctx.time,
     metadata: config.metadata,
+    traceId,
     image,
     imageFilename,
   };
@@ -127,6 +134,7 @@ export function toFormData(report: FeedbackReport): FormData {
   form.append('sdkVersion', report.sdkVersion);
   form.append('time', report.time);
   form.append('reportId', report.reportId);
+  appendIf(form, 'traceId', report.traceId);
 
   const meta = metadataJsonString(report.metadata);
   if (meta) form.append('meta', meta);

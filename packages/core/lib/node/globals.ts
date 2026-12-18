@@ -56,3 +56,7 @@ export const hasStarted = () => started;
 export const getMeta = () => ({
   runtime: "node",
 });
+
+// A server has no page, and so no page's trace: it handles many people's
+// requests at once, and each request names its own.
+export const pagePath = (): string | undefined => undefined;

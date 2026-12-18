@@ -34,7 +34,13 @@ It starts on its own and reports uncaught errors and unhandled promise rejection
 ```js
 window.CatchDevErrors.identify(user.id); // after sign-in; '' after sign-out
 window.CatchDevErrors.log('Could not load the cart');
+fetch('/api/cart', { headers: { traceparent: window.CatchDevErrors.traceparent() } });
 ```
+
+`traceparent()` is a W3C Trace Context header for the requests the page makes to your own
+servers: an error they report while answering one then names the page's trace. See
+[Traces](https://www.npmjs.com/package/@catch.dev/core#traces) in `@catch.dev/core`, which also says what a request to another origin
+needs.
 
 `window.identify` is also set, for pages written against earlier versions, unless the
 page's own code has already defined one.

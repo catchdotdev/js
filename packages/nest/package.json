@@ -1,6 +1,6 @@
 {
   "name": "@catch.dev/nest",
-  "version": "1.0.12",
+  "version": "1.1.0",
   "description": "A NestJS exception filter that reports server errors to catch.dev.",
   "author": "catch.dev",
   "homepage": "https://github.com/catchdotdev/js#readme",
@@ -41,7 +41,7 @@
     "@nestjs/core": "^10.0.0 || ^11.0.0 || ^12.0.0"
   },
   "dependencies": {
-    "@catch.dev/core": "^1.0.5"
+    "@catch.dev/core": "^1.1.0"
   },
   "publishConfig": {
     "access": "public"

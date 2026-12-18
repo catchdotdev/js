@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { init, identify, log } from '@catch.dev/core/browser';
+import { init, identify, log, traceparent } from '@catch.dev/core/browser';
 
 // A React or Next.js app is rendered on the server before it runs in the
 // browser, and the browser build of the SDK is loaded there with it. There is
@@ -25,6 +25,31 @@ describe('the browser build, loaded on a server', () => {
     expect(bodies[0].meta.userId).toBeUndefined();
     expect(bodies[0].meta.visitorId).toBeUndefined();
     expect(bodies[0].meta.runtime).toBe('server-render');
+    send.mockRestore();
+  });
+
+  it("keeps no page's trace: a new one for each header, and none on what it reports", async () => {
+    const send = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('', { status: 200 }));
+    const traceOf = (header: string) => /^00-([0-9a-f]{32})-[0-9a-f]{16}-01$/.exec(header)?.[1];
+
+    const first = traceOf(traceparent());
+    const second = traceOf(traceparent());
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    expect(second).not.toBe(first);
+    expect((globalThis as Record<symbol, unknown>)[Symbol.for('catch.dev/trace')]).toBeUndefined();
+
+    init('test-key', '1.0.0', 'test', 'https://ingest.example');
+    await log('failed while rendering, again', 'page.tsx');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const [body] = send.mock.calls.map((call) =>
+      JSON.parse((call[1] as RequestInit).body as string),
+    );
+    expect(body.message).toBe('failed while rendering, again');
+    expect('traceId' in body).toBe(false);
+    expect('spanId' in body).toBe(false);
     send.mockRestore();
   });
 });

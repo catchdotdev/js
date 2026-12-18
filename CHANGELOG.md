@@ -5,6 +5,55 @@
 Changes on main that no version on npm has yet. Raising a package's version releases
 them: move them under that version's heading in the same change.
 
+## Traces
+
+`@catch.dev/core` 1.1.0, `@catch.dev/react` 0.0.6, `@catch.dev/next` 1.1.0,
+`@catch.dev/nest` 1.1.0, `@catch.dev/express` 1.1.0, `@catch.dev/browser-script` 1.1.0
+and `@catch.dev/feedback` 0.1.2. Errors and reports name the
+[W3C Trace Context](https://www.w3.org/TR/trace-context/) trace they belong to, so that a
+page's errors and reports can be found with the errors a server had while answering it.
+
+### @catch.dev/core 1.1.0
+
+- `traceparent()` returns a W3C `traceparent` header, for a page's requests to its own
+  servers. In a browser one trace lasts while the page stays on one path, and each call
+  makes a new span in it. On a server each call starts a new trace, and nothing is kept.
+  `traceparent({ sampled: false })` sets the sampled flag to `00`.
+- An event from a browser carries the page's trace (`traceId`).
+- An event reported with the request's header in `meta.traceparent` carries that trace
+  and the caller's span (`traceId`, `spanId`). The header is not sent in `meta`. A value
+  that is not one valid header (a list, two joined by a comma, ids of zeros) is left out.
+
+### @catch.dev/express 1.1.0
+
+- A reported error carries the trace and span of the request's `traceparent` header.
+
+### @catch.dev/nest 1.1.0
+
+- A reported error carries the trace and span of the HTTP request's `traceparent` header,
+  on Express and on Fastify. Errors outside HTTP (microservices, gateways, GraphQL)
+  carry none.
+
+### @catch.dev/next 1.1.0
+
+- `traceparent` is exported from every entry, the one for server code included.
+- The README's `onRequestError` hook and route handler pass the request's `traceparent`
+  header with the error.
+
+### @catch.dev/react 0.0.6
+
+- `traceparent` is exported.
+
+### @catch.dev/browser-script 1.1.0
+
+- `window.CatchDevErrors.traceparent()`, and errors carry the page's trace.
+
+### @catch.dev/feedback 0.1.2
+
+- A report carries the trace the page was in when the reporter opened (`traceId`).
+- `traceparent()`, also `CatchDev.traceparent()`, returns a header in the page's trace for
+  its own requests. The error tracker and the widget use the same trace on the same page.
+
 ## @catch.dev/feedback 0.1.1
 
 - The reporter opens on a page that stands still. Chrome shares the tab, but may send no

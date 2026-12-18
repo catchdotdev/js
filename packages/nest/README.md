@@ -52,7 +52,10 @@ that had already begun (a handler that wrote half of it and then failed), and on
 whose client had gone before the work failed.
 
 Each report carries the HTTP method and the route as you declared it (`/users/:id`),
-never the address that was requested.
+never the address that was requested. When the request has a W3C `traceparent` header,
+the report also carries its trace and the caller's span (see [Traces](https://www.npmjs.com/package/@catch.dev/core#traces) in
+`@catch.dev/core`), on Express and on Fastify. Outside HTTP (microservices, gateways,
+GraphQL) a report carries no trace.
 
 ## Beside exception filters of your own
 

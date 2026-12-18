@@ -81,6 +81,7 @@ CatchDev.isLauncherEnabled = false;   // hide the floating button
 CatchDev.isContactFieldEnabled = true; // show the Contact email field
 CatchDev.isDebugLoggingEnabled = true;
 CatchDev.onFeedbackSent = (r) => console.log(r);
+CatchDev.traceparent();               // a header for your app's own requests, see Traces
 ```
 
 ### `start` options
@@ -179,8 +180,8 @@ any reporter opened meanwhile too. Nothing is sent again by itself.
 ### What a report carries
 
 The note, the screenshot, the user, the contact address and your metadata, and with them
-the page's path, the browser and its major version, the screen size, the language, and
-the operating system.
+the page's path, the page's trace (see [Traces](#traces)), the browser and its major
+version, the screen size, the language, and the operating system.
 
 The system's version is sent only where it is known. Chrome and Edge give it when asked,
 on https pages. A user agent string often does not: on every Mac it says 10.15, Windows
@@ -193,3 +194,20 @@ app's web view on Android is named Android WebView, not Chrome.
 
 The widget works on pages with a strict Content-Security-Policy, including one that
 requires Trusted Types. Allow the endpoint in `connect-src`.
+
+## Traces
+
+A report names the [W3C Trace Context](https://www.w3.org/TR/trace-context/) trace the
+page was in when the reporter opened. Send that trace with the page's requests to your own
+servers, and an error they report while answering one names it too:
+
+```ts
+import { traceparent } from '@catch.dev/feedback';
+
+await fetch('/api/orders', { headers: { traceparent: traceparent() } });
+```
+
+`CatchDev.traceparent()` is the same function, for a page with the script tag. A trace lasts
+while the page stays on one path, and Catch's error tracker uses the same one on the same
+page. A request to another origin with this header needs the server to allow it first:
+see [Traces](https://www.npmjs.com/package/@catch.dev/core#traces) in `@catch.dev/core`.

@@ -60,6 +60,7 @@ export const onRequestError: Instrumentation.onRequestError = (error, request, c
   Catch.log(caught.message, context.routePath, undefined, undefined, caught, {
     method: request.method,
     route: context.routePath,
+    traceparent: request.headers.traceparent,
   });
 };
 ```
@@ -70,24 +71,31 @@ itself is yours to report:
 ```ts
 import Catch from '@catch.dev/next/node';
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     return Response.json(await loadOrders());
   } catch (error) {
     const caught = error instanceof Error ? error : new Error(String(error));
-    Catch.log(caught.message, 'orders', undefined, undefined, caught);
+    Catch.log(caught.message, 'orders', undefined, undefined, caught, {
+      traceparent: request.headers.get('traceparent'),
+    });
     return Response.json({ error: 'Could not load orders' }, { status: 500 });
   }
 }
 ```
 
+`traceparent` puts the error in the trace of the request it happened in, when the request
+has a W3C `traceparent` header. In the browser, `Catch.traceparent()` gives the page's
+requests to your API that header, so the errors on both sides name one trace. See
+[Traces](https://www.npmjs.com/package/@catch.dev/core#traces) in `@catch.dev/core`.
+
 On a host that freezes your server between requests, as Vercel and AWS Lambda do, a report
 can wait until the next request, and is lost if the host stops the server first.
 
-`init`, `log`, `identify` and (for the browser) `ErrorBoundary` are also named exports.
-`init` sets the tracker up in the browser, so it belongs in a client component (a file
-that starts with `'use client'`), as above. The boundary can also be rendered straight
-from a server component, imported by name:
+`init`, `log`, `identify`, `traceparent` and (for the browser) `ErrorBoundary` are also
+named exports. `init` sets the tracker up in the browser, so it belongs in a client
+component (a file that starts with `'use client'`), as above. The boundary can also be
+rendered straight from a server component, imported by name:
 `import { ErrorBoundary } from '@catch.dev/next'`.
 
 In the app router, server code that imports `@catch.dev/next` gets the same functions

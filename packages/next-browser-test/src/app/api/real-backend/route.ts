@@ -21,8 +21,13 @@ export async function GET(request: Request) {
   try {
     throw new Error(`SDK e2e ${run}: the route handler failed`);
   } catch (error) {
+    // In the trace of the request, as the README shows.
     const reported =
-      error instanceof Error ? await Catch.log(error.message, 'api', 0, 0, error) : false;
+      error instanceof Error
+        ? await Catch.log(error.message, 'api', 0, 0, error, {
+            traceparent: request.headers.get('traceparent'),
+          })
+        : false;
     return Response.json({ error: 'The route handler failed', reported }, { status: 500 });
   }
 }
