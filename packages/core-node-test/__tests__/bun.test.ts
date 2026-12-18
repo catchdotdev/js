@@ -612,6 +612,29 @@ onBun('the Node build on Bun', () => {
       }
     });
 
+    it('ends with exit code 1 where Bun, without it, runs a little past the turn of a crash', async () => {
+      // Bun, left to itself, also runs what the turn of a crash queued for
+      // straight after it: after a rejection the timers then due, after an
+      // exception what the turn's immediates queue. A process.exit() there
+      // ends the process with its code. With the package, which is reporting
+      // the crash by then, the exit code is the crash's (named in the README).
+      // Ended a moment after the crash, the program leaves the report no time.
+      const running = `setInterval(() => {}, 60000);`;
+      for (const [made, message] of [
+        [`Promise.reject(new Error('rejected')); setTimeout(() => process.exit(0), 0);`, 'rejected'],
+        [`setImmediate(() => setImmediate(() => process.exit(0))); throw new Error('thrown');`, 'thrown'],
+      ] as const) {
+        const script = setUp() + `${running}\nsetTimeout(() => { ${made} }, 10);\n`;
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(0);
+        expect(result.code).toBe(1);
+        expect(plain.stderr).toContain(`error: ${message}`);
+        expect(result.stderr).toContain(`error: ${message}`);
+      }
+    });
+
     it('prints a thrown value that is not an error as Bun prints one handed back, also when the program ends itself', async () => {
       // Bun shows where such a value was thrown, which it knows only while it
       // is thrown. Handed back, it prints the value again (named in the
