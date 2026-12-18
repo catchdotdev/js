@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
@@ -942,6 +942,67 @@ describe('a crashing process (node)', () => {
     expect(result.stdout).toContain('parent heard: failed in the worker');
     expect(result.stdout).toContain('worker exit code: 1');
     expect(result.code).toBe(0);
+    expect(messages()).toEqual(['failed in the worker']);
+  });
+
+  it("tells a worker thread's parent about the error also when the worker ends itself while it is reported", async () => {
+    // Without the package the crash ends the worker at once, and what the
+    // program had queued never runs. With it, the worker runs on while the
+    // report leaves, and ends itself: later, or in the crash's own turn.
+    firstAnswerAfterMs = 1500;
+    const worker = path.join(dir, 'worker-that-exits.mjs');
+    const parent =
+      `import { Worker } from 'node:worker_threads';\n` +
+      `const worker = new Worker(${JSON.stringify(worker)});\n` +
+      `worker.on('error', (error) => console.log('parent heard: ' + error.message));\n` +
+      `worker.on('exit', (code) => console.log('worker exit code: ' + code));\n`;
+    const crash = `setTimeout(() => { throw new Error('failed in the worker'); }, 10);\n`;
+    for (const [ends, reported] of [
+      [`setTimeout(() => process.exit(0), 300);\n`, ['failed in the worker']],
+      [`setTimeout(() => process.exit(5), 10);\n`, undefined],
+    ] as const) {
+      const body = `setInterval(() => {}, 60000);\n` + crash + ends;
+      writeFileSync(worker, body);
+      const plain = await run(parent);
+      received = [];
+      writeFileSync(worker, setUp() + body);
+      const result = await run(parent);
+
+      expect(plain.stdout).toBe('parent heard: failed in the worker\nworker exit code: 1\n');
+      expect(result.stdout).toBe(plain.stdout);
+      expect(result.stderr).toBe(plain.stderr);
+      expect(result.code).toBe(0);
+      // Ended in the crash's own turn, the report may not have left.
+      if (reported) expect(messages()).toEqual(reported);
+    }
+  });
+
+  it("runs a worker's listener for 'exit' that came after the crash, and its parent then hears only of the exit code", async () => {
+    // Thrown from a listener for 'exit', the error would keep the ones after
+    // it from running. One that the app added after the crash runs, and the
+    // worker ends with exit code 1, as without the package.
+    firstAnswerAfterMs = 1500;
+    const worker = path.join(dir, 'worker-listening-late.mjs');
+    const ran = path.join(dir, `late-exit-listener-${Math.random().toString(36).slice(2)}.txt`);
+    writeFileSync(
+      worker,
+      setUp() +
+        `import { writeFileSync } from 'node:fs';\n` +
+        `setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => { throw new Error('failed in the worker'); }, 10);\n` +
+        `setTimeout(() => process.on('exit', (code) => writeFileSync(${JSON.stringify(ran)}, 'ran with ' + code)), 50);\n` +
+        `setTimeout(() => process.exit(0), 300);\n`,
+    );
+    const result = await run(
+      `import { Worker } from 'node:worker_threads';\n` +
+        `const worker = new Worker(${JSON.stringify(worker)});\n` +
+        `worker.on('error', (error) => console.log('parent heard: ' + error.message));\n` +
+        `worker.on('exit', (code) => console.log('worker exit code: ' + code));\n`,
+    );
+
+    expect(readFileSync(ran, 'utf8')).toBe('ran with 0');
+    expect(result.stdout).toBe('worker exit code: 1\n');
+    expect(result.stderr).toContain('failed in the worker');
     expect(messages()).toEqual(['failed in the worker']);
   });
 

@@ -177,7 +177,10 @@ What does differ from a process without the SDK:
   `uncaughtException` that is added in that time is handed the crash, and decides
   what becomes of the process. If the program ends in that time by itself (a shutdown
   handler that calls `process.exit(0)`), the SDK prints the error and sets the exit
-  code to 1, as the crash would have.
+  code to 1, as the crash would have. In a worker thread it ends the worker with exit
+  code 1 and tells its parent, whose `Worker` emits `error`, as the crash would have;
+  where something began to listen for `exit` after the crash, the error is printed
+  and the parent hears only the exit code.
 - Above an uncaught exception, Node prints the line of source it was thrown from.
   Handed back by the SDK, the error is thrown from the SDK's file, so that is the line
   shown. Above an unhandled rejection Node shows a line of its own
@@ -224,7 +227,9 @@ Bun ([below](#bun)) deals with rejections in its own way. What the SDK does ther
   moment later, with exit code 1 and the error printed as before, and your
   listener for `beforeExit` is called a second time. When your app listens for
   `unhandledRejection` itself, the SDK leaves such a rejection to Bun, and it is
-  not reported.
+  not reported. In a worker thread Bun does nothing with such a rejection: the
+  worker ends with exit code 0, and its parent hears nothing. The SDK reports it,
+  and the worker ends as it does without the SDK.
 - **Started with `--unhandled-rejections`** (on the command line or in `BUN_OPTIONS`;
   Bun does not read `NODE_OPTIONS`), Bun raises, warns or ends the process as Node
   does in that mode, and the SDK does what it does on Node, with these differences:
@@ -273,7 +278,9 @@ these differences:
   `<anonymous>`, and the frames of Bun's own code (`native:`) are shown.
 - A thrown value that is not an error (a string, a number, an object) is printed again
   under Bun's `error` line, where Bun showed the line it was thrown from: an error
-  carries where it was made, and other values carry nothing.
+  carries where it was made, and other values carry nothing. So is the error that Bun
+  raises for a rejection of such a value (`UnhandledPromiseRejection`), where the SDK
+  hands it back with the other crashes of its turn.
 - Where Bun prints a warning about a rejection (`warn`, `warn-with-error-code`,
   `strict`), the warning about a rejection made in the same turn as a crash comes before
   the crash's error instead of after it. With `strict`, it is printed also where Bun,
@@ -292,15 +299,24 @@ these differences:
   is on its way (`process.exit(0)` in a shutdown handler), the SDK prints the error, and
   the exit code is 1, as the crash would have made it. Where something began to listen
   for `exit` after the crash, Bun ends the process with the code the program gave.
+- In a worker thread, Bun ends the worker as soon as a crash is printed, with exit code 1,
+  and tells its parent. With the SDK, a worker that ends itself while the report leaves,
+  or in the crash's turn, ends with the code it gives, and its parent is not told of the
+  error: Bun does nothing with what a worker's listener for `exit` does. The error is
+  printed and reported.
 - Where that turn ends is not quite where Bun ends it. Left to itself, Bun also runs a
   little of what comes straight after: after a rejection, the timers then due, and after
   an exception, what the turn's `setImmediate` callbacks queue. A program that ends
   itself there keeps its own code without the SDK, and ends with exit code 1 with it.
-  The other way round, after an exception thrown as the program starts (at the top
-  level of its code), Bun runs none of the `setImmediate` callbacks it had queued, and
-  the SDK counts them in the turn. And once the report has left, the SDK hands the crash
-  back to Bun, which runs a little past that turn too. A program that ends itself in
-  either of those keeps its own code with the SDK, where without it the exit code was 1.
+  A crash there is printed by Bun without the SDK; with it, it is reported and not
+  printed.
+  The other way round, once the report has left, the SDK hands the crash back to Bun,
+  which runs a little past that turn too: a program that ends itself then keeps its own
+  code. A program that fails as it starts (an exception at the top level of its code)
+  has no rest of its turn: once Bun has told the listeners, it runs nothing more of it,
+  and with the SDK a program that ends itself after that ends with exit code 1. Except
+  with `throw` and `strict`, where the SDK can't tell such a failure from a rejection: a
+  `process.exit()` in what the program had queued keeps its code.
 
 ## Settings in Node.js
 
@@ -342,6 +358,10 @@ the same program on Node, or on Bun without the SDK.
   log it in the function that makes it.
 - **`bun build`** bundles the Node.js build for `--target=bun` and `--target=node`, and a
   program made into one file with `--compile` reports as Bun.
+- **`process.exitCode`** reads 0, where it reads `undefined` on Node, once a crash
+  that the SDK held back has been handed to a listener for `uncaughtException` that your
+  app added while the report left. Bun keeps an exit code once one has been set, and the
+  SDK sets 1 while it holds a crash, as Bun does as it prints one.
 - **Once Bun has emitted `beforeExit`**, it ends the process over an uncaught exception
   at once and tells no listener, yours included (Bun 1.3). An exception thrown in work
   that a `beforeExit` listener started is printed, and not reported. A rejection there

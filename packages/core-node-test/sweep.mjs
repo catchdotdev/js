@@ -18,6 +18,13 @@
 //   corepack yarn workspace @catch.dev/core-node-test sweep:bun
 //
 // It ends with exit code 1 if a case differs in a way the README does not name.
+//
+// To look at some cases only, or at another build (one with a fault put in, to
+// see that the sweep finds it): SWEEP_ONLY is a regular expression over
+// "<mode, or default> <trigger> <reason> <listener> <place>", and SWEEP_CORE
+// the path of a build's dist/node/index.js.
+//
+//   SWEEP_ONLY='^default (throw|rejectTwice) error none' bun sweep.mjs
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -30,7 +37,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const onBun = typeof process.versions.bun === 'string';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const core = pathToFileURL(path.resolve(here, '../core/dist/node/index.js')).href;
+const core = pathToFileURL(
+  process.env.SWEEP_CORE ?? path.resolve(here, '../core/dist/node/index.js'),
+).href;
 const dir = mkdtempSync(path.join(tmpdir(), 'catchdev-sweep-'));
 
 // Where the reports go: answered at once, and not looked at.
@@ -256,7 +265,14 @@ function among(few, many) {
 /** Why a run on Bun differs from the run without the package, if the README says. */
 function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plainErr, sdkErr) {
   const errOf = (err) => {
-    let all = blocks(err);
+    // The error Bun raises for a rejection of a value that is not an error,
+    // thrown again with the other crashes of its turn, is printed under Bun's
+    // "error" line, as any thrown value that is not an error is. (One of the
+    // program's own carries the frames of where it was thrown.)
+    let all = blocks(err).filter(
+      (block, at, every) =>
+        !(block === 'error' && /^UnhandledPromiseRejection: /.test(every[at + 1] ?? '')),
+    );
     if (reason !== 'error') {
       const value = new Set(shownValues[reason] ?? []);
       all = all
@@ -266,12 +282,10 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
     // With "throw", Bun prints the error it raises from a rejection, then what
     // the promise was rejected with: an error twice, any other value once
     // wrapped (ERR_UNHANDLED_REJECTION) and once as it is. With the package,
-    // the first.
+    // the first. (Where the package leaves a rejection to Bun, as Bun prints it.)
     if (mode.endsWith('=throw')) {
       all = all.filter(
-        (block, at) =>
-          block !== all[at - 1] &&
-          !(/^ code: "ERR_UNHANDLED_REJECTION"$/.test(all[at - 1] ?? '') && /^error(: |$)/.test(block)),
+        (block, at) => !(/^ code: "ERR_UNHANDLED_REJECTION"$/.test(all[at - 1] ?? '') && /^error(: |$)/.test(block)),
       );
     }
     // An error a listener throws again is shown with the frames of where it was made.
@@ -280,6 +294,30 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
   };
   const plainBlocks = errOf(plainErr);
   const sdkBlocks = errOf(sdkErr);
+  // The same blocks in the same order. With "throw", a run of the same block
+  // (Bun's own two of one rejection, or two rejections that print alike) may
+  // be shorter with the package, down to half: never longer, and never gone.
+  const sameBlocks = (plainAll, sdkAll) => {
+    if (!mode.endsWith('=throw')) return plainAll.join('\n') === sdkAll.join('\n');
+    const runs = (all) =>
+      all.reduce((found, block) => {
+        const previous = found[found.length - 1];
+        if (previous?.block === block) previous.times += 1;
+        else found.push({ block, times: 1 });
+        return found;
+      }, []);
+    const plainRuns = runs(plainAll);
+    const sdkRuns = runs(sdkAll);
+    return (
+      plainRuns.length === sdkRuns.length &&
+      plainRuns.every(
+        ({ block, times }, at) =>
+          sdkRuns[at].block === block &&
+          sdkRuns[at].times <= times &&
+          sdkRuns[at].times >= Math.ceil(times / 2),
+      )
+    );
+  };
   // The warning about a rejection of a crash's turn comes before the crash's
   // error; with "strict", it is printed also where Bun ends the process first.
   const others = (all) => all.filter((block) => !isWarning(block));
@@ -300,21 +338,26 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
     sameEnd &&
     sightings &&
     plainOut.join('\n') === sdkOut.join('\n') &&
-    others(plainBlocks).join('\n') === others(sdkBlocks).join('\n') &&
+    sameBlocks(others(plainBlocks), others(sdkBlocks)) &&
     knownWarnings
   ) {
     return 'named';
   }
   // The program runs on while the report of its crash leaves. What it prints
-  // in that time is extra. Nothing that was printed without the package is
-  // missing, and it ends the same way.
+  // in that time is extra (and what Bun prints for it: its warning about a
+  // rejection handled late). Nothing that was printed without the package is
+  // missing, and it ends the same way. A crash's own error is not extra: each
+  // is printed as many times as without the package, and a crash in that
+  // time is reported, not printed.
   const crashed = plain.code === 1 && !plain.out.includes('alive at 250');
+  const printedWithout = new Set(others(plainBlocks));
+  const printedAgain = others(sdkBlocks).filter((block) => printedWithout.has(block));
   if (
     sameEnd &&
     crashed &&
     sightings &&
     within(plainOut.filter(Boolean), sdkOut.filter(Boolean)) &&
-    within(others(plainBlocks), others(sdkBlocks)) &&
+    sameBlocks(others(plainBlocks), printedAgain) &&
     among(warnings(plainBlocks), warnings(sdkBlocks))
   ) {
     return 'ranOn';
@@ -345,6 +388,13 @@ for (const mode of modes)
           if (place === 'after' && listener === 'none') continue;
           jobs.push({ mode, trigger, how, reason, value, listener, code, place });
         }
+if (process.env.SWEEP_ONLY) {
+  const only = new RegExp(process.env.SWEEP_ONLY);
+  const kept = jobs.filter(({ mode, trigger, reason, listener, place }) =>
+    only.test(`${mode || 'default'} ${trigger} ${reason} ${listener} ${place}`),
+  );
+  jobs.splice(0, jobs.length, ...kept);
+}
 
 const counts = { same: 0, sightingsOrWarnings: 0, ranOn: 0, otherwise: 0 };
 const shown = {};

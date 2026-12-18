@@ -440,6 +440,31 @@ onBun('the Node build on Bun', () => {
       expect(messages()).toEqual(['shutting down']);
     });
 
+    it('leaves the exit code to a listener for uncaughtException that the app adds while a crash is reported', async () => {
+      // The package sets the exit code to 1 while it holds a crash, as Bun
+      // sets it as it prints one. A listener that the app adds meanwhile is
+      // handed the crash, and keeps the process here, which then ends by
+      // itself: with exit code 0, as on Node. Without the package the crash
+      // had ended the process before the listener was there.
+      answer.afterMs = 200;
+      const script =
+        setUp() +
+        `const running = setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => { throw new Error('crashed'); }, 10);\n` +
+        `setTimeout(() => process.on('uncaughtException', (error) => console.log('kept after: ' + error.message)), 60);\n` +
+        `setTimeout(() => clearInterval(running), 600);\n`;
+      const result = await run(script);
+      const onNode = await run(script, { runtime: 'node' });
+      const plain = await run(without(script));
+
+      expect(plain.code).toBe(1);
+      expect(onNode.code).toBe(0);
+      expect(onNode.stdout).toBe('kept after: crashed\n');
+      expect(result.stdout).toBe(onNode.stdout);
+      expect(result.code).toBe(0);
+      expect(messages()).toEqual(['crashed', 'crashed']);
+    });
+
     it('reports a program that fails as it starts, as an ES module or as CommonJS', async () => {
       const module = setUp() + `throw new Error('the config is missing');\n`;
       const result = await run(module);
@@ -531,6 +556,52 @@ onBun('the Node build on Bun', () => {
       expect(result.code).toBe(1);
       expect(result.stderr).toContain('ended by a shutdown');
       expect(messages()).toEqual(['ended by a shutdown']);
+    });
+
+    it('ends with the code the program gave where something began to listen for exit after the crash', async () => {
+      // Bun takes the code from process.exit() before it tells the listeners,
+      // and the package can give it again only from the last of them (named
+      // in the README). A listener that came after the crash is still told.
+      answer.afterMs = 500;
+      const script =
+        setUp() +
+        `setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => { throw new Error('crashed'); }, 10);\n` +
+        `setTimeout(() => process.on('exit', (code) => console.log('a later exit listener: ' + code)), 50);\n` +
+        `setTimeout(() => process.exit(0), 100);\n`;
+      const result = await run(script);
+      const plain = await run(without(script));
+
+      expect(plain.code).toBe(1);
+      expect(plain.stdout).toBe('');
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe('a later exit listener: 0\n');
+      expect(result.stderr).toContain('error: crashed');
+      expect(messages()).toEqual(['crashed']);
+    });
+
+    it('prints every crash of a turn also when the program ends itself while their reports leave', async () => {
+      answer.afterMs = 500;
+      for (const [made, said] of [
+        [
+          `setTimeout(() => { throw new Error('first'); }, 10);\nsetTimeout(() => { throw new Error('second'); }, 10);`,
+          ['first', 'second'],
+        ],
+        [`setTimeout(() => { Promise.reject(new Error('rejected')); throw new Error('thrown'); }, 10);`, ['rejected', 'thrown']],
+      ] as const) {
+        received = [];
+        const script = setUp() + `setInterval(() => {}, 60000);\n${made}\nsetTimeout(() => process.exit(0), 100);\n`;
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(1);
+        expect(result.code).toBe(1);
+        for (const message of said) {
+          expect(plain.stderr).toContain(`error: ${message}`);
+          expect(result.stderr).toContain(`error: ${message}`);
+        }
+        expect([...messages()].sort()).toEqual([...said].sort());
+      }
     });
 
     it('prints every crash of a turn, as Bun does, and reports each', async () => {
@@ -635,20 +706,48 @@ onBun('the Node build on Bun', () => {
       }
     });
 
-    it('lets a program that fails as it starts end itself from a setImmediate callback, which Bun never runs', async () => {
-      // Bun, left to itself, runs none of the setImmediate callbacks a program
-      // queued before it threw at its top level. The package counts them in
-      // the crash's turn, and one that ends the process ends it with its code
-      // (named in the README). The report has had no time to leave.
+    it('reports a crash in what Bun, without it, runs a little past the turn of another, and does not print it', async () => {
+      // Bun, left to itself, prints a crash in the stretch it runs past the
+      // turn of another before it ends the process. With the package, which
+      // is reporting the first by then, it is reported and not printed (named
+      // in the README).
       const script =
-        setUp() + `setImmediate(() => process.exit(0));\nthrow new Error('failed as it started');\n`;
+        setUp() +
+        `setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => {\n` +
+        `  setImmediate(() => setImmediate(() => { throw new Error('two immediates later'); }));\n` +
+        `  throw new Error('first');\n` +
+        `}, 10);\n`;
       const result = await run(script);
       const plain = await run(without(script));
 
       expect(plain.code).toBe(1);
-      expect(result.code).toBe(0);
-      expect(plain.stderr).toContain('error: failed as it started');
-      expect(result.stderr).toContain('error: failed as it started');
+      expect(result.code).toBe(1);
+      expect(plain.stderr).toContain('error: first');
+      expect(plain.stderr).toContain('error: two immediates later');
+      expect(result.stderr).toContain('error: first');
+      expect(result.stderr).not.toContain('error: two immediates later');
+      expect([...messages()].sort()).toEqual(['first', 'two immediates later']);
+    });
+
+    it('ends a program that fails as it starts with exit code 1, whatever it had queued, as Bun does', async () => {
+      // Bun, left to itself, runs nothing more of a program that threw at its
+      // top level once it has told the listeners: neither a setImmediate
+      // callback the program queued, nor a process.nextTick callback that a
+      // listener of its queued. With the package they run while the report
+      // leaves, and one that ends the process ends it with exit code 1.
+      for (const queued of [
+        `setImmediate(() => process.exit(0));`,
+        `process.on('uncaughtExceptionMonitor', () => process.nextTick(() => process.exit(0)));`,
+      ]) {
+        const script = setUp() + `${queued}\nthrow new Error('failed as it started');\n`;
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(1);
+        expect(result.code).toBe(1);
+        expect(printed(result.stderr)).toBe(printed(plain.stderr));
+      }
     });
 
     it('prints a thrown value that is not an error as Bun prints one handed back, also when the program ends itself', async () => {
@@ -711,6 +810,104 @@ onBun('the Node build on Bun', () => {
       expect(received).toEqual([]);
     });
 
+    it("leaves the end of the program to the app's own listeners for beforeExit, as Bun does", async () => {
+      // Bun deals with a rejection made in the program's last callback only
+      // after it has told the listeners for beforeExit, and runs nothing that
+      // one of them queues as a microtask. A listener that ends the program
+      // has it end with its code, and nothing printed, and one that awaits
+      // never gets past the await: with the package too.
+      const fails =
+        `async function main() {\n` +
+        `  await new Promise((resolve) => setTimeout(resolve, 10));\n` +
+        `  throw new Error('the job failed');\n` +
+        `}\n` +
+        `main();\n`;
+      for (const script of [
+        setUp() + `process.on('beforeExit', () => process.exit(0));\n` + fails,
+        setUp() + `process.on('beforeExit', (code) => process.exit(code));\n` + fails,
+        // Added before init(), the package's listener goes in front of them.
+        `process.on('beforeExit', async () => { await null; console.log('after an await'); });\n` +
+          setUp() +
+          `setTimeout(() => {}, 10);\n`,
+        `process.on('beforeExit', async () => { await null; throw new Error('cleanup failed'); });\n` +
+          setUp() +
+          `setTimeout(() => {}, 10);\n`,
+      ]) {
+        received = [];
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(0);
+        expect(plain.stdout).toBe('');
+        expect(plain.stderr).toBe('');
+        expect(result.code).toBe(0);
+        expect(result.stdout).toBe('');
+        expect(result.stderr).toBe('');
+      }
+      expect(messages()).not.toContain('cleanup failed');
+    });
+
+    it("leaves a rejection made in the program's last callback to the app's own listener, and starts nothing for it", async () => {
+      // Bun calls the app's listener only once nothing is left to run, and
+      // then ends the process: what the listener starts never runs, and the
+      // rejection is not reported (named in the README).
+      const fails =
+        `async function main() {\n` +
+        `  await new Promise((resolve) => setTimeout(resolve, 10));\n` +
+        `  throw new Error('the job failed');\n` +
+        `}\n`;
+      for (const listener of [
+        `process.on('unhandledRejection', (reason) => { console.log('the app saw: ' + reason.message); setTimeout(() => console.log('a timer it started'), 0); });`,
+        `process.on('unhandledRejection', async (reason) => { console.log('the app saw: ' + reason.message); await null; process.exit(3); });`,
+      ]) {
+        received = [];
+        const script = setUp() + `${listener}\n${fails}main();\n`;
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(0);
+        expect(plain.stdout).toBe('the app saw: the job failed\n');
+        expect(result.code).toBe(0);
+        expect(result.stdout).toBe(plain.stdout);
+        expect(received).toEqual([]);
+      }
+    });
+
+    it('does nothing out of turn when a library emits beforeExit by hand', async () => {
+      // Only Bun, when nothing is left to run, has the package deal with the
+      // rejections it left waiting. Emitted by hand in the middle of a turn,
+      // the event runs no microtask early, and a crash in the rest of that
+      // turn is a crash in a turn like any other.
+      for (const [program, code, out] of [
+        [
+          `let state = 'before';\n` +
+            `setTimeout(() => {\n` +
+            `  Promise.resolve().then(() => console.log('the microtask saw ' + state));\n` +
+            `  process.emit('beforeExit', 0);\n` +
+            `  state = 'after';\n` +
+            `}, 10);\n`,
+          0,
+          'the microtask saw after\n',
+        ],
+        [
+          `setInterval(() => {}, 60000);\n` +
+            `setTimeout(() => { process.emit('beforeExit', 0); throw new Error('crashed'); }, 10);\n` +
+            `setTimeout(() => process.exit(3), 10);\n`,
+          3,
+          '',
+        ],
+      ] as const) {
+        const script = setUp() + program;
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(code);
+        expect(plain.stdout).toBe(out);
+        expect(result.code).toBe(code);
+        expect(result.stdout).toBe(out);
+      }
+    });
+
     it("ends with exit code 1 where Bun's microtasks cannot be drained, though the report cannot leave", async () => {
       // Where Bun hands out no way to drain them (bun:jsc), it ends the
       // process as soon as it has told the package of the rejection.
@@ -747,6 +944,62 @@ onBun('the Node build on Bun', () => {
       expect(received[0].body.meta.runtime).toBe('bun');
     });
 
+    it('reports a crash in a worker thread that ends itself while the report leaves, which then ends with its own code', async () => {
+      // Bun, left to itself, ends the worker at once, with exit code 1, and
+      // tells its parent. With the package the worker runs on while the
+      // report leaves. If it ends itself then, later or in the crash's own
+      // turn, nothing can change how: Bun does nothing with what a worker's
+      // listener for 'exit' does (but for a throw, after which the parent
+      // never hears that the worker ended). The error is printed.
+      answer.afterMs = 1500;
+      for (const [ends, code] of [
+        [`setTimeout(() => process.exit(0), 300);\n`, 0],
+        [`setTimeout(() => process.exit(5), 10);\n`, 5],
+      ] as const) {
+        const body =
+          `setInterval(() => {}, 60000);\n` +
+          `setTimeout(() => { throw new Error('the worker failed'); }, 10);\n` +
+          ends;
+        const worker = (code: string) =>
+          `import { Worker } from 'node:worker_threads';\n` +
+          `const worker = new Worker(${JSON.stringify(code)}, { eval: true });\n` +
+          `worker.on('error', (error) => console.log('the parent heard: ' + error.message));\n` +
+          `worker.on('exit', (code) => console.log('the worker ended with ' + code));\n`;
+        received = [];
+        const result = await run(worker(setUp() + body));
+        const plain = await run(worker(body));
+
+        expect(plain.stdout).toBe('the parent heard: the worker failed\nthe worker ended with 1\n');
+        expect(result.stdout).toBe(`the worker ended with ${code}\n`);
+        expect(result.stderr).toContain('error: the worker failed');
+        expect(result.code).toBe(0);
+        if (code === 0) expect(messages()).toEqual(['the worker failed']);
+      }
+    });
+
+    it("reports a rejection made in a worker thread's last callback, which Bun drops, and the worker ends as without the package", async () => {
+      // Bun, left to itself, does nothing with such a rejection in a worker:
+      // the worker ends with exit code 0 and its parent hears nothing. With
+      // the package it is reported, and then dropped as Bun drops it.
+      const worker =
+        `import { Worker } from 'node:worker_threads';\n` +
+        `const code = ${JSON.stringify(
+          `${setUp()}async function main() {\n  await new Promise((resolve) => setTimeout(resolve, 10));\n  throw new Error('the job failed');\n}\nmain();\n`,
+        )};\n` +
+        `const worker = new Worker(code, { eval: true });\n` +
+        `worker.on('error', (error) => console.log('the parent heard: ' + error.message));\n` +
+        `worker.on('exit', (code) => console.log('the worker ended with ' + code));\n`;
+      const result = await run(worker);
+      const plain = await run(worker.replace(JSON.stringify(setUp()).slice(1, -1), ''));
+
+      expect(plain.stdout).toBe('the worker ended with 0\n');
+      expect(plain.code).toBe(0);
+      expect(result.stdout).toBe(plain.stdout);
+      expect(result.stderr).toBe(plain.stderr);
+      expect(result.code).toBe(0);
+      expect(messages()).toEqual(['the job failed']);
+    });
+
     it('keeps to 120 events a minute, and still reports the crash that ends the program', async () => {
       const result = await run(
         setUp() +
@@ -778,6 +1031,47 @@ onBun('the Node build on Bun', () => {
       const apart = await run(program('another-key'));
       expect(apart.code).toBe(1);
       expect(received.map((event) => event.body.key).sort()).toEqual(['another-key', 'test-key']);
+    });
+
+    it('with --unhandled-rejections=throw, prints a rejection once where Bun prints it twice, and ends as Bun does', async () => {
+      // Bun prints the error it raises from a rejection, then what the promise
+      // was rejected with: an error twice, and any other value once in the
+      // error Bun wraps it in and once as it is. With the package, the first
+      // (named in the README). Every rejection of the turn is printed.
+      const flags = ['--unhandled-rejections=throw'];
+      // An error and its frames, without the lines of source Bun shows above it.
+      const blocks = (text: string): string[] =>
+        printed(text)
+          .split('\n')
+          .filter((line) => !/^\s*\d+ \| /.test(line))
+          .reduce<string[]>((all, line) => {
+            if (/^\s+at /.test(line) && all.length > 0) all[all.length - 1] += '\n' + line;
+            else all.push(line);
+            return all;
+          }, []);
+      for (const [rejects, sent] of [
+        [`Promise.reject(new Error('rejected'));`, 1],
+        [`Promise.reject(new Error('rejected')); Promise.reject(new Error('rejected'));`, 2],
+        [`Promise.reject('a string');`, 1],
+      ] as const) {
+        received = [];
+        const script =
+          setUp() + `setInterval(() => {}, 60000);\nsetTimeout(() => { ${rejects} }, 10);\n`;
+        const result = await run(script, { flags });
+        const plain = await run(without(script), { flags });
+
+        expect(plain.code).toBe(1);
+        expect(result.code).toBe(1);
+        if (rejects.includes('a string')) {
+          expect(blocks(plain.stderr).slice(2)).toEqual(['error: a string', 'a string']);
+          expect(blocks(result.stderr)).toEqual(blocks(plain.stderr).slice(0, 2));
+        } else {
+          expect(blocks(plain.stderr)).toEqual(
+            blocks(result.stderr).flatMap((block) => [block, block]),
+          );
+        }
+        expect(received).toHaveLength(sent);
+      }
     });
 
     it('in strict mode, reports and ends as Bun does', async () => {

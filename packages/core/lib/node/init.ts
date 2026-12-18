@@ -75,6 +75,16 @@ type Listener = (...args: any[]) => void;
 type Turn = { after: { thrown: boolean; value: unknown }[]; sent: Promise<unknown>[] };
 
 /**
+ * On Bun: where a crash came, which decides what Bun, left to itself, runs
+ * after it (see handBack). In a turn of the event loop; as the program
+ * started (an exception at the top level of its code), with no rest of its
+ * turn; or once the event loop had run out of work, where this package has
+ * Bun deal with a rejection that Bun deals with only after `beforeExit` (see
+ * the end of this file).
+ */
+type Came = "inTurn" | "atStart" | "atEnd";
+
+/**
  * Who else listens for an event. Asked with `process.listeners()`, not
  * `listenerCount()`: Next.js 16 keeps the listeners an app adds for
  * `unhandledRejection` behind a handler of its own, and answers `listeners()`
@@ -108,6 +118,40 @@ function othersOn(event: string, ours?: Listener, oursIsOn = false): Listener[] 
 
 /** Stands for listeners that are there but could not be looked at. */
 const unseen: Listener = function unseen() {};
+
+/**
+ * Whether `listener` was called by the runtime itself, with nothing of a
+ * program's below it. Bun calls a listener for `beforeExit` straight from its
+ * event loop; `process.emit()` called by hand leaves itself and its caller
+ * below. Counted whatever the app has made of how a stack is written
+ * (`Error.prepareStackTrace`) and how much of one is kept
+ * (`Error.stackTraceLimit`), and both are left as they were.
+ */
+function calledByTheRuntime(listener: Listener): boolean {
+  const errors = Error as ErrorConstructor & {
+    prepareStackTrace?: unknown;
+    captureStackTrace?: (into: object, above?: Listener) => void;
+  };
+  if (typeof errors.captureStackTrace !== "function") return true;
+  const prepare = errors.prepareStackTrace;
+  const limit = errors.stackTraceLimit;
+  try {
+    errors.stackTraceLimit = 10;
+    errors.prepareStackTrace = (_: unknown, frames: unknown[]) => frames.length;
+    const into: { stack?: unknown } = {};
+    errors.captureStackTrace(into, listener);
+    return into.stack === 0;
+  } catch {
+    return true;
+  } finally {
+    try {
+      errors.prepareStackTrace = prepare;
+      errors.stackTraceLimit = limit;
+    } catch {
+      // Left as they could be.
+    }
+  }
+}
 
 /** Whether `ours` is the last listener for `event`, the one told last. */
 function lastOn(event: string, ours: Listener): boolean {
@@ -355,6 +399,10 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // On Bun: whether the event loop has run out of work ('beforeExit'), until
   // something runs again (see the end of this file).
   let loopDone = false;
+  // On Bun: whether this package is having Bun deal with the rejections it
+  // left waiting when the event loop ran out of work (see the end of this
+  // file).
+  let draining = false;
   // The crash `hold` was made a listener for, and where Node said it came from.
   let awaited: unknown = NOTHING;
   let awaitedOrigin = "uncaughtException";
@@ -551,20 +599,40 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
    * holds the process back and hand the error to the runtime again, from a
    * fresh turn of the event loop. `asRejection` is asked in that turn: whether
    * the error goes back as a rejection. Otherwise it is thrown. On Bun, the
-   * other crashes of its turn go back after it (see Turn).
+   * other crashes of its turn go back after it (see Turn), and `came` says
+   * where the crash came (see Came). `setsCode`: on Bun, the exit code is set
+   * to 1 while it is held, as Bun sets it as it prints an exception.
    */
-  const handBack = (error: unknown, sent: Promise<unknown>, asRejection: () => boolean): void => {
+  const handBack = (
+    error: unknown,
+    sent: Promise<unknown>,
+    asRejection: () => boolean,
+    came: Came = "inTurn",
+    setsCode = false,
+  ): void => {
     ending = true;
     let done = false;
     const turn: Turn | undefined = bun ? { after: [], sent: [] } : undefined;
     // Bun had run out of work: it ends the process when this turn is over,
     // whatever was started in it (see the end of this file).
     const lastTurn = loopDone;
+    // A rejection that a worker thread made in its last callback. Bun drops
+    // it: the worker ends as if nothing had happened, and its parent hears
+    // nothing. Reported, and then dropped as Bun drops it.
+    const dropped = came === "atEnd" && !mainThread();
+    const codeBefore = process.exitCode;
+    if (setsCode) process.exitCode = 1;
     if (turn) {
-      sameTurn = turn;
-      setImmediate(() => {
-        if (sameTurn === turn) sameTurn = undefined;
-      });
+      // A program that failed as it started has no rest of its turn: once Bun
+      // has told the listeners, it ends the process and runs nothing more.
+      // Where the event loop had run out of work, the turn is what is left of
+      // `beforeExit`: the app's own listeners for it.
+      if (came !== "atStart") {
+        sameTurn = turn;
+        setImmediate(() => {
+          if (sameTurn === turn) sameTurn = undefined;
+        });
+      }
       // By the time this report is done, the others of its turn have come.
       const all = (): Promise<unknown> => Promise.all(turn.sent);
       sent = sent.then(all, all);
@@ -574,6 +642,34 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     // Without this package it had ended already, with this error printed and
     // exit code 1. That much is still owed.
     const endedSomeOtherWay = (code?: unknown): void => {
+      // Bun, left to itself, never deals with what came where the event loop
+      // had run out of work if the program ends itself first, in a listener
+      // for `beforeExit`; in a worker thread, it never deals with it at all.
+      // Nothing is printed then, and the exit code is the program's.
+      if (dropped || (came === "atEnd" && turn && sameTurn === turn)) return;
+      // In a worker thread, Node prints nothing of a crash: it ends the worker
+      // with exit code 1 and tells its parent, whose Worker emits 'error'.
+      // Thrown from the last listener for 'exit', the crash still is, once
+      // this package has stepped aside as it does to hand it back. (Bun does
+      // nothing with what a worker's listener for 'exit' does, but for a
+      // throw, after which the parent never hears that the worker ended.)
+      if (
+        !bun &&
+        !mainThread() &&
+        !captured() &&
+        othersOn("uncaughtException", held, holding).length === 0 &&
+        lastOn("exit", endedSomeOtherWay)
+      ) {
+        done = true;
+        clearTimeout(giveUp);
+        process.removeListener("exit", endedSomeOtherWay);
+        release();
+        returned = error;
+        cameBack = false;
+        ending = false;
+        process.exitCode = 1;
+        throw error;
+      }
       sayError(error);
       for (const { value } of turn?.after ?? []) sayError(value);
       // Still in the turn of the crash. Bun, left to itself, would have run
@@ -648,6 +744,30 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
             thrownAfterIt.length = 0;
           });
         };
+        if (dropped) {
+          // Steps aside as for a rejection given back (see onRejection), and
+          // gives nothing back: the worker ends as it does without this
+          // package. The other rejections of its turn were reported too.
+          try {
+            asRejection();
+          } catch {
+            // Nothing of this package's is worth a crash.
+          }
+          forget();
+          return;
+        }
+        // A listener of the app's that has come since takes the crash, and
+        // decides what becomes of the process: the exit code is not the
+        // crash's, as it is not where such a listener was there before. Bun
+        // keeps a code once it is set (it ignores `undefined`), so one that
+        // was never set is put back as 0.
+        if (
+          setsCode &&
+          process.exitCode === 1 &&
+          (captured() || othersOn("uncaughtException").length > 0)
+        ) {
+          process.exitCode = codeBefore ?? 0;
+        }
         let rejected = false;
         try {
           rejected = asRejection();
@@ -742,14 +862,29 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     } catch {
       // Nothing to wait for, then.
     }
-    // Bun, left to itself, sets the exit code as it prints an exception (a
-    // rejection that it raises as one too), and runs the rest of the turn:
-    // what calls `process.exit()` there ends the process with it (see Turn).
-    if (bun) process.exitCode = 1;
+    // Bun gives this origin to a program that fails as it starts (an
+    // exception at the top level of its code, a top-level await that
+    // rejected). Where Bun tells this listener of no rejection, only such a
+    // failure comes with it: by default (this package hears of rejections
+    // first), and where Bun only warns or does nothing. With `throw` and
+    // `strict` a rejection that Bun raised comes with it too, and the two
+    // can't be told apart.
+    const atStart =
+      bun &&
+      origin === "unhandledRejection" &&
+      (holdsRejections ||
+        mode === "warn" ||
+        mode === "warn-with-error-code" ||
+        mode === "none");
     handBack(
       error,
       sent ?? nothingToWaitFor,
       () => origin === "unhandledRejection" && raisedAgain(error),
+      atStart ? "atStart" : "inTurn",
+      // Bun, left to itself, sets the exit code as it prints an exception (a
+      // rejection that it raises as one too), and runs the rest of the turn:
+      // what calls `process.exit()` there ends the process with it (see Turn).
+      bun,
     );
   };
   /**
@@ -921,13 +1056,18 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // with prependOnceListener, or a test runner that steps aside to pass
       // the rejection on). Found alone then, this package gave the rejection
       // back, and Bun ended a process that the app had kept.
-      handBack(reason, reportAll(reason, true), () => {
-        always = false;
-        settle();
-        // To Bun as the rejection it was, unless something has come to
-        // listen for rejections meanwhile, which Bun never told of this one.
-        return othersForRejections() === 0;
-      });
+      handBack(
+        reason,
+        reportAll(reason, true),
+        () => {
+          always = false;
+          settle();
+          // To Bun as the rejection it was, unless something has come to
+          // listen for rejections meanwhile, which Bun never told of this one.
+          return othersForRejections() === 0;
+        },
+        draining ? "atEnd" : "inTurn",
+      );
       return;
     }
 
@@ -1123,9 +1263,16 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     // rejections it has waiting. Where none is, that does nothing. Only while
     // nobody else listens for rejections, whose listeners Bun would otherwise
     // let start what it never runs without this package. (Bun 1.3.)
+    //
+    // In front of the app's own listeners for `beforeExit`: Bun has run every
+    // microtask by then but the ones they queue, which it never runs, and
+    // which draining here would run. And only when Bun itself says that the
+    // event loop is out of work, not when a library emits the event by hand,
+    // in the middle of its turn: draining then ran its microtasks out of turn.
     const jsc = builtin<{ drainMicrotasks?: unknown }>("bun:jsc");
-    process.on("beforeExit", () => {
+    const outOfWork = (): void => {
       try {
+        if (!calledByTheRuntime(outOfWork)) return;
         loopDone = true;
         // Until anything runs again: a timer that does not keep the process
         // going, and runs only if something else does.
@@ -1134,12 +1281,18 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
         }, 0);
         (again as { unref?: () => unknown }).unref?.();
         if (typeof jsc?.drainMicrotasks === "function" && othersForRejections() === 0) {
-          (jsc.drainMicrotasks as () => void)();
+          draining = true;
+          try {
+            (jsc.drainMicrotasks as () => void)();
+          } finally {
+            draining = false;
+          }
         }
       } catch {
         // Then as Bun does it.
       }
-    });
+    };
+    process.prependListener("beforeExit", outOfWork);
   }
 
   if (fromWarnings) {

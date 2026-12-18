@@ -17,13 +17,21 @@ Bun
   process ends, as Bun prints them all without the SDK. One used to be printed.
 - A program that calls `process.exit()` while the report of its crash leaves ends with
   exit code 1, as the crash would have made it. It used to end with the code it gave, 0
-  for none. Called in the crash's own turn of the event loop, `process.exit()` ends the
-  process with its code, as without the SDK.
+  for none. Called in the rest of the crash's own turn of the event loop, which Bun runs
+  too, `process.exit()` ends the process with its code, as without the SDK.
+- A program that fails as it starts ends with exit code 1, as without the SDK. A
+  `process.exit()` it had queued used to set the code.
 - A rejection made in a program's last callback (an `async main()` that fails as a
-  script ends) is reported. Bun ended the process as soon as it had told the SDK of it,
-  so the report never left.
+  script ends) is reported, in a worker thread too. Bun ended the process as soon as it
+  had told the SDK of it, so the report never left.
 - The stack of a program that failed as it started, in a top-level `await`, keeps its
   message.
+
+Node.js
+
+- A worker thread that crashes, and ends itself with `process.exit()` while the report
+  leaves, ends with exit code 1, and its parent's `Worker` emits `error`, as without the
+  SDK. The parent used to hear only the exit code.
 
 ## @catch.dev/feedback 0.1.1
 
