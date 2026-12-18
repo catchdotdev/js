@@ -63,6 +63,18 @@ test('sends a note and the screenshot to a real backend, and tells the app its i
   page,
 }) => {
   const run = `${RUN}-widget-sent`;
+  // The trace the report names, as the page sent it. Chromium gives Playwright no
+  // body for an upload that carries a file (the screenshot), so it is noted here,
+  // from the FormData the widget hands to fetch.
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    window.fetch = (input, init) => {
+      if (init?.body instanceof FormData) {
+        (window as any).__catchSentTrace = init.body.get('traceId');
+      }
+      return send.call(window, input, init);
+    };
+  });
   await page.goto(pageFor(run));
   // The trace the page's own requests carry.
   const trace: string = await page.evaluate(
@@ -83,9 +95,7 @@ test('sends a note and the screenshot to a real backend, and tells the app its i
   // The page's address stays home: the report names the page by its path alone.
   expect(await answer.request().headerValue('referer')).toBeNull();
   // The report names the page's trace.
-  expect(answer.request().postDataBuffer()?.toString('latin1')).toContain(
-    `name="traceId"\r\n\r\n${trace}\r\n`,
-  );
+  expect(await page.evaluate(() => (window as any).__catchSentTrace)).toBe(trace);
   const stored = await answer.json();
   expect(stored.id).toMatch(REPORT_ID);
   expect(stored.screenshot).toBe('stored');
