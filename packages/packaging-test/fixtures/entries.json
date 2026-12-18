@@ -2,17 +2,20 @@
   "@catch.dev/core": [
     "identify",
     "init",
-    "log"
+    "log",
+    "traceparent"
   ],
   "@catch.dev/core/node": [
     "identify",
     "init",
-    "log"
+    "log",
+    "traceparent"
   ],
   "@catch.dev/core/browser": [
     "identify",
     "init",
-    "log"
+    "log",
+    "traceparent"
   ],
   "@catch.dev/express": [
     "Catch"
@@ -25,30 +28,35 @@
     "ErrorBoundary",
     "identify",
     "init",
-    "log"
+    "log",
+    "traceparent"
   ],
   "@catch.dev/next": [
     "ErrorBoundary",
     "default",
     "identify",
     "init",
-    "log"
+    "log",
+    "traceparent"
   ],
   "@catch.dev/next/browser": [
     "ErrorBoundary",
     "default",
     "identify",
     "init",
-    "log"
+    "log",
+    "traceparent"
   ],
   "@catch.dev/next/node": [
     "default",
     "identify",
     "init",
-    "log"
+    "log",
+    "traceparent"
   ],
   "@catch.dev/feedback": [
     "CatchDev",
-    "default"
+    "default",
+    "traceparent"
   ]
 }

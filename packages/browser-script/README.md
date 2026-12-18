@@ -32,9 +32,23 @@ It starts on its own and reports uncaught errors and unhandled promise rejection
 ## From your own code
 
 ```js
-window.CatchDevErrors.identify(user.id); // after sign-in; '' after sign-out
-window.CatchDevErrors.log('Could not load the cart');
+if (window.CatchDevErrors) window.CatchDevErrors.identify(user.id); // after sign-in; '' after sign-out
+if (window.CatchDevErrors) window.CatchDevErrors.log('Could not load the cart');
+
+const traced = window.CatchDevErrors ? { traceparent: window.CatchDevErrors.traceparent() } : {};
+fetch('/api/cart', { headers: traced });
 ```
+
+The tag may not have run: a blocker, a network error or a Content-Security-Policy can stop
+it, and a browser too old for it skips it. Check for it with `if`, as above, so that your own
+code and requests go on without it. Not with `?.`: a browser that predates `?.` refuses the
+whole script it is in, your request with it. Leave the header out rather than send it empty:
+`traceparent: undefined` sends the word `undefined`.
+
+`traceparent()` is a W3C Trace Context header for the requests the page makes to your own
+servers: an error they report while answering one then names the page's trace. See
+[Traces](https://www.npmjs.com/package/@catch.dev/core#traces) in `@catch.dev/core`, which also says what a request to another origin
+needs.
 
 `window.identify` is also set, for pages written against earlier versions, unless the
 page's own code has already defined one.

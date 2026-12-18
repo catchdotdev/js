@@ -77,6 +77,14 @@ describe('toFormData', () => {
     expect(form.get('userId')).toBeNull();
     expect(form.get('environment')).toBeNull();
     expect(form.get('meta')).toBeNull();
+    expect(form.get('traceId')).toBeNull();
+  });
+
+  it("sends the page's trace it was given as traceId", () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const report = buildReport(config(), 'hi', undefined, undefined, 'report-1', undefined, traceId);
+    expect(report.traceId).toBe(traceId);
+    expect(toFormData(report).get('traceId')).toBe(traceId);
   });
 
   it('appends the screenshot blob with a filename', () => {

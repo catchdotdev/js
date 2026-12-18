@@ -8,7 +8,8 @@
     "test": "npx playwright test"
   },
   "dependencies": {
-    "@catch.dev/browser-script": "*"
+    "@catch.dev/browser-script": "*",
+    "@catch.dev/feedback": "*"
   },
   "devDependencies": {
     "@playwright/test": "^1.49.1",

@@ -158,24 +158,35 @@ test.describe('a Next.js app using @catch.dev/next', () => {
     await new Promise<void>((resolve) => sink.listen(3998, '127.0.0.1', resolve));
     try {
       await captureEvents(page); // what the page itself sends goes nowhere
-      expect((await request.get('/api/thrown')).status()).toBe(500);
-      expect((await request.get('/thrown')).status()).toBe(500);
+      // Each from a caller whose request names its trace, with a span of its own.
+      const trace = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const from = (span: string) => ({ headers: { traceparent: `00-${trace}-${span}-01` } });
+      expect((await request.get('/api/thrown', from('00f067aa0ba902b7'))).status()).toBe(500);
+      expect((await request.get('/thrown', from('b7ad6b7169203331'))).status()).toBe(500);
       await page.goto('/action');
       await page.getByRole('button', { name: 'Save' }).click();
 
       await expect.poll(() => received.length).toBe(3);
-      const seen = received.map(({ message, meta }) => [message, meta.method, meta.route]);
+      const seen = received.map(({ message, meta, traceId, spanId }) => [
+        message,
+        meta.method,
+        meta.route,
+        traceId,
+        spanId,
+      ]);
       expect(seen).toEqual(
         expect.arrayContaining([
-          ['Thrown by a route handler', 'GET', '/api/thrown'],
-          ['Thrown by a server component', 'GET', '/thrown'],
-          ['Thrown by a server action', 'POST', '/action'],
+          ['Thrown by a route handler', 'GET', '/api/thrown', trace, '00f067aa0ba902b7'],
+          ['Thrown by a server component', 'GET', '/thrown', trace, 'b7ad6b7169203331'],
+          // The page's own request to the action names no trace.
+          ['Thrown by a server action', 'POST', '/action', undefined, undefined],
         ]),
       );
       for (const event of received) {
         expect(event).toMatchObject({ key: 'test-api-key', environment: 'test' });
         expect(event.stack).toContain(event.message);
         expect(event.meta.runtime).toBe('node');
+        expect(event.meta.traceparent).toBeUndefined();
       }
     } finally {
       await new Promise((resolve) => sink.close(resolve));

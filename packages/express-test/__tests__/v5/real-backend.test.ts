@@ -86,9 +86,12 @@ withBackend('an Express 5 app, against a real backend', () => {
     return sent();
   }
 
-  // check-event: <run>-express-failed environment=e2e meta.runtime=node userId=e2e-user meta.method=GET meta.route=/users/:id/orders
+  // check-event: <run>-express-failed environment=e2e meta.runtime=node userId=e2e-user meta.method=GET meta.route=/users/:id/orders traceId=0af7651916cd43dd8448eb211c80319c spanId=b7ad6b7169203331
   it('reports a request that failed, with its user and the route as declared', async () => {
-    const response = await request(server).get('/users/7/orders?token=secret-token');
+    // From a caller whose request names its trace.
+    const response = await request(server)
+      .get('/users/7/orders?token=secret-token')
+      .set('traceparent', '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01');
 
     expect(response.status).toBe(500);
     expect(response.body).toEqual({ error: 'handled by the app' });
@@ -105,6 +108,8 @@ withBackend('an Express 5 app, against a real backend', () => {
       method: 'GET',
       route: '/users/:id/orders',
     });
+    expect(events[0].event.traceId).toBe('0af7651916cd43dd8448eb211c80319c');
+    expect(events[0].event.spanId).toBe('b7ad6b7169203331');
     // The address as it was requested stays in the app.
     expect(JSON.stringify(events[0].event)).not.toContain('secret-token');
   });

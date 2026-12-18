@@ -81,6 +81,7 @@ CatchDev.isLauncherEnabled = false;   // hide the floating button
 CatchDev.isContactFieldEnabled = true; // show the Contact email field
 CatchDev.isDebugLoggingEnabled = true;
 CatchDev.onFeedbackSent = (r) => console.log(r);
+CatchDev.traceparent();               // a header for your app's own requests, see Traces
 ```
 
 ### `start` options
@@ -179,8 +180,8 @@ any reporter opened meanwhile too. Nothing is sent again by itself.
 ### What a report carries
 
 The note, the screenshot, the user, the contact address and your metadata, and with them
-the page's path, the browser and its major version, the screen size, the language, and
-the operating system.
+the page's path, the page's trace (see [Traces](#traces)), the browser and its major
+version, the screen size, the language, and the operating system.
 
 The system's version is sent only where it is known. Chrome and Edge give it when asked,
 on https pages. A user agent string often does not: on every Mac it says 10.15, Windows
@@ -193,3 +194,55 @@ app's web view on Android is named Android WebView, not Chrome.
 
 The widget works on pages with a strict Content-Security-Policy, including one that
 requires Trusted Types. Allow the endpoint in `connect-src`.
+
+## Traces
+
+A report names the [W3C Trace Context](https://www.w3.org/TR/trace-context/) trace the
+page was in when the reporter opened. Send that trace with the page's requests to your own
+servers, and an error they report while answering one names it too:
+
+```ts
+import { traceparent } from '@catch.dev/feedback';
+
+await fetch('/api/orders', { headers: { traceparent: traceparent() } });
+```
+
+`CatchDev.traceparent()` is the same function, for a page with the script tag. The tag may
+not have run (a blocker, a network error or a Content-Security-Policy can stop it), so add
+the header only when it did, and the request goes out either way:
+
+```js
+const traced = window.CatchDev ? { traceparent: window.CatchDev.traceparent() } : {};
+await fetch('/api/orders', { headers: traced });
+```
+
+Each call puts the page's trace in a header with a new span id. Each time the widget (or Catch's error
+tracker) needs the trace, it compares the page's path with the one found the time before:
+the same path keeps the trace, and a different one starts a new trace. Nothing watches the
+page in between, so a page that leaves a path and comes back, with nothing asking for the
+trace on the way, keeps the first trace.
+
+A router that loads the next page's data before it changes the address, such as React
+Router's data routers, Remix, SvelteKit's `load` and TanStack Router, sends those requests
+with the trace of the page before. An error your server reports while answering one is
+linked to the page the user came from, not to the page that shows the error.
+
+Catch's error tracker uses the same trace on the same page when the copy of it that started
+first there is `@catch.dev/core` 1.1.0 or later, or the script tag
+(`@catch.dev/browser-script`) 1.1.0 or later. An older one reports the page's errors
+without a trace.
+
+A page left open on one path keeps adding to that one trace, and some tracing backends cap
+the size of a trace. Only a span id goes in the header: Catch records no span for the page,
+so in your tracing tools the server's span names a parent that never arrives.
+
+`traceparent({ sampled: false })` sets the header's sampled flag to `00` instead of the
+default, `01`. Catch reads the trace either way; the flag tells your tracing tools whether
+to record it. `01` says the request is sampled, so a server whose sampler follows its
+caller, as OpenTelemetry's default (`ParentBased`) does, records every request that
+carries the header, even if it keeps only a share of the traces it starts itself. With
+`00` it records none of them.
+
+A request to another origin with this header needs the server to answer the browser's
+check first (a preflight), with `traceparent` among the headers it allows: see
+[Traces](https://www.npmjs.com/package/@catch.dev/core#traces) in `@catch.dev/core`.

@@ -168,4 +168,50 @@ test.describe('what the script-tag build reports, in a real browser', () => {
     await page.waitForTimeout(300);
     expect(tries).toHaveLength(2);
   });
+
+  test("gives the page a traceparent header, and reports the page's errors in its trace", async ({
+    page,
+  }) => {
+    const sent = await captureEvents(page);
+    await page.goto('./test.html');
+    const traceOf = () =>
+      page.evaluate(() => (window as any).CatchDevErrors.traceparent().split('-')[1] as string);
+    const header: string = await page.evaluate(() => (window as any).CatchDevErrors.traceparent());
+    expect(header).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    const [, traceId] = header.split('-');
+
+    await page.click('#throw-error');
+    await expect.poll(() => errors(sent).length).toBe(1);
+    expect(errors(sent)[0].body.traceId).toBe(traceId);
+    expect(errors(sent)[0].body.spanId).toBeUndefined();
+
+    // The app moves to another path: another trace, for its requests and its errors.
+    await page.evaluate(() => history.pushState({}, '', 'orders/42'));
+    const next = await traceOf();
+    expect(next).not.toBe(traceId);
+    await page.click('#throw-error');
+    await expect.poll(() => errors(sent).length).toBe(2);
+    expect(errors(sent)[1].body.traceId).toBe(next);
+  });
+
+  test('names the same trace as the feedback widget on the same page', async ({ page }) => {
+    await page.goto('./test.html');
+    await page.addScriptTag({ url: '../feedback/dist/feedback.iife.js' });
+    // Asked of either first, on each path.
+    const traces = () =>
+      page.evaluate(() => {
+        const trace = (header: string) => header.split('-')[1];
+        const widget = trace((window as any).CatchDev.traceparent());
+        return [widget, trace((window as any).CatchDevErrors.traceparent())];
+      });
+    const first = await page.evaluate(() =>
+      (window as any).CatchDevErrors.traceparent().split('-')[1],
+    );
+    expect(await traces()).toEqual([first, first]);
+
+    await page.evaluate(() => history.pushState({}, '', 'checkout'));
+    const [widget, errorTracker] = await traces();
+    expect(widget).not.toBe(first);
+    expect(errorTracker).toBe(widget);
+  });
 });

@@ -23,6 +23,11 @@ The handler reports the error and passes it on unchanged: what the client is tol
 your app's decision. Each report carries the HTTP method and the route as you declared it
 (`/users/:id`), never the address that was requested.
 
+When the request has a W3C `traceparent` header, the report also carries its trace and the
+caller's span: a page that sends `traceparent()` from Catch's browser SDK with its requests
+then sees its own errors and your server's in one trace, and so does a service with
+OpenTelemetry. See [Traces](https://www.npmjs.com/package/@catch.dev/core#traces) in `@catch.dev/core`.
+
 An error that carries a 4xx status (`err.status` or `err.statusCode`, as errors from
 `http-errors` and the body parsers do) is your app turning a request down. It is not
 reported.

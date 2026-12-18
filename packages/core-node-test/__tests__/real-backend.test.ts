@@ -115,7 +115,7 @@ withBackend('a Node program, against a real backend', () => {
     expect([[], ['the backend answered 200']]).toContainEqual(answers(result));
   };
 
-  // check-event: <run>-node-logged environment=e2e meta.runtime=node source=billing meta.invoice=inv-42 userId=- visitorId=-
+  // check-event: <run>-node-logged environment=e2e meta.runtime=node source=billing meta.invoice=inv-42 userId=- visitorId=- traceId=- spanId=-
   it('reports an error the program caught, and ends when the report has left', async () => {
     const id = `${RUN}-node-logged`;
     const result = await run(
@@ -135,7 +135,26 @@ withBackend('a Node program, against a real backend', () => {
     expect(result.stderr).toBe('');
   });
 
-  // check-event: <run>-node-crash environment=e2e meta.runtime=node userId=-
+  // check-event: <run>-node-traced environment=e2e meta.runtime=node source=billing traceId=4bf92f3577b34da6a3ce929d0e0e4736 spanId=00f067aa0ba902b7 meta.traceparent=-
+  it('reports an error in the trace of the request it was handling', async () => {
+    const id = `${RUN}-node-traced`;
+    const result = await run(
+      setUp +
+        // The header of a request the program was answering.
+        `const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';\n` +
+        `try {\n` +
+        `  throw new Error('SDK e2e ${id}: the invoice could not be sent');\n` +
+        `} catch (error) {\n` +
+        `  await log(error.message, 'billing', undefined, undefined, error, { traceparent });\n` +
+        `}\n`,
+    );
+
+    expect(answers(result)).toEqual(['the backend answered 200']);
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe('');
+  });
+
+  // check-event: <run>-node-crash environment=e2e meta.runtime=node userId=- traceId=- spanId=-
   it('reports an uncaught exception before the process ends as Node ends it', async () => {
     const id = `${RUN}-node-crash`;
     const result = await run(

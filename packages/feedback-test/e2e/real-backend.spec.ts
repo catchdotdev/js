@@ -58,12 +58,28 @@ test.beforeEach(async ({ page }) => {
 
 // The browser, its version and the screen; the system, with its version where the
 // browser gives it (asked of Chromium's client hints, which only a real browser has).
-// check: web <run>-widget-sent <sdk version> screenName=/feedback-test/test-real-backend.html appVersion=1.2.3 appBuild=45 email=e2e-user@example.test device~="^[A-Za-z][A-Za-z ]*[A-Za-z] \d+ · \d+x\d+@[\d.]+x$" osVersion~="^(macOS \d+\.\d+|Windows 1[01]|Linux|ChromeOS [\d.]+|Android \d+(\.\d+)?)$"
+// check: web <run>-widget-sent <sdk version> screenName=/feedback-test/test-real-backend.html appVersion=1.2.3 appBuild=45 email=e2e-user@example.test device~="^[A-Za-z][A-Za-z ]*[A-Za-z] \d+ · \d+x\d+@[\d.]+x$" osVersion~="^(macOS \d+\.\d+|Windows 1[01]|Linux|ChromeOS [\d.]+|Android \d+(\.\d+)?)$" traceId~="^[0-9a-f]{32}$"
 test('sends a note and the screenshot to a real backend, and tells the app its id', async ({
   page,
 }) => {
   const run = `${RUN}-widget-sent`;
+  // The trace the report names, as the page sent it. Chromium gives Playwright no
+  // body for an upload that carries a file (the screenshot), so it is noted here,
+  // from the FormData the widget hands to fetch.
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    window.fetch = (input, init) => {
+      if (init?.body instanceof FormData) {
+        (window as any).__catchSentTrace = init.body.get('traceId');
+      }
+      return send.call(window, input, init);
+    };
+  });
   await page.goto(pageFor(run));
+  // The trace the page's own requests carry.
+  const trace: string = await page.evaluate(
+    () => (window as any).CatchDev.traceparent().split('-')[1],
+  );
 
   // The launcher click is the user gesture that authorizes screen capture.
   await page.click(SEL.launcher);
@@ -78,6 +94,8 @@ test('sends a note and the screenshot to a real backend, and tells the app its i
   expect(answer.status()).toBe(200);
   // The page's address stays home: the report names the page by its path alone.
   expect(await answer.request().headerValue('referer')).toBeNull();
+  // The report names the page's trace.
+  expect(await page.evaluate(() => (window as any).__catchSentTrace)).toBe(trace);
   const stored = await answer.json();
   expect(stored.id).toMatch(REPORT_ID);
   expect(stored.screenshot).toBe('stored');

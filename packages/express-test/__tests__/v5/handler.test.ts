@@ -56,6 +56,28 @@ describe('Catch.errorHandler, called directly', () => {
     expect(events[0].meta).toMatchObject({ method: 'GET', route: '/things/:id' });
   });
 
+  it("reports the trace of a request's traceparent header, and nothing for a header that is a list", () => {
+    const trace = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const span = '00f067aa0ba902b7';
+    const withHeader = (traceparent: unknown) =>
+      ({ ...request(), headers: { traceparent } }) as unknown as Request;
+
+    Catch.errorHandler(new Error('traced'), withHeader(`00-${trace}-${span}-01`), response(), passedOn());
+    Catch.errorHandler(
+      new Error('listed'),
+      withHeader([`00-${trace}-${span}-01`]),
+      response(),
+      passedOn(),
+    );
+
+    const [traced, listed] = reported();
+    expect(traced).toMatchObject({ message: 'traced', traceId: trace, spanId: span });
+    expect(traced.meta.traceparent).toBeUndefined();
+    expect(listed.message).toBe('listed');
+    expect('traceId' in listed).toBe(false);
+    expect(JSON.stringify(listed)).not.toContain(trace);
+  });
+
   it('passes the error on even when reporting it fails', () => {
     // A request that cannot be read: looking at it throws.
     const unreadable = {

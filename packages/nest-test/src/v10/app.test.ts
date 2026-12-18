@@ -84,9 +84,14 @@ type Answered = {
 };
 
 /** One GET, however the app is served. */
-async function ask(app: INestApplication, platform: Platform, url: string): Promise<Answered> {
+async function ask(
+  app: INestApplication,
+  platform: Platform,
+  url: string,
+  headers: Record<string, string> = {},
+): Promise<Answered> {
   if (platform === 'fastify') {
-    const response = await (app as any).inject({ method: 'GET', url });
+    const response = await (app as any).inject({ method: 'GET', url, headers });
     return {
       status: response.statusCode,
       body: response.payload,
@@ -103,6 +108,7 @@ async function ask(app: INestApplication, platform: Platform, url: string): Prom
   }
   const response = await request(server)
     .get(url)
+    .set(headers)
     .buffer(true)
     .parse((incoming, done) => {
       let text = '';
@@ -314,6 +320,35 @@ describe.each(WITH_THE_ADAPTER)(
       const sent = JSON.stringify(events[0]);
       expect(sent).not.toContain('12345');
       expect(sent).not.toContain('secret-token');
+    });
+
+    const TRACE = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const SPAN = '00f067aa0ba902b7';
+
+    it("reports the error as part of the caller's trace when the request names one", async () => {
+      await ask(app, platform, '/boom', { traceparent: `00-${TRACE}-${SPAN}-01` });
+      await settled();
+
+      const events = reported();
+      expect(events).toHaveLength(1);
+      expect(events[0].traceId).toBe(TRACE);
+      expect(events[0].spanId).toBe(SPAN);
+      // As the event's own fields, never as meta.
+      expect(events[0].meta.traceparent).toBeUndefined();
+    });
+
+    it('reports the error with no trace when the request names none, or not one valid one', async () => {
+      await ask(app, platform, '/boom');
+      await ask(app, platform, '/boom', { traceparent: `00-${TRACE}-${'0'.repeat(16)}-01` });
+      await settled();
+
+      const events = reported();
+      expect(events).toHaveLength(2);
+      for (const event of events) {
+        expect('traceId' in event).toBe(false);
+        expect('spanId' in event).toBe(false);
+        expect(JSON.stringify(event)).not.toContain(TRACE);
+      }
     });
   },
 );

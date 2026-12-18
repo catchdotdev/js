@@ -161,6 +161,18 @@ function routeOf(request: any): Record<string, string> {
   return meta;
 }
 
+/**
+ * The caller's trace, when its request carries a `traceparent` header: the
+ * error is reported as part of it. @catch.dev/core reads the header, and leaves
+ * out anything that isn't one valid header. Node's own request object in Express,
+ * and Fastify's, which hands on the same headers.
+ */
+function traceOf(request: any): Record<string, string> {
+  const headers = isObject(request) ? request.headers : undefined;
+  const header = isObject(headers) ? headers.traceparent : undefined;
+  return typeof header === 'string' ? { traceparent: header } : {};
+}
+
 function report(exception: unknown, meta: Record<string, string>): void {
   const error = exception instanceof Error ? exception : undefined;
   const message = error
@@ -301,7 +313,11 @@ export function reportException(exception: unknown, host: ArgumentsHost): void {
       return;
     }
     const http = host.switchToHttp();
-    reportByTheAnswer(exception, http.getResponse(), routeOf(http.getRequest()));
+    const request = http.getRequest();
+    reportByTheAnswer(exception, http.getResponse(), {
+      ...routeOf(request),
+      ...traceOf(request),
+    });
   } catch {
     // Reporting an error must not become one.
   }

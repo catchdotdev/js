@@ -10,6 +10,7 @@ import { loadUserAgentHints, userAgentHintsWithin } from './device-context';
 import { buildReport, generateReportId } from './feedback-report';
 import { sendReport, FeedbackCancelled, FeedbackError } from './feedback-client';
 import { makeLogger, type LogFn } from './logger';
+import * as trace from './trace';
 import { Launcher } from './ui/launcher';
 import { deepActiveElement } from './ui/dom';
 import { Reporter, type SendResult } from './ui/reporter';
@@ -140,6 +141,17 @@ class CatchDevFacade {
     this.environment = environment;
   }
 
+  /**
+   * A `traceparent` header for a request the page is about to send, so that the
+   * server that answers it can be linked to this page and to what is reported
+   * from it. The trace is the page's, and a report carries it:
+   *
+   *     fetch('/api/orders', { headers: { traceparent: CatchDev.traceparent() } });
+   */
+  traceparent(options?: trace.TraceparentOptions): string {
+    return trace.traceparent(options);
+  }
+
   /** Open the reporter manually. Call from a click handler so screen capture is allowed. */
   presentReporter(): void {
     // Don't discard the promise: a rejection here would otherwise surface as a global
@@ -215,6 +227,8 @@ class CatchDevFacade {
     this.presenting = true;
     // Before anything is hidden for the screenshot: what to give focus back to.
     const opener = deepActiveElement();
+    // The page's trace as the person found the problem, before anything moves on.
+    const traceId = trace.pageTraceId();
 
     try {
       // Capture BEFORE the reporter exists (so it's never in the shot); hide the launcher.
@@ -241,7 +255,16 @@ class CatchDevFacade {
         contactField: this.contactFieldEnabled,
         returnFocusTo: opener,
         submit: (message, image, filename, cancelled, contactEmail) =>
-          this.submit(config, message, image, filename, cancelled, reportId, contactEmail),
+          this.submit(
+            config,
+            message,
+            image,
+            filename,
+            cancelled,
+            reportId,
+            contactEmail,
+            traceId,
+          ),
         onClose: () => {
           this.presenting = false;
         },
@@ -277,6 +300,7 @@ class CatchDevFacade {
     cancelled?: AbortSignal,
     reportId?: string,
     contactEmail?: string,
+    traceId?: string,
   ): Promise<SendResult> {
     // The server asked for a pause (a 429) and it is not over: nothing is sent, from
     // this reporter or another, and the reporter waits out the rest of it. The app is
@@ -289,7 +313,15 @@ class CatchDevFacade {
     }
     // The OS version, where the browser gives it only on request (it was asked at start).
     await userAgentHintsWithin(HINTS_WAIT_MS);
-    const report = buildReport(config, message, image, imageFilename, reportId, contactEmail);
+    const report = buildReport(
+      config,
+      message,
+      image,
+      imageFilename,
+      reportId,
+      contactEmail,
+      traceId,
+    );
     try {
       const outcome = await sendReport(report, config, cancelled);
       if (outcome.screenshot && outcome.screenshot !== 'stored') {

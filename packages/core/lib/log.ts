@@ -8,6 +8,7 @@ import {
   getTrackActivity,
 } from "@catch.dev/globals";
 import { getVisitorId, getUserId } from "@catch.dev/user";
+import { pageTraceId, readTraceparent, type Trace } from "./trace.js";
 
 // Sending events to the server.
 //
@@ -171,6 +172,12 @@ export type LogFunction = (
  * Report one event. Resolves true once it has been handed to the network (not
  * once it has arrived), and never throws: reporting an error must not become
  * one.
+ *
+ * `moreMeta.traceparent` names the trace the event belongs to: pass the
+ * `traceparent` header of the request being handled. It is sent as the
+ * event's trace id and span id, and never as meta, valid or not. A value that
+ * is not one valid header is left out. Without one, an event in a browser
+ * carries the page's trace id (see `traceparent()`).
  */
 export const log: LogFunction = async (
   message,
@@ -184,13 +191,25 @@ export const log: LogFunction = async (
     // Without a key the server has no app to file the event under.
     if (!getKey()) return false;
     if (!underLimit()) return false;
-    const body = buildBody(message, source, line, column, err, moreMeta);
+    const { traceparent, ...meta } = moreMeta ?? {};
+    const body = {
+      ...buildBody(message, source, line, column, err, meta),
+      ...traceOf(traceparent),
+    };
     void deliver({ url: getBaseUrl(), body, attempts: 0, notBefore: 0 });
     return true;
   } catch {
     return false;
   }
 };
+
+/** The trace an event belongs to: the one its caller named, or else the page's. */
+function traceOf(header: unknown): Partial<Trace> {
+  const named = readTraceparent(header);
+  if (named) return named;
+  const traceId = pageTraceId();
+  return traceId ? { traceId } : {};
+}
 
 /**
  * Report one thrown value and wait for the attempt to finish. Used by the

@@ -93,6 +93,75 @@ test('captures, annotates, and submits a feedback report', async ({ page }) => {
   expect(received!.body).toContain('name="screenshot"');
 });
 
+test("sends the page's trace with the report, the one the page's requests carry", async ({
+  page,
+}) => {
+  let body = '';
+  await page.route('**/api/v1/feedback/report', async (route) => {
+    body = route.request().postData() ?? '';
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'fb_traced' }),
+    });
+  });
+  await page.goto('/feedback-test/test.html');
+  // What the app sends its own requests with.
+  const header: string = await page.evaluate(() => (window as any).CatchDev.traceparent());
+  expect(header).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+  const [, traceId] = header.split('-');
+
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.screenshot)).toBeVisible();
+  await page.fill(SEL.message, 'The total on this page is wrong');
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+
+  expect(body).toContain(`name="traceId"\r\n\r\n${traceId}\r\n`);
+});
+
+// A browser older than globalThis (Chrome 71, Firefox 65, Safari 12.1) can still
+// parse the widget, whose syntax is ES2018: reading globalThis there throws. This
+// page has none. It asks for the header itself and writes the answer on <html>:
+// page.evaluate needs globalThis in the page, and locators read from a world of
+// their own.
+test('opens, sends and names the trace in a page without globalThis', async ({ page }) => {
+  await page.addInitScript(() => {
+    delete (globalThis as { globalThis?: unknown }).globalThis;
+    window.addEventListener('load', () => {
+      const html = document.documentElement;
+      html.setAttribute('data-global-this', typeof globalThis);
+      try {
+        html.setAttribute('data-traceparent', (window as any).CatchDev.traceparent());
+      } catch (error) {
+        html.setAttribute('data-traceparent', `threw ${String(error)}`);
+      }
+    });
+  });
+  let body = '';
+  await page.route('**/api/v1/feedback/report', async (route) => {
+    body = route.request().postData() ?? '';
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ id: 'fb_older' }),
+    });
+  });
+  await page.goto('/feedback-test/test.html');
+  const html = page.locator('html');
+  await expect(html).toHaveAttribute('data-global-this', 'undefined');
+  await expect(html).toHaveAttribute('data-traceparent', /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+  const [, traceId] = (await html.getAttribute('data-traceparent'))!.split('-');
+
+  await page.click(SEL.launcher);
+  await expect(page.locator(SEL.screenshot)).toBeVisible();
+  await page.fill(SEL.message, 'Sent from an older browser');
+  await page.click(SEL.send);
+  await expect(page.locator(SEL.send)).toHaveCount(0);
+
+  expect(body).toContain(`name="traceId"\r\n\r\n${traceId}\r\n`);
+});
+
 test('does not submit or dismiss when the message is empty', async ({ page }) => {
   let called = false;
   await page.route('**/api/v1/feedback/report', async (route) => {

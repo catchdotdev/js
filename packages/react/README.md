@@ -29,7 +29,9 @@ errors thrown while rendering its children and shows `fallback` in their place.
 | `fallback` | what to show once a child has failed to render |
 | `onError(error, info)` | called for each error the boundary catches |
 
-`identify` and `log` are exported too. What is collected and stored, and how to turn
+`identify`, `log` and `traceparent` are exported too. `traceparent()` is a header for
+the requests your app makes to its own servers, so that an error they report names the
+page's trace (see [Traces](https://www.npmjs.com/package/@catch.dev/core#traces)). What is collected and stored, and how to turn
 parts of it off, is described in
 [`@catch.dev/core`](https://www.npmjs.com/package/@catch.dev/core).
 

@@ -22,9 +22,9 @@ console.log(
     module: inPackage(asModule),
     commonJs: inPackage(asCommonJs),
     // The tracker's server build, and the boundary from the client module.
-    functions: /import \{ identify, init, log \} from '\.\.\/node\/index\.js'/.test(source),
+    functions: /import \{ identify, init, log, traceparent \} from '\.\.\/node\/index\.js'/.test(source),
     boundary: /import \{ ErrorBoundary \} from '\.\.\/browser\/index\.js'/.test(source),
-    commonJsFunctions: /\{ identify, init, log \} = require\('\.\.\/node\/index\.js'\)/.test(commonJsSource),
+    commonJsFunctions: /\{ identify, init, log, traceparent \} = require\('\.\.\/node\/index\.js'\)/.test(commonJsSource),
     commonJsBoundary: /\{ ErrorBoundary \} = require\('\.\.\/browser\/index\.js'\)/.test(commonJsSource),
   }),
 );

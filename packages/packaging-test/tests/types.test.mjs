@@ -11,7 +11,7 @@ const tsc = path.resolve(here, '../../node_modules/typescript/bin/tsc');
 // types, its imports would be `any`, nothing there would be an error, and the
 // compiler would report the @ts-expect-error line above it as unused.
 const app = `
-import { identify, init, log } from '@catch.dev/core';
+import { identify, init, log, traceparent } from '@catch.dev/core';
 import { init as initOnServer } from '@catch.dev/core/node';
 import { init as initInBrowser } from '@catch.dev/core/browser';
 import { Catch } from '@catch.dev/express';
@@ -19,7 +19,7 @@ import { CatchGlobalExceptionFilter } from '@catch.dev/nest';
 import { ErrorBoundary } from '@catch.dev/react';
 import CatchNext, { ErrorBoundary as BoundaryFromNext } from '@catch.dev/next';
 import CatchNextServer from '@catch.dev/next/node';
-import { CatchDev as FeedbackWidget } from '@catch.dev/feedback';
+import { CatchDev as FeedbackWidget, traceparent as widgetTraceparent } from '@catch.dev/feedback';
 import { createElement } from 'react';
 
 init('key', '1.0.0', 'production', undefined, { trackActivity: false });
@@ -34,6 +34,15 @@ createElement(BoundaryFromNext, { children: null });
 CatchNext.init('key');
 CatchNextServer.init('key');
 FeedbackWidget.start('key', { endpoint: '/feedback-proxy' });
+export const headers: string[] = [
+  traceparent(),
+  traceparent({ sampled: false }),
+  CatchNext.traceparent(),
+  CatchNextServer.traceparent(),
+  widgetTraceparent(),
+  FeedbackWidget.traceparent({ sampled: true }),
+];
+void log('message', '', undefined, undefined, undefined, { traceparent: headers[0] });
 
 // @ts-expect-error the key is a string
 init(42);
@@ -53,6 +62,10 @@ CatchNext.init(42);
 CatchNextServer.init(42);
 // @ts-expect-error the key is a string
 FeedbackWidget.start(42);
+// @ts-expect-error sampled is true or false
+traceparent({ sampled: 'no' });
+// @ts-expect-error
+widgetTraceparent({ sampled: 'no' });
 `;
 
 // The ways a TypeScript project can be set up to find a package's types. The

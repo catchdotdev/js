@@ -5,7 +5,7 @@
 // that split. With it, a server component can import and render the boundary
 // directly. Everywhere else the line does nothing.
 import React, { Component, ErrorInfo, ReactNode } from 'react';
-import { log, identify, init } from '@catch.dev/core/browser';
+import { log, identify, init, traceparent } from '@catch.dev/core/browser';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -63,4 +63,4 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   }
 }
 
-export { ErrorBoundary, identify, init, log };
+export { ErrorBoundary, identify, init, log, traceparent };

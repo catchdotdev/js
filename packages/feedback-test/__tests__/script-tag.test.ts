@@ -99,4 +99,18 @@ describe('the script tag', () => {
     await settled();
     expect(host.parentElement).toBe(document.body);
   });
+
+  it("gives the page traceparent() on window.CatchDev, in the page's trace", () => {
+    type Widget = { traceparent(options?: { sampled?: boolean }): string };
+    const widget = (window as unknown as { CatchDev: Widget }).CatchDev;
+    const header = widget.traceparent();
+    expect(header).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    const [, traceId] = header.split('-');
+    expect(widget.traceparent({ sampled: false })).toMatch(
+      new RegExp(`^00-${traceId}-[0-9a-f]{16}-00$`),
+    );
+    expect(
+      (window as unknown as Record<symbol, unknown>)[Symbol.for('catch.dev/trace')],
+    ).toEqual({ traceId, path: location.pathname });
+  });
 });
