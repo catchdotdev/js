@@ -5,6 +5,26 @@
 Changes on main that no version on npm has yet. Raising a package's version releases
 them: move them under that version's heading in the same change.
 
+### @catch.dev/core
+
+Bun
+
+- An event sent from Bun says so: its `runtime` is `bun`. It used to say `node`.
+- A crash is printed as Bun prints it without the SDK, with the program's own line of
+  source and frames. It used to show the line of the SDK that handed it back, and none of
+  the program's frames.
+- Every crash of one turn of the event loop is printed, and its report leaves before the
+  process ends, as Bun prints them all without the SDK. One used to be printed.
+- A program that calls `process.exit()` while the report of its crash leaves ends with
+  exit code 1, as the crash would have made it. It used to end with the code it gave, 0
+  for none. Called in the crash's own turn of the event loop, `process.exit()` ends the
+  process with its code, as without the SDK.
+- A rejection made in a program's last callback (an `async main()` that fails as a
+  script ends) is reported. Bun ended the process as soon as it had told the SDK of it,
+  so the report never left.
+- The stack of a program that failed as it started, in a top-level `await`, keeps its
+  message.
+
 ## @catch.dev/feedback 0.1.1
 
 - The reporter opens on a page that stands still. Chrome shares the tab, but may send no

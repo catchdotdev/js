@@ -1,0 +1,879 @@
+import { jest } from '@jest/globals';
+import { spawn, spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+// The Node build on Bun.
+//
+// Bun runs this package's Node build: it takes the "import" and "require"
+// conditions of the package, never "browser". Each case here is a real Bun
+// program (nothing is mocked) sending to a server on this machine, and most
+// are run a second time, on Node or on Bun without the package, so that what
+// the two send, print and do can be compared. What Bun does with a rejection
+// in each of its modes is in crash.test.ts, beside Node's.
+//
+// Skipped where Bun is not installed, except in CI, where that is a failure:
+// this repository's CI installs it.
+jest.setTimeout(60000);
+
+const bun = spawnSync('bun', ['--version']).status === 0 ? 'bun' : undefined;
+if (!bun && process.env.CI) {
+  throw new Error('Bun is not installed, and these tests need it: https://bun.sh');
+}
+const onBun = bun ? describe : describe.skip;
+
+onBun('the Node build on Bun', () => {
+  const dist = path.resolve(process.cwd(), '../core/dist');
+  const core = pathToFileURL(path.join(dist, 'node/index.js')).href;
+  let dir: string;
+  let sink: http.Server;
+
+  type Received = { at: number; url: string | undefined; body: any };
+  let received: Received[] = [];
+  /** How the sink answers: with this status, after this long, or never. */
+  let answer = { status: 200, afterMs: 0, never: false };
+
+  beforeAll(async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'catchdev-bun-'));
+    sink = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        received.push({ at: Date.now(), url: req.url, body: JSON.parse(raw) });
+        if (answer.never) return;
+        setTimeout(() => res.writeHead(answer.status).end(), answer.afterMs);
+      });
+    });
+    await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', resolve));
+  });
+
+  afterAll(async () => {
+    sink.closeAllConnections?.();
+    await new Promise((resolve) => sink.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    received = [];
+    answer = { status: 200, afterMs: 0, never: false };
+  });
+
+  const sinkUrl = () => `http://127.0.0.1:${(sink.address() as AddressInfo).port}`;
+
+  /**
+   * What loads and starts the package, and then enough empty lines that the
+   * lines of source Bun prints above an error are the program's own, with
+   * the package or without it (see `without`).
+   */
+  const setUp = () =>
+    `import { init, log, identify } from ${JSON.stringify(core)};\n` +
+    `init('test-key', '1.0.0', 'test', '${sinkUrl()}');\n` +
+    '\n'.repeat(6);
+  /** The same program without the package, on the same lines. */
+  const without = (script: string) => script.replace(setUp(), '\n'.repeat(8));
+
+  type Ended = {
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    stdout: string;
+    stderr: string;
+    ms: number;
+    endedAt: number;
+  };
+
+  const started = new Set<ReturnType<typeof spawn>>();
+  afterAll(() => {
+    for (const child of started) child.kill('SIGKILL');
+  });
+
+  type How = {
+    /** `bun` (the default) or `node`, or a program of its own. */
+    runtime?: string;
+    flags?: string[];
+    env?: Record<string, string>;
+    /** What kind of file the program is. */
+    ext?: 'mjs' | 'cjs' | 'ts';
+    /** The folder it runs in, and is written to. */
+    cwd?: string;
+  };
+
+  // None of Catch's settings but those a case gives. Taken out, not emptied:
+  // Bun leaves a variable that is set, even to nothing, as it is, and does
+  // not read it from a .env file.
+  const ownEnvironment = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith('CATCH_')),
+  );
+
+  /** Run a program in a process of its own, and say how it ended. */
+  function run(script: string, how: How = {}): Promise<Ended> {
+    const folder = how.cwd ?? dir;
+    const file = path.join(folder, `case-${Math.random().toString(36).slice(2)}.${how.ext ?? 'mjs'}`);
+    writeFileSync(file, script);
+    const runtime = how.runtime === 'node' ? process.execPath : (how.runtime ?? bun!);
+    const began = Date.now();
+    return new Promise((resolve, reject) => {
+      const child = spawn(runtime, [...(how.flags ?? []), file], {
+        cwd: folder,
+        // Not this process's own options: Jest runs with flags of its own.
+        env: { ...ownEnvironment, NODE_OPTIONS: '', BUN_OPTIONS: '', ...how.env },
+      });
+      started.add(child);
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => (stdout += chunk));
+      child.stderr.on('data', (chunk) => (stderr += chunk));
+      const stuck = setTimeout(() => {
+        child.kill('SIGKILL');
+        reject(new Error(`still running after 30 s\n${stdout}\n${stderr}`));
+      }, 30000);
+      child.on('close', (code, signal) => {
+        clearTimeout(stuck);
+        started.delete(child);
+        resolve({ code, signal, stdout, stderr, ms: Date.now() - began, endedAt: Date.now() });
+      });
+    });
+  }
+
+  /**
+   * What Bun printed, as a person reads it: the lines of source it shows, the
+   * error, and its frames. Without what differs from one run to the next, and
+   * without what Bun prints a little differently once the package has read an
+   * error's stack to report it (named in the README): the column in each
+   * frame, the caret under the line of source, how the frame of an anonymous
+   * function is written, and the frames of Bun's own code.
+   */
+  const printed = (text: string) =>
+    text
+      .replace(/case-[a-z0-9]+\.(mjs|cjs|ts)/g, 'case.$1')
+      .replace(/:(\d+):\d+/g, ':$1')
+      .replace(/^(\s*)at <anonymous> \((.*)\)$/gm, '$1at $2')
+      .split('\n')
+      .filter(
+        (line) =>
+          line.trim() !== '' &&
+          !/^\s*\^\s*$/.test(line) &&
+          !/^Bun v\d/.test(line) &&
+          !/^\s*at .*\(native:\d+\)$/.test(line),
+      )
+      .join('\n');
+
+  /** Nothing of this package's own code is shown, only the program's. */
+  const noFrameOfOurs = (text: string) => {
+    expect(text).not.toContain(dist);
+    expect(text).not.toMatch(/dist\/cjs\/node/);
+  };
+
+  const messages = () => received.map((event) => event.body.message);
+
+  describe('what a program sends', () => {
+    // The same calls, made in a Bun program and in a Node program.
+    const calls =
+      `function chargeCard() { throw new Error('the card was declined'); }\n` +
+      `const handed = [];\n` +
+      `try {\n` +
+      `  chargeCard();\n` +
+      `} catch (error) {\n` +
+      `  handed.push(await log(error.message, 'billing', 12, 5, error, { invoice: 'inv-42', attempt: 3, nested: { a: 1 }, empty: '', nothing: undefined }));\n` +
+      `}\n` +
+      `handed.push(await log('a message alone'));\n` +
+      `handed.push(await log('with no error', 'a.js', undefined, undefined, 'not an error'));\n` +
+      `handed.push(await log({ message: 'an event of a kind', type: 'error' }));\n` +
+      // On a server there is no one user for the process: nothing of this is sent.
+      `identify('user-1');\n` +
+      `handed.push(await log('after identify'));\n` +
+      `console.log('handed to the network: ' + handed.join(' '));\n`;
+
+    /** Run `calls` on one runtime and say what arrived, in the order it was made. */
+    async function sent(runtime: string) {
+      received = [];
+      const result = await run(setUp() + calls, { runtime });
+      // Each event was handed to the network before the next was made, but
+      // two can still arrive out of order.
+      await waitFor(() => received.length >= 5);
+      const order = ['the card was declined', 'a message alone', 'with no error', 'an event of a kind', 'after identify'];
+      const events = order.map((message) => received.find((event) => event.body.message === message));
+      return { result, events };
+    }
+
+    it('sends what Node sends, and says it ran on Bun', async () => {
+      const onBun = await sent('bun');
+      const onNode = await sent('node');
+
+      for (const { result } of [onBun, onNode]) {
+        expect(result.code).toBe(0);
+        expect(result.stdout).toBe('handed to the network: true true true true true\n');
+        // Nothing is printed: reporting is quiet.
+        expect(result.stderr).toBe('');
+      }
+      expect(onBun.events.every(Boolean)).toBe(true);
+
+      // Every field is as Node sends it, but for the stack (each runtime writes
+      // its own), the time, and the runtime.
+      const comparable = (event: Received | undefined) => ({
+        ...event!.body,
+        stack: undefined,
+        time: undefined,
+        meta: { ...event!.body.meta, runtime: undefined },
+      });
+      expect(onBun.events.map(comparable)).toEqual(onNode.events.map(comparable));
+      expect(onBun.events.map((event) => event!.body.meta.runtime)).toEqual(Array(5).fill('bun'));
+      expect(onNode.events.map((event) => event!.body.meta.runtime)).toEqual(Array(5).fill('node'));
+
+      const [caught] = onBun.events.map((event) => event!.body);
+      expect(caught).toMatchObject({
+        message: 'the card was declined',
+        source: 'billing',
+        line: '12',
+        column: '5',
+        key: 'test-key',
+        version: '1.0.0',
+        environment: 'test',
+        // A flat map of strings, empty values left out.
+        meta: { runtime: 'bun', invoice: 'inv-42', attempt: '3', nested: '{"a":1}' },
+      });
+      expect(Object.keys(caught.meta).sort()).toEqual(['attempt', 'invoice', 'nested', 'runtime']);
+      // Bun's stack: the error, then the program's own frame, by its path.
+      expect(caught.stack).toMatch(/^Error: the card was declined\n {4}at chargeCard \(\/.*\/case-[a-z0-9]+\.mjs:9:\d+\)/);
+      expect(new Date(caught.time).getTime()).toBeGreaterThan(Date.now() - 60000);
+      // No user on a server, and no visitor.
+      expect(onBun.events.at(-1)!.body.meta.userId).toBeUndefined();
+      expect(onBun.events.at(-1)!.body.meta.visitorId).toBeUndefined();
+    });
+
+    it('hands nothing to the network without a key, and says nothing', async () => {
+      const result = await run(
+        `import { init, log } from ${JSON.stringify(core)};\n` +
+          `init();\n` +
+          `console.log('handed to the network: ' + await log('nobody to send this to', 'a.js'));\n` +
+          `setTimeout(() => { throw new Error('nobody to send this to either'); }, 10);\n`,
+        { env: { CATCH_BASE_URL: sinkUrl() } },
+      );
+
+      expect(result.stdout).toBe('handed to the network: false\n');
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('nobody to send this to either');
+      expect(received).toEqual([]);
+    });
+  });
+
+  describe('delivery', () => {
+    it('ends the program once the server has answered, however long that takes', async () => {
+      const quick = await run(setUp() + `console.log('handed: ' + await log('sent at once'));\n`);
+      expect(quick.code).toBe(0);
+      expect(quick.stdout).toBe('handed: true\n');
+      expect(messages()).toEqual(['sent at once']);
+      expect(received[0].at).toBeLessThanOrEqual(quick.endedAt);
+
+      received = [];
+      answer.afterMs = 1500;
+      const slow = await run(setUp() + `log('answered slowly');\nconsole.log('went on');\n`);
+      expect(slow.code).toBe(0);
+      // log() did not wait: the program went on at once, and ended with the answer.
+      expect(slow.stdout).toBe('went on\n');
+      expect(messages()).toEqual(['answered slowly']);
+      expect(slow.ms).toBeGreaterThanOrEqual(1400);
+      expect(slow.ms).toBeLessThan(6000);
+    });
+
+    it('is not held open by a retry, after a server error or with no server at all', async () => {
+      answer.status = 500;
+      const refused = await run(setUp() + `log('the server failed');\n`);
+      expect(refused.code).toBe(0);
+      expect(refused.stderr).toBe('');
+      expect(messages()).toEqual(['the server failed']);
+      // The retry waits a minute, and holds nothing open meanwhile.
+      expect(refused.ms).toBeLessThan(5000);
+
+      // An address where nothing listens.
+      const closed = http.createServer();
+      await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+      const port = (closed.address() as AddressInfo).port;
+      await new Promise((resolve) => closed.close(resolve));
+      const nobody = await run(
+        `import { init, log } from ${JSON.stringify(core)};\n` +
+          `init('test-key', '1.0.0', 'test', 'http://127.0.0.1:${port}');\n` +
+          `console.log('handed: ' + await log('nobody is there'));\n`,
+      );
+      expect(nobody.code).toBe(0);
+      expect(nobody.stdout).toBe('handed: true\n');
+      expect(nobody.stderr).toBe('');
+      expect(nobody.ms).toBeLessThan(5000);
+    });
+
+    it('gives up on a server that never answers after ten seconds', async () => {
+      answer.never = true;
+      const result = await run(setUp() + `log('nobody answers');\nconsole.log('went on');\n`);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe('went on\n');
+      expect(result.stderr).toBe('');
+      expect(messages()).toEqual(['nobody answers']);
+      expect(result.ms).toBeGreaterThanOrEqual(9500);
+      expect(result.ms).toBeLessThan(20000);
+    });
+  });
+
+  describe('settings', () => {
+    it('reads its settings from the environment when an event is sent', async () => {
+      const result = await run(
+        `import { init, log } from ${JSON.stringify(core)};\n` +
+          `init();\n` +
+          `await log('set up by the environment');\n` +
+          // Set after init(), as an app does that loads its settings late.
+          `process.env.CATCH_API_KEY = 'key-set-later';\n` +
+          `await log('with the key set later');\n`,
+        {
+          env: {
+            CATCH_API_KEY: 'key-from-env',
+            CATCH_VERSION: '9.9.9',
+            CATCH_ENVIRONMENT: 'staging',
+            // With a slash at the end, which is not doubled.
+            CATCH_BASE_URL: `${sinkUrl()}/`,
+          },
+        },
+      );
+
+      expect(result.code).toBe(0);
+      expect(received.map((event) => event.url)).toEqual(['/api/v1/event', '/api/v1/event']);
+      expect(received.map((event) => event.body)).toMatchObject([
+        { message: 'set up by the environment', key: 'key-from-env', version: '9.9.9', environment: 'staging' },
+        { message: 'with the key set later', key: 'key-set-later' },
+      ]);
+    });
+
+    it("takes its settings from a .env file, which Bun reads by itself and Node doesn't", async () => {
+      const folder = mkdtempSync(path.join(dir, 'dotenv-'));
+      writeFileSync(
+        path.join(folder, '.env'),
+        `CATCH_API_KEY=key-from-dotenv\nCATCH_VERSION=2.0.0\nCATCH_ENVIRONMENT=from-dotenv\nCATCH_BASE_URL=${sinkUrl()}\n`,
+      );
+      const script =
+        `import { init, log } from ${JSON.stringify(core)};\n` +
+        `init();\n` +
+        `console.log('handed: ' + await log('set up by a .env file'));\n`;
+
+      const onBun = await run(script, { cwd: folder });
+      expect(onBun.stdout).toBe('handed: true\n');
+      expect(received.map((event) => event.body)).toMatchObject([
+        { message: 'set up by a .env file', key: 'key-from-dotenv', version: '2.0.0', environment: 'from-dotenv' },
+      ]);
+
+      // Node reads no .env file unless it is told to (--env-file).
+      received = [];
+      const onNode = await run(script, { cwd: folder, runtime: 'node' });
+      expect(onNode.stdout).toBe('handed: false\n');
+      expect(received).toEqual([]);
+    });
+  });
+
+  describe('a crash', () => {
+    const timerCrash =
+      `function chargeCard() {\n` +
+      `  throw new Error('the card was declined');\n` +
+      `}\n` +
+      // Something that would keep the program running for a minute if the
+      // crash did not end it.
+      `setInterval(() => {}, 60000);\n` +
+      `setTimeout(() => chargeCard(), 10);\n`;
+
+    it('ends the program as Bun ends it, once the report has left, and prints the same', async () => {
+      const script = setUp() + timerCrash;
+      const result = await run(script);
+      const plain = await run(without(script));
+
+      expect(plain.code).toBe(1);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe(plain.stdout);
+      // The program's own line of source, its error and its frames.
+      expect(printed(result.stderr)).toBe(printed(plain.stderr));
+      expect(result.stderr).toMatch(/\d+ \|\s+throw new Error\('the card was declined'\);/);
+      expect(result.stderr).toMatch(/at chargeCard \(.*case-[a-z0-9]+\.mjs:10:\d+\)/);
+      noFrameOfOurs(result.stderr);
+
+      expect(messages()).toEqual(['the card was declined']);
+      expect(received[0].body.meta.runtime).toBe('bun');
+      expect(received[0].body.stack).toMatch(/^Error: the card was declined\n {4}at chargeCard \(/);
+      // The report arrived before the process went, which was soon.
+      expect(received[0].at).toBeLessThanOrEqual(result.endedAt);
+      expect(result.ms).toBeLessThan(1900);
+    });
+
+    it('does not wait more than two seconds for a report that gets no answer', async () => {
+      answer.never = true;
+      const result = await run(setUp() + timerCrash);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('error: the card was declined');
+      expect(messages()).toEqual(['the card was declined']);
+      expect(result.ms).toBeGreaterThanOrEqual(1900);
+      expect(result.ms).toBeLessThan(6000);
+    });
+
+    it("leaves what happens to the app's own listener, and its exit code", async () => {
+      const kept = await run(
+        setUp() +
+          `process.on('uncaughtException', (error) => {\n` +
+          `  console.log('app saw: ' + error.message);\n` +
+          `  setTimeout(() => process.exit(0), 300);\n` +
+          `});\n` +
+          `setTimeout(() => { throw new Error('handled by the app'); }, 10);\n`,
+      );
+      expect(kept.code).toBe(0);
+      expect(kept.stdout).toBe('app saw: handled by the app\n');
+      expect(messages()).toEqual(['handled by the app']);
+
+      // A graceful shutdown that the app set up with once(), before init().
+      received = [];
+      const shutdown = await run(
+        `process.once('uncaughtException', () => {\n` +
+          `  setTimeout(() => { console.log('shutdown finished'); process.exit(70); }, 500);\n` +
+          `});\n` +
+          setUp() +
+          `setTimeout(() => { throw new Error('shutting down'); }, 10);\n`,
+      );
+      expect(shutdown.stdout).toBe('shutdown finished\n');
+      expect(shutdown.code).toBe(70);
+      expect(messages()).toEqual(['shutting down']);
+    });
+
+    it('reports a program that fails as it starts, as an ES module or as CommonJS', async () => {
+      const module = setUp() + `throw new Error('the config is missing');\n`;
+      const result = await run(module);
+      const plain = await run(without(module));
+      expect(plain.code).toBe(1);
+      expect(result.code).toBe(1);
+      expect(printed(result.stderr)).toBe(printed(plain.stderr));
+      noFrameOfOurs(result.stderr);
+      expect(messages()).toEqual(['the config is missing']);
+      expect(received[0].body.stack).toMatch(/^Error: the config is missing\n {4}at .*case-[a-z0-9]+\.mjs:9:\d+/);
+
+      received = [];
+      const commonJs =
+        `const { init } = require(${JSON.stringify(path.join(dist, 'cjs/node/index.js'))});\n` +
+        `init('test-key', '1.0.0', 'test', '${sinkUrl()}');\n` +
+        '\n'.repeat(6) +
+        `throw new Error('the config is missing, in CommonJS');\n`;
+      const required = await run(commonJs, { ext: 'cjs' });
+      const requiredPlain = await run(commonJs.replace(/^.*\n.*\n/, '\n\n'), { ext: 'cjs' });
+      expect(requiredPlain.code).toBe(1);
+      expect(required.code).toBe(1);
+      expect(printed(required.stderr)).toBe(printed(requiredPlain.stderr));
+      noFrameOfOurs(required.stderr);
+      expect(messages()).toEqual(['the config is missing, in CommonJS']);
+    });
+
+    it('reports a failed top-level await with its message', async () => {
+      // Bun writes out an error's stack when it is first asked for it, and
+      // once a program has failed this way it leaves the message out of it.
+      const script =
+        setUp() +
+        `async function main() {\n` +
+        `  await new Promise((resolve) => setTimeout(resolve, 10));\n` +
+        `  throw new Error('main failed');\n` +
+        `}\n` +
+        `await main();\n`;
+      const result = await run(script);
+      const plain = await run(without(script));
+
+      expect(plain.code).toBe(1);
+      expect(result.code).toBe(1);
+      expect(printed(result.stderr)).toBe(printed(plain.stderr));
+      expect(messages()).toEqual(['main failed']);
+      expect(received[0].body.stack).toMatch(/^Error: main failed\n {4}at main \(.*case-[a-z0-9]+\.mjs:11:\d+\)/);
+    });
+
+    it('reports rejections nobody handled, and Bun prints and ends as it does without it', async () => {
+      for (const [made, said] of [
+        [`Promise.reject(new Error('nobody awaited this'));`, ['nobody awaited this']],
+        [`Promise.reject('a plain string');`, ['a plain string']],
+        // Reported as "Error", with no stack. (Node reports "#<Object>", which
+        // is what it says of such a reason. Neither says what it held.)
+        [`Promise.reject({ code: 42 });`, ['Error']],
+        // Bun prints every rejection of a turn before it ends the process.
+        [`Promise.reject(new Error('first of two')); Promise.reject(new Error('second of two'));`, ['first of two', 'second of two']],
+      ] as const) {
+        received = [];
+        const script =
+          setUp() +
+          `setInterval(() => {}, 60000);\n` +
+          `setTimeout(() => {\n` +
+          `  ${made}\n` +
+          `}, 10);\n`;
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(1);
+        expect(result.code).toBe(1);
+        expect(result.stdout).toBe(plain.stdout);
+        expect(printed(result.stderr)).toBe(printed(plain.stderr));
+        noFrameOfOurs(result.stderr);
+        expect(messages()).toEqual(said);
+        expect(result.ms).toBeLessThan(1900);
+      }
+    });
+
+    it('ends with exit code 1 when the program ends itself while its crash is reported', async () => {
+      // Without the package the crash had ended the program, with exit code 1.
+      answer.afterMs = 500;
+      const script =
+        setUp() +
+        `process.on('exit', (code) => console.log('exit listener: ' + code));\n` +
+        `setTimeout(() => { throw new Error('ended by a shutdown'); }, 10);\n` +
+        `setTimeout(() => process.exit(0), 200);\n`;
+      const result = await run(script);
+      const plain = await run(without(script));
+
+      expect(plain.code).toBe(1);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('ended by a shutdown');
+      expect(messages()).toEqual(['ended by a shutdown']);
+    });
+
+    it('prints every crash of a turn, as Bun does, and reports each', async () => {
+      // Bun prints a crash and runs the rest of its turn of the event loop
+      // before it ends the process: every crash of that turn is printed.
+      for (const [listener, made, said] of [
+        ['', `Promise.reject(new Error('rejected first')); throw new Error('thrown second');`, ['rejected first', 'thrown second']],
+        [
+          `process.on('unhandledRejection', (reason) => { throw reason; });`,
+          `Promise.reject(new Error('first of two')); Promise.reject(new Error('second of two'));`,
+          ['first of two', 'second of two'],
+        ],
+        [
+          '',
+          `process.nextTick(() => { throw new Error('first'); }); process.nextTick(() => { throw new Error('second'); });`,
+          ['first', 'second'],
+        ],
+      ] as const) {
+        received = [];
+        const script =
+          setUp() +
+          `${listener}\n` +
+          `setInterval(() => {}, 60000);\n` +
+          `setTimeout(() => {\n` +
+          `  ${made}\n` +
+          `}, 10);\n`;
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(1);
+        expect(result.code).toBe(1);
+        if (listener) {
+          // Thrown again by the app's listener: Bun shows where each error was
+          // made, where it showed the line of the listener (named in the README).
+          const errors = (text: string) => text.split('\n').filter((line) => line.startsWith('error: '));
+          expect(errors(result.stderr)).toEqual(errors(plain.stderr));
+        } else {
+          expect(printed(result.stderr)).toBe(printed(plain.stderr));
+        }
+        for (const message of said) expect(result.stderr).toContain(`error: ${message}`);
+        noFrameOfOurs(result.stderr);
+        expect([...messages()].sort()).toEqual([...said].sort());
+      }
+    });
+
+    it("lets the crash's own turn end the program with its code, as Bun does without it", async () => {
+      // What else is due in the turn of a crash runs before Bun ends the
+      // process, and a process.exit() there ends it with that code. Bun has
+      // set the exit code to 1 by then, for an exit() with no code.
+      const crash = `setTimeout(() => { throw new Error('crashed'); }, 10);`;
+      const running = `setInterval(() => {}, 60000);`;
+      for (const [program, code] of [
+        [`${running}\n${crash}\nsetTimeout(() => process.exit(7), 10);`, 7],
+        [`${running}\n${crash}\nsetTimeout(() => process.exit(), 10);`, 1],
+        // A crash that is not in the turn: the exit code is the crash's.
+        [`${running}\n${crash}\nsetTimeout(() => process.exit(0), 300);`, 1],
+        [
+          `process.on('unhandledRejection', () => process.exit(7));\n${running}\n${crash}\n` +
+            `setTimeout(() => Promise.reject(new Error('rejected')), 10);`,
+          7,
+        ],
+        // The same once the event loop has run out of work and been given
+        // more ('beforeExit'). A rejection: Bun tells nobody of an exception
+        // by then (named in the README).
+        [
+          `process.once('beforeExit', () => {\n` +
+            `  setTimeout(() => { Promise.reject(new Error('rejected')); setImmediate(() => process.exit(7)); }, 10);\n` +
+            `});`,
+          7,
+        ],
+      ] as const) {
+        const script = setUp() + `${program}\n`;
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(code);
+        expect(result.code).toBe(code);
+        expect(printed(result.stderr)).toBe(printed(plain.stderr));
+      }
+    });
+
+    it('prints a thrown value that is not an error as Bun prints one handed back, also when the program ends itself', async () => {
+      // Bun shows where such a value was thrown, which it knows only while it
+      // is thrown. Handed back, it prints the value again (named in the
+      // README), and so does the package when it prints the crash itself.
+      for (const [rest, code] of [
+        ['', 1],
+        [`setTimeout(() => process.exit(7), 10);`, 7],
+      ] as const) {
+        received = [];
+        const script =
+          setUp() +
+          `setInterval(() => {}, 60000);\n` +
+          `setTimeout(() => { throw 'a plain string'; }, 10);\n` +
+          `${rest}\n`;
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(code);
+        expect(result.code).toBe(code);
+        expect(printed(plain.stderr)).toMatch(/^error: a plain string\n\s+at .*case\.mjs:10$/);
+        expect(printed(result.stderr)).toBe('error: a plain string\na plain string');
+        if (!rest) expect(messages()).toEqual(['a plain string']);
+      }
+    });
+
+    it("reports a rejection made in the program's last callback, which Bun deals with only once nothing is left to run", async () => {
+      // The usual end of a script: nothing keeps it running but the work.
+      const script =
+        setUp() +
+        `process.on('exit', (code) => console.log('exit listener: ' + code));\n` +
+        `async function main() {\n` +
+        `  await new Promise((resolve) => setTimeout(resolve, 10));\n` +
+        `  throw new Error('the job failed');\n` +
+        `}\n` +
+        `main();\n`;
+      const result = await run(script);
+      const plain = await run(without(script));
+
+      expect(plain.code).toBe(1);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe(plain.stdout);
+      expect(printed(result.stderr)).toBe(printed(plain.stderr));
+      noFrameOfOurs(result.stderr);
+      expect(messages()).toEqual(['the job failed']);
+
+      // A program that does not fail: its own listener for the end of the
+      // event loop is told once, as without the package.
+      received = [];
+      const quiet = setUp() + `process.on('beforeExit', () => console.log('out of work'));\nsetTimeout(() => {}, 10);\n`;
+      const ended = await run(quiet);
+      const endedPlain = await run(without(quiet));
+      expect(endedPlain.stdout).toBe('out of work\n');
+      expect(ended.stdout).toBe(endedPlain.stdout);
+      expect(ended.code).toBe(0);
+      expect(received).toEqual([]);
+    });
+
+    it("ends with exit code 1 where Bun's microtasks cannot be drained, though the report cannot leave", async () => {
+      // Where Bun hands out no way to drain them (bun:jsc), it ends the
+      // process as soon as it has told the package of the rejection.
+      const script =
+        `import { init } from ${JSON.stringify(core)};\n` +
+        `const builtin = process.getBuiltinModule;\n` +
+        `process.getBuiltinModule = (id) => (id === 'bun:jsc' ? {} : builtin.call(process, id));\n` +
+        `init('test-key', '1.0.0', 'test', '${sinkUrl()}');\n` +
+        '\n'.repeat(6) +
+        `setTimeout(() => { Promise.reject(new Error('the last thing failed')); }, 10);\n`;
+      const result = await run(script);
+
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('error: the last thing failed');
+      noFrameOfOurs(result.stderr);
+    });
+
+    it('reports a crash in a worker thread, which ends as it does without the package', async () => {
+      const worker =
+        `import { Worker } from 'node:worker_threads';\n` +
+        `const code = ${JSON.stringify(
+          `${setUp()}setTimeout(() => { throw new Error('the worker failed'); }, 10);\n`,
+        )};\n` +
+        `const worker = new Worker(code, { eval: true });\n` +
+        `worker.on('error', (error) => console.log('the parent heard: ' + error.message));\n` +
+        `worker.on('exit', (code) => console.log('the worker ended with ' + code));\n`;
+      const result = await run(worker);
+      const plain = await run(worker.replace(JSON.stringify(setUp()).slice(1, -1), ''));
+
+      expect(plain.stdout).toBe('the parent heard: the worker failed\nthe worker ended with 1\n');
+      expect(result.stdout).toBe(plain.stdout);
+      expect(result.code).toBe(0);
+      expect(messages()).toEqual(['the worker failed']);
+      expect(received[0].body.meta.runtime).toBe('bun');
+    });
+
+    it('keeps to 120 events a minute, and still reports the crash that ends the program', async () => {
+      const result = await run(
+        setUp() +
+          `for (let i = 0; i < 125; i++) log('event ' + i);\n` +
+          `setTimeout(() => { throw new Error('the last straw'); }, 300);\n`,
+      );
+
+      expect(result.code).toBe(1);
+      expect(received).toHaveLength(121);
+      expect(messages()).toContain('the last straw');
+      expect(messages()).not.toContain('event 120');
+    });
+
+    it('reports once from two copies of the package set up alike, and once per key otherwise', async () => {
+      const copy = path.join(dir, 'copy');
+      cpSync(dist, path.join(copy, 'dist'), { recursive: true });
+      const second = pathToFileURL(path.join(copy, 'dist/node/index.js')).href;
+      const program = (secondKey: string) =>
+        setUp() +
+        `const other = await import(${JSON.stringify(second)});\n` +
+        `other.init('${secondKey}', '1.0.0', 'test', '${sinkUrl()}');\n` +
+        `setTimeout(() => { throw new Error('seen by two copies'); }, 10);\n`;
+
+      const alike = await run(program('test-key'));
+      expect(alike.code).toBe(1);
+      expect(messages()).toEqual(['seen by two copies']);
+
+      received = [];
+      const apart = await run(program('another-key'));
+      expect(apart.code).toBe(1);
+      expect(received.map((event) => event.body.key).sort()).toEqual(['another-key', 'test-key']);
+    });
+
+    it('in strict mode, reports and ends as Bun does', async () => {
+      const script = setUp() + `setInterval(() => {}, 60000);\nsetTimeout(() => { Promise.reject(new Error('strictly unhandled')); }, 10);\n`;
+      const result = await run(script, { flags: ['--unhandled-rejections=strict'] });
+      const plain = await run(without(script), { flags: ['--unhandled-rejections=strict'] });
+
+      expect(plain.code).toBe(1);
+      expect(result.code).toBe(1);
+      // Bun also prints a warning about the rejection: without the package
+      // after the error, with it before (named in the README).
+      const warnings = (text: string) =>
+        printed(text).split('\n').filter((line, at, all) => isWarning(line, at, all));
+      const isWarning = (line: string, at: number, all: string[]): boolean =>
+        line.startsWith('UnhandledPromiseRejectionWarning:') ||
+        (/^\s+at /.test(line) && at > 0 && isWarning(all[at - 1], at - 1, all));
+      const theRest = (text: string) =>
+        printed(text).split('\n').filter((line, at, all) => !isWarning(line, at, all)).join('\n');
+      expect(warnings(plain.stderr)[0]).toBe('UnhandledPromiseRejectionWarning: Error: strictly unhandled');
+      expect(warnings(result.stderr)).toEqual(warnings(plain.stderr));
+      expect(theRest(result.stderr)).toBe(theRest(plain.stderr));
+      expect(messages()).toEqual(['strictly unhandled']);
+    });
+  });
+
+  describe('a server', () => {
+    /** A Bun.serve server that asks itself for each path, then stops. */
+    const server = (options: string, paths: string[]) =>
+      setUp() +
+      `function lookUpOrder() { throw new Error('the order is missing'); }\n` +
+      `const server = Bun.serve({\n` +
+      `  port: 0,\n` +
+      `  fetch(request) {\n` +
+      `    const { pathname } = new URL(request.url);\n` +
+      `    if (pathname === '/order') lookUpOrder();\n` +
+      `    if (pathname === '/stray') Promise.reject(new Error('nobody awaited this'));\n` +
+      `    return new Response('fine');\n` +
+      `  },\n` +
+      `  ${options}\n` +
+      `});\n` +
+      `for (const path of ${JSON.stringify(paths)}) {\n` +
+      `  const answer = await fetch('http://127.0.0.1:' + server.port + path);\n` +
+      `  console.log(path + ': ' + answer.status + ' ' + (await answer.text()).slice(0, 5));\n` +
+      `  await new Promise((resolve) => setTimeout(resolve, 100));\n` +
+      `}\n` +
+      `server.stop(true);\n`;
+
+    it("reports what Bun.serve's error handler logs, and the server goes on serving", async () => {
+      const result = await run(
+        server(
+          `error(error) {\n` +
+            `    log(error.message, 'server', undefined, undefined, error, { route: '/order' });\n` +
+            `    return new Response('sorry', { status: 500 });\n` +
+            `  },`,
+          ['/order', '/'],
+        ),
+      );
+
+      expect(result.stdout).toBe('/order: 500 sorry\n/: 200 fine\n');
+      expect(result.code).toBe(0);
+      expect(messages()).toEqual(['the order is missing']);
+      expect(received[0].body.meta).toEqual({ runtime: 'bun', route: '/order' });
+      expect(received[0].body.stack).toMatch(/at lookUpOrder \(.*\n {4}at fetch \(/);
+    });
+
+    it('is not told of an error that Bun.serve deals with itself', async () => {
+      // Bun answers 500, prints the error and goes on serving, and ends the
+      // program with exit code 1 when it ends. No listener of the process is
+      // told: errors from Bun.serve are reported from its error handler.
+      const script = server('', ['/order', '/']);
+      const result = await run(script);
+      const plain = await run(without(script));
+
+      expect(plain.stdout).toMatch(/^\/order: 500 .*\n\/: 200 fine\n$/);
+      expect(result.stdout).toBe(plain.stdout);
+      expect(result.code).toBe(plain.code);
+      expect(printed(result.stderr)).toBe(printed(plain.stderr));
+      expect(received).toEqual([]);
+    });
+
+    it('reports a rejection nobody awaited in a request, and Bun goes on serving', async () => {
+      const script = server('', ['/stray', '/']);
+      const result = await run(script);
+      const plain = await run(without(script));
+
+      expect(plain.stdout).toBe('/stray: 200 fine\n/: 200 fine\n');
+      expect(result.stdout).toBe(plain.stdout);
+      expect(result.code).toBe(plain.code);
+      expect(printed(result.stderr)).toBe(printed(plain.stderr));
+      expect(messages()).toEqual(['nobody awaited this']);
+    });
+
+    it("reports an error thrown in a node:http server's handler, and ends the program as Bun does", async () => {
+      const script =
+        setUp() +
+        `import http from 'node:http';\n` +
+        `function lookUpOrder() { throw new Error('the order is missing'); }\n` +
+        `const server = http.createServer(() => lookUpOrder());\n` +
+        `server.listen(0, '127.0.0.1', () => {\n` +
+        `  http.get('http://127.0.0.1:' + server.address().port + '/order').on('error', () => {});\n` +
+        `});\n`;
+      const result = await run(script);
+      const plain = await run(without(script));
+
+      expect(plain.code).toBe(1);
+      expect(result.code).toBe(1);
+      expect(printed(result.stderr)).toBe(printed(plain.stderr));
+      noFrameOfOurs(result.stderr);
+      expect(messages()).toEqual(['the order is missing']);
+    });
+  });
+
+  it('reports from TypeScript that Bun runs as it is, with its lines', async () => {
+    const script =
+      setUp() +
+      `interface Order {\n` +
+      `  id: string;\n` +
+      `  total: number;\n` +
+      `}\n` +
+      `function charge(order: Order): never {\n` +
+      `  throw new Error(\`could not charge order \${order.id}\`);\n` +
+      `}\n` +
+      `setTimeout(() => charge({ id: 'o-1', total: 12 }), 10);\n`;
+    const result = await run(script, { ext: 'ts' });
+    const plain = await run(without(script), { ext: 'ts' });
+
+    expect(plain.code).toBe(1);
+    expect(result.code).toBe(1);
+    expect(printed(result.stderr)).toBe(printed(plain.stderr));
+    expect(messages()).toEqual(['could not charge order o-1']);
+    // The line in the TypeScript file, not in what Bun made of it.
+    expect(received[0].body.stack).toMatch(/at charge \(.*case-[a-z0-9]+\.ts:14:\d+\)/);
+  });
+
+  /** Wait until `done` says so, for a few seconds at most. */
+  async function waitFor(done: () => boolean) {
+    const until = Date.now() + 5000;
+    while (!done() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+});

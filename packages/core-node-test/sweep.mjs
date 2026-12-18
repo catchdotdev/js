@@ -10,11 +10,12 @@
 // that fails as it starts was missing here until a reviewer wrote one, and so
 // was one whose `Promise` is a promise library's.
 //
-// Not part of `yarn test`: it starts about ten thousand processes and takes a
-// few minutes. Run it after a change to lib/node/init.ts:
+// Not part of `yarn test`: it starts about fifteen thousand processes and takes
+// a few minutes. Run it after a change to lib/node/init.ts, on Node and on Bun:
 //
 //   corepack yarn workspace @catch.dev/core build
 //   corepack yarn workspace @catch.dev/core-node-test sweep
+//   corepack yarn workspace @catch.dev/core-node-test sweep:bun
 //
 // It ends with exit code 1 if a case differs in a way the README does not name.
 import { spawn } from 'node:child_process';
@@ -23,6 +24,10 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// Run by Bun (`bun sweep.mjs`), every program runs on Bun, and what Bun does
+// differently with the package is what the README's Bun sections name.
+const onBun = typeof process.versions.bun === 'string';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const core = pathToFileURL(path.resolve(here, '../core/dist/node/index.js')).href;
@@ -41,7 +46,7 @@ function run(script, flags) {
   writeFileSync(file, script);
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [...flags, file], {
-      env: { ...process.env, NODE_OPTIONS: '' },
+      env: { ...process.env, NODE_OPTIONS: '', BUN_OPTIONS: '' },
     });
     let out = '';
     let err = '';
@@ -132,6 +137,7 @@ const tail = `setTimeout(() => console.log('alive at 250'), 250); setTimeout(() 
 
 /** What a run printed to stderr, without what differs from one run to the next. */
 function steady(err) {
+  if (onBun) return steadyOnBun(err);
   const lines = err
     .replace(/\(node:\d+\)/g, '(node)')
     .replace(/c-[a-z0-9]+\.mjs:\d+:\d+/g, 'c.mjs')
@@ -149,6 +155,27 @@ function steady(err) {
     kept.push(line);
   }
   return kept.join('\n');
+}
+
+/**
+ * The same on Bun: without the lines of source it shows above an error and the
+ * caret under them, and its version. Named in the README: the columns, how an
+ * anonymous function's frame is written, and the frames of Bun's own code.
+ */
+function steadyOnBun(err) {
+  return err
+    .replace(/c-[a-z0-9]+\.mjs:\d+(:\d+)?/g, 'c.mjs')
+    .replace(/^(\s*)at <anonymous> \((.*)\)$/gm, '$1at $2')
+    .split('\n')
+    .filter(
+      (line) =>
+        line.trim() !== '' &&
+        !/^\s*\d+ \| /.test(line) &&
+        !/^\s*\^\s*$/.test(line) &&
+        !/^Bun v\d/.test(line) &&
+        !/^\s*at .*\(native:[\d:]+\)$/.test(line),
+    )
+    .join('\n');
 }
 
 // Named in the README: a listener for the monitor event sees a crash that was
@@ -172,6 +199,119 @@ function within(few, many) {
   let at = 0;
   for (const line of many) if (at < few.length && line === few[at]) at += 1;
   return at === few.length;
+}
+
+// On Bun, what the README names for Bun. Each takes from both runs' output what
+// one difference changes, so that whatever is left must be the same.
+
+/** Bun's stderr as blocks: a line that is not a frame, with the frames under it. */
+function blocks(err) {
+  const all = [];
+  for (const line of err.split('\n')) {
+    if (/^\s+at /.test(line) && all.length > 0) all[all.length - 1].push(line);
+    else all.push([line]);
+  }
+  return all.map((block) => block.join('\n'));
+}
+const isWarning = (block) => /^UnhandledPromiseRejectionWarning/.test(block);
+
+// A thrown value that is not an error is printed again under "error", where Bun
+// showed the line it was thrown from.
+const shownValues = { string: ['a string'], object: ['{', '  a: 1,', '}'], nothing: ['undefined'] };
+
+/**
+ * Whether a monitor listener was told of every crash it was told of without the
+ * package, in that order, and of each at most twice, the second time maybe as
+ * an exception. Each sighting is a line "M <origin>".
+ */
+function sightingsKnown(plainOut, sdkOut) {
+  const sighting = (line) => /^M /.test(line);
+  const plainSeen = plainOut.split('\n').filter(sighting);
+  const sdkSeen = sdkOut.split('\n').filter(sighting);
+  if (!within(plainSeen, sdkSeen) || sdkSeen.length > 2 * plainSeen.length) return false;
+  return sdkSeen.every((line) => line === 'M uncaughtException' || plainSeen.includes(line));
+}
+
+/** What a run printed to stdout, without what a monitor listener was told. */
+const withoutSightings = (out) => out.split('\n').filter((line) => !/^M /.test(line));
+
+/** Whether every one of `few` is in `many`, in any order. */
+function among(few, many) {
+  const left = [...many];
+  return few.every((one) => {
+    const at = left.indexOf(one);
+    if (at < 0) return false;
+    left.splice(at, 1);
+    return true;
+  });
+}
+
+/** Why a run on Bun differs from the run without the package, if the README says. */
+function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plainErr, sdkErr) {
+  const errOf = (err) => {
+    let all = blocks(err);
+    if (reason !== 'error') {
+      const value = new Set(shownValues[reason] ?? []);
+      all = all
+        .map((block) => block.split('\n').filter((line) => !value.has(line) && !/^\s+at /.test(line)).join('\n'))
+        .filter(Boolean);
+    }
+    // With "throw", Bun prints an error it raises from a rejection twice.
+    if (mode.endsWith('=throw')) all = all.filter((block, at) => block !== all[at - 1]);
+    // An error a listener throws again is shown with the frames of where it was made.
+    if (listener === 'rejectionRethrows') all = all.map((block) => block.split('\n')[0]);
+    return all;
+  };
+  const plainBlocks = errOf(plainErr);
+  const sdkBlocks = errOf(sdkErr);
+  // The warning about a rejection of a crash's turn comes before the crash's
+  // error; with "strict", it is printed also where Bun ends the process first.
+  const others = (all) => all.filter((block) => !isWarning(block));
+  const warnings = (all) => all.filter(isWarning);
+  const knownWarnings = mode.endsWith('=strict')
+    ? among(warnings(plainBlocks), warnings(sdkBlocks))
+    : among(warnings(plainBlocks), warnings(sdkBlocks)) &&
+      warnings(plainBlocks).length === warnings(sdkBlocks).length;
+  const sameEnd = plain.code === sdk.code && plain.signal === sdk.signal;
+  const sightings = sightingsKnown(plain.out, sdk.out);
+  const plainOut = withoutSightings(plain.out);
+  const sdkOut = withoutSightings(sdk.out);
+  if (
+    sameEnd &&
+    sightings &&
+    plainOut.join('\n') === sdkOut.join('\n') &&
+    others(plainBlocks).join('\n') === others(sdkBlocks).join('\n') &&
+    knownWarnings
+  ) {
+    return 'named';
+  }
+  // The program runs on while the report of its crash leaves. What it prints
+  // in that time is extra. Nothing that was printed without the package is
+  // missing, and it ends the same way.
+  const crashed = plain.code === 1 && !plain.out.includes('alive at 250');
+  if (
+    sameEnd &&
+    crashed &&
+    sightings &&
+    within(plainOut.filter(Boolean), sdkOut.filter(Boolean)) &&
+    within(others(plainBlocks), others(sdkBlocks)) &&
+    among(warnings(plainBlocks), warnings(sdkBlocks))
+  ) {
+    return 'ranOn';
+  }
+  // With "strict", a rejection made in the turn of an exception: the app's
+  // listener for rejections is told of it, as Bun does not tell it without the
+  // package, and one that ends the process ends it with its own code.
+  if (
+    mode.endsWith('=strict') &&
+    trigger === 'rejectThenThrow' &&
+    code.includes("'unhandledRejection'") &&
+    (sameEnd || sdk.code === 7) &&
+    within(others(plainBlocks), sdkBlocks)
+  ) {
+    return 'named';
+  }
+  return null;
 }
 
 const jobs = [];
@@ -203,6 +343,23 @@ async function one({ mode, trigger, how, reason, value, listener, code, place })
     return;
   }
 
+  const onBunBecause = onBun
+    ? namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plainErr, sdkErr)
+    : null;
+  if (onBunBecause === 'named') {
+    counts.sightingsOrWarnings += 1;
+    return;
+  }
+  if (onBunBecause === 'ranOn') {
+    counts.ranOn += 1;
+    return;
+  }
+
+  if (onBun) {
+    differs(sameEnd, plain, sdk, plainErr, sdkErr, { mode, trigger, reason, listener, place });
+    return;
+  }
+
   const outKnown = withoutSecondSighting(plain.out) === withoutSecondSighting(sdk.out);
   const errKnown =
     plainErr === sdkErr ||
@@ -228,6 +385,11 @@ async function one({ mode, trigger, how, reason, value, listener, code, place })
     return;
   }
 
+  differs(sameEnd, plain, sdk, plainErr, sdkErr, { mode, trigger, reason, listener, place }, outKnown, errKnown);
+}
+
+/** Count a case that differs in a way the README does not name, and show it. */
+function differs(sameEnd, plain, sdk, plainErr, sdkErr, { mode, trigger, reason, listener, place }, outKnown = false, errKnown = false) {
   counts.otherwise += 1;
   const kind = `${mode || 'default'} ${trigger} ${listener}`;
   shown[kind] = (shown[kind] ?? 0) + 1;
@@ -248,9 +410,11 @@ await Promise.all(
 );
 
 console.log(
-  `${jobs.length} programs, each run with the package and without it:\n` +
+  `${jobs.length} programs, each run on ${onBun ? `Bun ${process.versions.bun}` : `Node ${process.versions.node}`} with the package and without it:\n` +
     `  ${counts.same} the same to the letter\n` +
-    `  ${counts.sightingsOrWarnings} differ only in a monitor listener seeing a held crash twice, or in Node's strict-mode warning\n` +
+    (onBun
+      ? `  ${counts.sightingsOrWarnings} differ only as the README says Bun does\n`
+      : `  ${counts.sightingsOrWarnings} differ only in a monitor listener seeing a held crash twice, or in Node's strict-mode warning\n`) +
     `  ${counts.ranOn} differ only in what the program printed while the report of its crash left\n` +
     `  ${counts.otherwise} differ otherwise`,
 );

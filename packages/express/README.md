@@ -43,7 +43,9 @@ An uncaught exception outside a request is reported too, and the process then en
 would have without the SDK. See
 [`@catch.dev/core`](https://www.npmjs.com/package/@catch.dev/core).
 
-It loads with `import` and with `require()`, on Node 18 or later.
+It loads with `import` and with `require()`, on Node 18 or later and on Bun 1.3, where it
+works as on Node (what differs on Bun is in
+[`@catch.dev/core`'s README](https://www.npmjs.com/package/@catch.dev/core#bun)).
 
 ## License
 

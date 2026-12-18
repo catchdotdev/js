@@ -176,7 +176,9 @@ them, and for a microservice (TCP) by itself and beside an HTTP app. GraphQL and
 gateways are covered by unit tests only.
 
 It loads with `require()` (what `nest new` sets up) and with `import`, on Node 18 or
-later. It needs `@nestjs/core` beside `@nestjs/common`, as every Nest app has.
+later and on Bun 1.3, with Nest's Express or Fastify platform (what differs on Bun is in
+[`@catch.dev/core`'s README](https://www.npmjs.com/package/@catch.dev/core#bun)). It
+needs `@nestjs/core` beside `@nestjs/common`, as every Nest app has.
 
 ## Without the app
 

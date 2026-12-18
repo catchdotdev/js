@@ -1,4 +1,6 @@
+import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,4 +59,22 @@ export async function startSink() {
     url: `http://127.0.0.1:${server.address().port}`,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
+}
+
+/**
+ * Put a package into an app's node_modules as npm would: the files it would
+ * publish, and nothing else. (Linked from its folder in this repository, the
+ * package would bring that folder's own development copy of NestJS with it,
+ * and the app would run with two.)
+ */
+export async function installAsPublished(name, app) {
+  const from = path.join(packages, name);
+  const listed = await run('npm', ['pack', '--dry-run', '--json'], { cwd: from });
+  assert.equal(listed.code, 0, listed.stderr);
+  const to = path.join(app, 'node_modules', '@catch.dev', name);
+  rmSync(to, { recursive: true, force: true });
+  for (const { path: file } of JSON.parse(listed.stdout)[0].files) {
+    mkdirSync(path.dirname(path.join(to, file)), { recursive: true });
+    copyFileSync(path.join(from, file), path.join(to, file));
+  }
 }

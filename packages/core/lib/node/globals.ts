@@ -53,6 +53,12 @@ export const markStarted = () => {
 };
 export const hasStarted = () => started;
 
+// Which runtime this build is running on. Bun runs it as Node does, and says it
+// is Bun in `process.versions.bun`: an issue's page, and an agent reading it,
+// then know what the program ran on.
+const runtime =
+  typeof process !== "undefined" && typeof process.versions?.bun === "string" ? "bun" : "node";
+
 export const getMeta = () => ({
-  runtime: "node",
+  runtime,
 });

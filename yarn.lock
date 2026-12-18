@@ -801,6 +801,7 @@ __metadata:
     "@catch.dev/react": "npm:*"
     "@nestjs/common": "npm:^10.3.3"
     "@nestjs/core": "npm:^10.3.3"
+    "@nestjs/platform-express": "npm:^10.3.3"
     "@nestjs/platform-fastify": "npm:^10.3.3"
     "@types/express": "npm:^4.17.14"
     "@types/node": "npm:^22.10.7"

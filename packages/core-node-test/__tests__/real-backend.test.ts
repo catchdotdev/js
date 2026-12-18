@@ -1,13 +1,13 @@
 import { jest } from '@jest/globals';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// The package in real Node programs, reporting to a real Catch backend. Each
-// case is a process of its own (nothing is mocked), and its events go straight
-// to the backend.
+// The package in real Node and Bun programs, reporting to a real Catch backend.
+// Each case is a process of its own (nothing is mocked), and its events go
+// straight to the backend.
 //
 // Skipped unless the run is given a backend:
 //   CATCH_E2E_ENDPOINT  the API's address, e.g. http://127.0.0.1:4018
@@ -24,6 +24,10 @@ const withBackend = ENDPOINT && KEY && RUN ? describe : describe.skip;
 
 // A process that never ends is stopped after thirty seconds (see `run`).
 jest.setTimeout(60000);
+
+// The Bun cases need Bun. With a backend given they are not skipped without
+// it: their checks would then fail with nothing to say why.
+const bun = spawnSync('bun', ['--version']).status === 0 ? 'bun' : undefined;
 
 withBackend('a Node program, against a real backend', () => {
   const core = pathToFileURL(
@@ -68,15 +72,20 @@ withBackend('a Node program, against a real backend', () => {
   });
 
   /** Run a script in its own process and say how it ended. */
-  function run(script: string, env: Record<string, string> = {}): Promise<Ended> {
+  function run(
+    script: string,
+    env: Record<string, string> = {},
+    runtime: string = process.execPath,
+  ): Promise<Ended> {
     const file = path.join(dir, `case-${Math.random().toString(36).slice(2)}.mjs`);
     writeFileSync(file, script);
     return new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [file], {
+      const child = spawn(runtime, [file], {
         // Not this process's own options: Jest runs with flags of its own.
         env: {
           ...process.env,
           NODE_OPTIONS: '',
+          BUN_OPTIONS: '',
           APP_KEY: KEY,
           APP_BACKEND: ENDPOINT,
           ...env,
@@ -188,5 +197,115 @@ withBackend('a Node program, against a real backend', () => {
     reportedTheCrash(result);
     expect(result.stderr).toContain(`Error: SDK e2e ${id}: set up by the environment`);
     expect(result.code).toBe(1);
+  });
+
+  describe('on Bun', () => {
+    beforeAll(() => {
+      if (!bun) throw new Error('Bun is not installed, and these cases send with it.');
+    });
+
+    // check-event: <run>-bun-logged environment=e2e meta.runtime=bun source=billing meta.invoice=inv-42 userId=- visitorId=-
+    it('reports an error the program caught, and says it ran on Bun', async () => {
+      const id = `${RUN}-bun-logged`;
+      const result = await run(
+        setUp +
+          `try {\n` +
+          `  throw new Error('SDK e2e ${id}: the invoice could not be sent');\n` +
+          `} catch (error) {\n` +
+          `  const handed = await log(error.message, 'billing', undefined, undefined, error, { invoice: 'inv-42' });\n` +
+          `  console.log('handed to the network: ' + handed);\n` +
+          `}\n`,
+        {},
+        bun,
+      );
+
+      expect(result.stdout).toContain('handed to the network: true');
+      expect(answers(result)).toEqual(['the backend answered 200']);
+      expect(result.code).toBe(0);
+      expect(result.stderr).toBe('');
+    });
+
+    // check-event: <run>-bun-crash environment=e2e meta.runtime=bun userId=-
+    it('reports an uncaught exception before Bun ends the process', async () => {
+      const id = `${RUN}-bun-crash`;
+      const result = await run(
+        setUp +
+          `setInterval(() => {}, 60000);\n` +
+          `setTimeout(() => { throw new Error('SDK e2e ${id}: nobody caught this'); }, 10);\n`,
+        {},
+        bun,
+      );
+
+      reportedTheCrash(result);
+      // Bun prints the error its own way ("error: ..."), and ends with exit code 1.
+      expect(result.stderr).toContain(`SDK e2e ${id}: nobody caught this`);
+      expect(result.code).toBe(1);
+    });
+
+    // check-event: <run>-bun-rejection environment=e2e meta.runtime=bun
+    it('reports an unhandled promise rejection before Bun ends the process', async () => {
+      const id = `${RUN}-bun-rejection`;
+      const result = await run(
+        setUp +
+          `setInterval(() => {}, 60000);\n` +
+          `Promise.reject(new Error('SDK e2e ${id}: nobody awaited this'));\n`,
+        {},
+        bun,
+      );
+
+      reportedTheCrash(result);
+      expect(result.stderr).toContain(`SDK e2e ${id}: nobody awaited this`);
+      expect(result.code).toBe(1);
+    });
+
+    // A stack that starts with the message: on Bun, the stack of an error that
+    // failed a top-level await is written out late, and without it.
+    // check-event: <run>-bun-await environment=e2e meta.runtime=bun stack~="^Error: SDK e2e "
+    it('reports a failed top-level await, with its message in its stack', async () => {
+      const id = `${RUN}-bun-await`;
+      const result = await run(
+        setUp +
+          `async function main() {\n` +
+          `  await null;\n` +
+          `  throw new Error('SDK e2e ${id}: the program could not start');\n` +
+          `}\n` +
+          `await main();\n`,
+        {},
+        bun,
+      );
+
+      reportedTheCrash(result);
+      expect(result.stderr).toContain(`SDK e2e ${id}: the program could not start`);
+      expect(result.code).toBe(1);
+    });
+
+    // check-event: <run>-bun-server environment=e2e meta.runtime=bun meta.route=/order source=orders
+    it("reports what Bun.serve's error handler logs", async () => {
+      const id = `${RUN}-bun-server`;
+      const result = await run(
+        setUp +
+          `const server = Bun.serve({\n` +
+          `  port: 0,\n` +
+          `  fetch() {\n` +
+          `    throw new Error('SDK e2e ${id}: the order is missing');\n` +
+          `  },\n` +
+          `  error(error) {\n` +
+          `    log(error.message, 'orders', undefined, undefined, error, { route: '/order' });\n` +
+          `    return new Response('sorry', { status: 500 });\n` +
+          `  },\n` +
+          `});\n` +
+          // Asked with the fetch of its own, not the one that says it sent to the backend.
+          `const answer = await send('http://127.0.0.1:' + server.port + '/order');\n` +
+          `console.log('the server answered ' + answer.status);\n` +
+          `server.stop(true);\n`,
+        {},
+        bun,
+      );
+
+      expect(result.stdout).toContain('the server answered 500');
+      // The program ended once the report had been answered.
+      expect(answers(result)).toEqual(['the backend answered 200']);
+      expect(result.code).toBe(0);
+    });
   });
 });

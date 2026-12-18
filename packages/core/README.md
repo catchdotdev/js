@@ -30,8 +30,8 @@ init('YOUR_ACCESS_KEY', '1.4.2', 'production');
 Bundlers pick the browser build on their own. To name one, import
 `@catch.dev/core/browser` or `@catch.dev/core/node`.
 
-It loads with `import` and with `require()`, on Node 18 or later, and comes with its
-types.
+It loads with `import` and with `require()`, on Node 18 or later and on [Bun](#bun), and
+comes with its types.
 
 ## Reporting by hand
 
@@ -203,8 +203,7 @@ What does differ from a process without the SDK:
   with `prependOnceListener` after `init()` has left the list by the time the SDK is
   asked, and the line Next prints for an empty list is printed although yours ran.
 
-Bun deals with these errors in its own way, and this package is tested on it only in
-passing. What the SDK does there:
+Bun ([below](#bun)) deals with rejections in its own way. What the SDK does there:
 
 - **Left to itself** (no `--unhandled-rejections`), Bun ends a process over an
   unhandled rejection without raising an exception first. So the SDK listens for
@@ -217,6 +216,15 @@ passing. What the SDK does there:
   pass the rejection on). Bun never says that a listener has been removed, so one
   put in front and later taken away with `off()` is noticed one rejection late:
   that rejection is reported, and the process does not end over it.
+
+  Bun 1.3 deals with a rejection made in the program's last callback (an
+  `async main()` that fails as a script ends) only after it has emitted
+  `beforeExit`, and then ends the process at once. The SDK has Bun deal with it as
+  `beforeExit` is emitted, while the report can still leave: the process ends a
+  moment later, with exit code 1 and the error printed as before, and your
+  listener for `beforeExit` is called a second time. When your app listens for
+  `unhandledRejection` itself, the SDK leaves such a rejection to Bun, and it is
+  not reported.
 - **Started with `--unhandled-rejections`** (on the command line or in `BUN_OPTIONS`;
   Bun does not read `NODE_OPTIONS`), Bun raises, warns or ends the process as Node
   does in that mode, and the SDK does what it does on Node, with these differences:
@@ -243,18 +251,88 @@ passing. What the SDK does there:
     raising it, also when nothing listens for `uncaughtException`. Node ends the
     process first in that case; Bun ends it once your listener has run, and the
     report may not have left by then. If your listener throws the rejection again,
-    it is reported once, whatever it was rejected with.
+    it is reported once, whatever it was rejected with. When the same turn of the
+    event loop also threw an exception, Bun ends the process over the two without
+    telling your listener. With the SDK, which holds the exception while it is
+    reported, your listener is told, and one that ends the process with a code of
+    its own ends it with that code.
+  - With `throw` and `strict`, Bun raises a rejection made in the program's last
+    callback once the event loop is done, and tells no listener of it, yours
+    included (Bun 1.3). It is printed, the exit code is 1, and it is not reported.
 
-What Bun prints can differ from what it prints without the SDK: above an error it
-shows where the SDK handed it back and not your own frames, and of several rejections
-in one turn it prints one, which need not be the first. And if the program calls `process.exit(0)` while a report
-is on its way, the exit code stays 0 there.
+What Bun prints, and tells your listeners, with the SDK is what it does without it, with
+these differences:
+
+- An error is shown where it was made, where Bun showed where it was thrown. Bun does
+  that for an error whose stack nothing has read, and the SDK reads it, to report it.
+  Mostly the column of the first frame, and the caret under the line of source, are a
+  few characters off; an error that a listener of yours throws again is shown with the
+  frames of where it was made. The frame of an anonymous function is written without
+  `<anonymous>`, and the frames of Bun's own code (`native:`) are shown.
+- A thrown value that is not an error (a string, a number, an object) is printed again
+  under Bun's `error` line, where Bun showed the line it was thrown from: an error
+  carries where it was made, and other values carry nothing.
+- Where Bun prints a warning about a rejection (`warn`, `warn-with-error-code`,
+  `strict`), the warning about a rejection made in the same turn as a crash comes before
+  the crash's error instead of after it. With `strict`, it is printed also where Bun,
+  without the SDK, ends the process over an exception of that turn before it warns.
+- With `--unhandled-rejections=throw`, Bun prints an error that it raises from a
+  rejection twice. With the SDK it prints it once.
+- A listener for `uncaughtExceptionMonitor` is told of a crash twice, as on Node. A
+  rejection that Bun raised as an exception (with `throw` or `strict`, and a program
+  that fails as it starts) is called an `uncaughtException` the second time.
+- Bun runs the rest of the turn of the event loop a crash came in before it ends the
+  process, and so does the SDK: every crash of that turn is printed and reported, and a
+  `process.exit()` there ends the process with its code (with exit code 1 if it gives
+  none), before the report has left. If the program ends itself later, while a report
+  is on its way (`process.exit(0)` in a shutdown handler), the SDK prints the error, and
+  the exit code is 1, as the crash would have made it. Where something began to listen
+  for `exit` after the crash, Bun ends the process with the code the program gave.
 
 ## Settings in Node.js
 
 `CATCH_API_KEY`, `CATCH_VERSION`, `CATCH_ENVIRONMENT` and `CATCH_BASE_URL` are used for
 whatever `init()` was not given. They are read when an event is sent, so it does not
 matter whether your `.env` file is loaded before or after the import.
+
+## Bun
+
+Bun runs the Node.js build. `init()`, `log()`, the settings, delivery and crashes work as
+described above, and each event says it came from Bun: its `runtime` is `bun`, where
+Node's is `node`. The package is tested on Bun 1.3 with real Bun programs, each run beside
+the same program on Node, or on Bun without the SDK.
+
+- **`Bun.serve`** answers an error thrown in a request with a 500 of its own, prints it,
+  and goes on serving. Nothing else in the process is told of it, so the SDK reports
+  nothing. Report it from the server's `error` handler:
+
+  ```ts
+  Bun.serve({
+    fetch(request) {
+      // ...
+    },
+    error(error) {
+      log(error.message, 'server', undefined, undefined, error);
+      return new Response('Something went wrong', { status: 500 });
+    },
+  });
+  ```
+
+  A rejection that nobody awaited in a request is reported, and Bun goes on serving.
+  Servers built on `node:http`, Express among them, work as they do on Node, and so
+  does `@catch.dev/nest` on Nest's Express and Fastify platforms.
+- **A `.env` file** in the folder the program starts in is read by Bun itself, so the
+  settings can be there. A variable that is already set wins over the file, also when it
+  is set to nothing.
+- **An error that an async function makes after an `await`** and returns without throwing
+  it has no stack on Bun 1.3, and its event has none either. Throw it and catch it, or
+  log it in the function that makes it.
+- **`bun build`** bundles the Node.js build for `--target=bun` and `--target=node`, and a
+  program made into one file with `--compile` reports as Bun.
+- **Once Bun has emitted `beforeExit`**, it ends the process over an uncaught exception
+  at once and tells no listener, yours included (Bun 1.3). An exception thrown in work
+  that a `beforeExit` listener started is printed, and not reported. A rejection there
+  is reported.
 
 ## The access key
 
