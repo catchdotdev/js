@@ -138,7 +138,8 @@ trace unless your code passes one:
   self.onmessage = ({ data }) => {
     try {
       run(data.task);
-    } catch (caught) {
+    } catch (error) {
+      const caught = error instanceof Error ? error : new Error(String(error));
       log(caught.message, 'worker', undefined, undefined, caught, {
         traceparent: data.traceparent,
       });
