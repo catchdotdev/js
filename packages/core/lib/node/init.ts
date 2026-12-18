@@ -830,7 +830,26 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // program that ends itself there still owes the crash, as on Node (named
       // in the README). Unless the app has handled the rejections there:
       // nothing is owed then, and of some, only what it has not handled.
-      if (dropped || (telling && turn && sameTurn === turn)) return;
+      if (dropped) {
+        // A worker thread that the app ends from what its listeners queued (an
+        // async one's code after an `await`) runs the microtasks still queued
+        // then, and no other callback: not the turn in which this package
+        // decides whether they handled the rejection (see reportAtEnd). So it
+        // decides now, while a report can still leave (the worker waits for
+        // it). By now Bun has said which were handled before that code ran,
+        // but not one handled in the same run that ends the worker: that one
+        // is reported. Not while Bun is still telling the listeners: a worker
+        // ended from one of them directly still runs that turn.
+        if (!telling) {
+          try {
+            decide();
+          } catch {
+            // Then it is not reported.
+          }
+        }
+        return;
+      }
+      if (telling && turn && sameTurn === turn) return;
       const left = owed();
       if (left.length === 0) return;
       // In a worker thread, Node prints nothing of a crash: it ends the worker

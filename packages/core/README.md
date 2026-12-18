@@ -252,7 +252,9 @@ Bun ([below](#bun)) deals with rejections in its own way. What the SDK does ther
   over the work it started, or a `.catch` it adds), the process goes on, as it does
   without the SDK, and ends with your code; the rejection is not reported. The same
   holds where it handles the rejection after an `await`, which without the SDK lets it
-  pass only in a program that has used `process.nextTick`. Bun decides once it has told
+  pass only in a program that has used `process.nextTick`, but not where the code that
+  handles it there also ends the process: Bun says that the rejection was handled only
+  once that code has run, and it counts as not handled. Bun decides once it has told
   those listeners, and so does the SDK: a rejection handled only later, in a
   `setImmediate` or a timer that your listener started, ends the process with exit code
   1. Of several such rejections, the ones it leaves unhandled are reported, and printed
@@ -265,9 +267,10 @@ Bun ([below](#bun)) deals with rejections in its own way. What the SDK does ther
   a rejection: the worker ends with exit code 0, and its parent hears nothing. The SDK
   reports it, and the worker ends as it does without the SDK (at most 2 seconds later,
   where the report gets no answer), but for its listeners for `beforeExit`: Bun tells
-  them again once the report has left, runs what they do after an `await` while it
-  leaves, and ends a worker that one of them ends from there only once the SDK has
-  stopped waiting for the report, after 2 seconds.
+  them again once the SDK is done with the rejection, and runs what they do after an
+  `await` meanwhile. A worker that one of them ends, there or after an `await`, ends
+  with the code it is given 2 seconds after the rejection, or at once where the
+  listener handled the rejection before that `await`.
 - **Started with `--unhandled-rejections`** (on the command line or in `BUN_OPTIONS`;
   Bun does not read `NODE_OPTIONS`), Bun raises, warns or ends the process as Node
   does in that mode, and the SDK does what it does on Node, with these differences:

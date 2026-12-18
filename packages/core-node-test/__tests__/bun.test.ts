@@ -1608,6 +1608,49 @@ onBun('the Node build on Bun', () => {
       expect(result.ms).toBeLessThan(6000);
     });
 
+    it("reports a rejection made in a worker thread's last callback where the app's own listener for beforeExit ends the worker, unless Bun has said by then that it was handled", async () => {
+      // Bun, left to itself, never runs a listener's code after its `await`
+      // (named in the README): it ends the worker with exit code 0 once it has
+      // told the listener. With the package that code runs, and a worker ended
+      // there runs microtasks and nothing else: the package decides as it is
+      // ended. Bun has said by then that the rejection was handled before the
+      // `await` (not reported, and the worker ends at once), but not where it
+      // was handled in the code that ends the worker: that one is reported. A
+      // worker ended from the listener itself still runs the turn in which the
+      // package decides once it has been told. A worker whose rejection is
+      // reported ends with the listener's code once the package has stopped
+      // waiting for the report, after 2 seconds.
+      const worker = (code: string) =>
+        `import { Worker } from 'node:worker_threads';\n` +
+        `const worker = new Worker(${JSON.stringify(code)}, { eval: true });\n` +
+        `worker.on('error', (error) => console.log('the parent heard: ' + error.message));\n` +
+        `worker.on('exit', (code) => console.log('the worker ended with ' + code));\n`;
+      for (const [handles, reported, plainCode, atOnce] of [
+        [`await null; process.exit(5);`, true, 0, false],
+        [`failing.catch(() => {}); await null; process.exit(5);`, false, 0, true],
+        [`await null; failing.catch(() => {}); process.exit(5);`, true, 0, false],
+        [`process.exit(5);`, true, 5, false],
+        [`failing.catch(() => {}); process.exit(5);`, false, 5, false],
+      ] as const) {
+        received = [];
+        const body =
+          `let failing;\n` +
+          `process.on('beforeExit', async () => { console.log('out of work'); ${handles} });\n` +
+          `async function main() {\n  await new Promise((resolve) => setTimeout(resolve, 10));\n  throw new Error('the job failed');\n}\n` +
+          `failing = main();\n`;
+        const result = await run(worker(setUp() + body));
+        const plain = await run(worker(body));
+
+        expect(plain.stdout).toBe(`out of work\nthe worker ended with ${plainCode}\n`);
+        expect(result.stdout).toBe('out of work\nout of work\nthe worker ended with 5\n');
+        expect(result.stderr).toBe(plain.stderr);
+        expect(result.code).toBe(0);
+        expect(messages()).toEqual(reported ? ['the job failed'] : []);
+        if (reported) expect(result.ms).toBeGreaterThanOrEqual(1900);
+        expect(result.ms).toBeLessThan(atOnce ? 1500 : 6000);
+      }
+    });
+
     it('keeps to 120 events a minute, and still reports the crash that ends the program', async () => {
       const result = await run(
         setUp() +
