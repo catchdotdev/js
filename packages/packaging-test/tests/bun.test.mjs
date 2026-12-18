@@ -187,7 +187,7 @@ for (const platform of ['express', 'fastify']) {
       }
     }
 
-    const [onNode, ...onBun] = seen;
+    const [onNode] = seen;
     assert.deepEqual(onNode.answers, [
       '404 {"message":"No such invoice","error":"Not Found","statusCode":404}',
       '500 {"statusCode":500,"message":"Internal server error"}',
