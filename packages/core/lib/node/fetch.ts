@@ -49,11 +49,13 @@ export function stopWaiting(): void {
  * init.ts): every request of this package's that is on its way is given up on
  * (see stopWaiting), and none is started from then on. Bun 1.3 does not end
  * such a worker while a request is open where it was told to end once it had
- * run out of work, and runs none of its timers then: the one here that gives
- * a request up after ten seconds included (see signalFor for what still ends
- * it). Once the request is answered, it tells the listeners for 'beforeExit'
- * again: one that logged and then ended the worker was told 121 times, and its
- * line sent 120 times. A request that has left by then still arrives.
+ * run out of work, and runs none of its timers then (see signalFor for what
+ * still ends a request). Once the request is answered, it tells the listeners
+ * for 'beforeExit' again, and again for as long as they start work: one that
+ * logged and then ended the worker was told 121 times, and its line sent 120
+ * times; one that awaited a flush and then ended it, after a crash whose
+ * report was on its way, was told again and again. So the report of a crash is
+ * given up too. A request that has left by then still arrives.
  */
 export function programEnds(): void {
   ended = true;
@@ -62,8 +64,9 @@ export function programEnds(): void {
 
 /**
  * What a request is sent with: on Bun, a signal that also ends it after ten
- * seconds by itself, without the timer above. Where a worker thread's parent
- * ends it with terminate() once it has run out of work, Bun 1.3 runs none of
+ * seconds by itself, in place of a timer of this package's (see post). Where
+ * a worker thread's parent ends it with terminate() once it has run out of
+ * work, or where it ends itself then (see programEnds), Bun 1.3 runs none of
  * the worker's timers from then on, and does not end it while a request is
  * open: a report that never got an answer kept such a worker, and its parent
  * waiting for it, going for good. Bun's own AbortSignal.timeout still ends a
@@ -107,16 +110,24 @@ export async function post(url: string, body: unknown): Promise<Answer> {
 
   const controller = new AbortController();
   onTheirWay.add(controller);
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  // The timer itself does not keep a finished program open. The request does,
-  // until it is answered or given up on here: ten seconds at most.
-  (timer as { unref?: () => void }).unref?.();
+  const signal = signalFor(controller);
+  // Given up after ten seconds without an answer: by Bun's own timer where
+  // there is one (see signalFor), and otherwise by one of this package's. Not
+  // both: Bun numbers the timers that a program makes in one sequence, and the
+  // Node build tells from that whether the app started any (see init.ts).
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (signal === controller.signal) {
+    timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    // The timer itself does not keep a finished program open. The request
+    // does, until it is answered or given up on here: ten seconds at most.
+    (timer as { unref?: () => void }).unref?.();
+  }
   try {
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: signalFor(controller),
+      signal,
     });
     return {
       status: response.status,
@@ -126,7 +137,7 @@ export async function post(url: string, body: unknown): Promise<Answer> {
     if (givenUp.has(controller)) throw new GivenUp("given up on");
     throw error;
   } finally {
-    clearTimeout(timer);
+    if (timer !== undefined) clearTimeout(timer);
     onTheirWay.delete(controller);
   }
 }

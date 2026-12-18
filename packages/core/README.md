@@ -238,42 +238,49 @@ Bun ([below](#bun)) deals with rejections in its own way. What the SDK does ther
   itself, runs that code only in a program that has used `process.nextTick`,
   directly or through a module that does, such as `node:http`. There, a listener
   that ends the process ends it with its own code, and the error is not printed.)
-  Your listener is told once, as without the SDK. Where it starts work, such as a
-  timer, Bun runs only what is due at once (`setImmediate`, a timer of 0 ms) and tells
-  your listener again; with the SDK all of that work runs to its end, watched as any
-  other, and your listener is told again only if the work outlasts the report. The
-  process then ends with exit code 1, also where that work ends it with a code of its
-  own (`process.exit(0)`; a listener for `exit` that the work adds first is told that
-  code), and at most 2 seconds after the crash where that work would keep it going (a
-  server, an interval). A report that gets no answer is given up after 2 seconds too, and
-  is not sent again. A listener for `exit` is told 1, as on Node, where Bun tells it 0 or
-  the code your app set. The SDK ends the process with the `process.exit` there was when
-  `init()` ran, so one that a test runner puts in its place later does not keep it
-  going. If your listener for `beforeExit` handles the rejection (`Promise.allSettled`
-  over the work it started, or a `.catch` it adds), the process goes on, as it does
-  without the SDK, and ends with your code; the rejection is not reported. The same
-  holds where it handles the rejection after an `await`, which without the SDK lets it
-  pass only in a program that has used `process.nextTick`, but not where the code that
-  handles it there also ends the process: Bun says that the rejection was handled only
-  once that code has run, and it counts as not handled. Bun decides once it has told
-  those listeners, and so does the SDK: a rejection handled only later, in a
-  `setImmediate` or a timer that your listener started, ends the process with exit code
-  1. Of several such rejections, the ones it leaves unhandled are reported, and printed
-  or handed to a listener for `unhandledRejection` that it adds, as without the SDK.
-  When your app listens for `unhandledRejection` itself, the SDK leaves such a rejection
-  to Bun, and it is not reported. Once Bun has emitted `beforeExit`, it tells no listener
-  of an exception, yours included: one thrown in your listener for `beforeExit`, or in
-  work it started, is printed and ends the process with exit code 1, and is not reported
-  (Bun 1.3). A rejection there is reported. In a worker thread Bun does nothing with such
-  a rejection: the worker ends with exit code 0, and its parent hears nothing. The SDK
+  Your listener is told once, as without the SDK. Where it starts work, such as a timer,
+  Bun runs only what is due at once (`setImmediate`, a timer of 0 ms) and tells your
+  listener again; with the SDK all of that work runs to its end, watched as any other,
+  and your listener is then told again. The SDK sees that your listener started work by
+  the timers and immediates it makes (`setTimeout`, `setImmediate`, `Bun.sleep()`): work
+  that makes none, such as a file read or a request, counts only while it outlasts the
+  report, and a timer that it unrefs (`unref()`) counts too, though without the SDK Bun
+  runs such a timer only while something else is running. The process then ends with
+  exit code 1, also where that work ends it with a code of its own (`process.exit(0)`; a
+  listener for `exit` that the work adds first is told that code), and at most 2 seconds
+  after the crash where that work would keep it going (a server, an interval). A report
+  that gets no answer is given up after 2 seconds too, and is not sent again. A listener
+  for `exit` is told 1, as on Node, where Bun tells it 0 or the code your app set. The
+  SDK ends the process with the `process.exit` there was when `init()` ran, so one that
+  a test runner puts in its place later does not keep it going. If your listener for
+  `beforeExit` handles the rejection (`Promise.allSettled` over the work it started, or
+  a `.catch` it adds), the process goes on, as it does without the SDK, and ends with
+  your code; the rejection is not reported. Where your listener then works in steps, one
+  each time it is told, a step that makes no timer or immediate and is done within a few
+  milliseconds (reading a file, `fs.stat`, `zlib.gzip`) is the last that runs: the SDK
+  ends the process before your listener is told again. The same holds where it handles
+  the rejection after an `await`, which without the SDK lets it pass only in a program
+  that has used `process.nextTick`, but not where the code that handles it there also
+  ends the process: Bun says that the rejection was handled only once that code has run,
+  and it counts as not handled. Bun decides once it has told those listeners, and so
+  does the SDK: a rejection handled only later, in a `setImmediate` or a timer that your
+  listener started, ends the process with exit code 1. Of several such rejections, the
+  ones it leaves unhandled are reported, and printed or handed to a listener for
+  `unhandledRejection` that it adds, as without the SDK. When your app listens for
+  `unhandledRejection` itself, the SDK leaves such a rejection to Bun, and it is not
+  reported. Once Bun has emitted `beforeExit`, it tells no listener of an exception,
+  yours included: one thrown in your listener for `beforeExit`, or in work it started,
+  is printed and ends the process with exit code 1, and is not reported (Bun 1.3). A
+  rejection there is reported. In a worker thread Bun does nothing with such a
+  rejection: the worker ends with exit code 0, and its parent hears nothing. The SDK
   reports it, and the worker ends as it does without the SDK, at most 2 seconds later
   where the report gets no answer (see [below](#bun) for a worker that its parent ends
   with `terminate()` meanwhile). While your app listens for `beforeExit` in a worker,
   the SDK leaves such a rejection to Bun: where your listener starts work, Bun tells the
   worker's parent of it (its `Worker` emits `error`) and ends the worker, and the SDK
-  reports it; where your listener starts none, Bun drops it, and it is not reported.
-  Bun never says that a listener has gone, so once yours have (taken away with `off()`,
-  or added with `once()` and told), the SDK does not take their place again.
+  reports it; where your listener starts none, Bun drops it, and it is not reported. Bun
+  never says that a listener has gone, so once yours have (taken away with `off()`, or
+  added with `once()` and told), the SDK does not take their place again.
 - **Started with `--unhandled-rejections`** (on the command line or in `BUN_OPTIONS`;
   Bun does not read `NODE_OPTIONS`), Bun raises, warns or ends the process as Node
   does in that mode, and the SDK does what it does on Node, with these differences:
@@ -348,11 +355,14 @@ these differences:
   is on its way (`process.exit(0)` in a shutdown handler), the SDK prints the error, and
   the exit code is 1, as the crash would have made it, also where something began to
   listen for `exit` after the crash (it is told the code the program gave).
-- In a worker thread, Bun ends the worker as soon as a crash is printed, with exit code 1,
-  and tells its parent, whose `Worker` emits `error`. With the SDK, the worker runs on
-  while the report leaves. If it ends itself in that time, in the crash's turn or later,
-  it ends with exit code 1, and the error is printed and reported, but its parent hears
-  only the exit code, not the error.
+- In a worker thread, Bun ends the worker at a crash and tells its parent, whose
+  `Worker` emits `error`; the worker's exit code is 1 after an exception, and 0 after a
+  rejection. With the SDK, the worker runs on while the report leaves. If it ends itself
+  in that time, in the crash's turn or later, it ends at once with exit code 1, and the
+  error is printed; its listeners for `exit` are told the code it gave, and its parent
+  hears only the exit code, not the error. The report
+  arrives if it had left by then, which it seldom has where the worker ends itself in
+  the crash's turn or within a few milliseconds of it.
 - Where that turn ends is not quite where Bun ends it. Left to itself, Bun also runs a
   little of what comes straight after: after a rejection, the timers then due, and after
   an exception, what the turn's `setImmediate` callbacks queue. A program that ends
@@ -418,14 +428,21 @@ the same program on Node, or on Bun without the SDK.
   at once and tells no listener, yours included (Bun 1.3). An exception thrown in work
   that a `beforeExit` listener started is printed, and not reported. A rejection there
   is reported.
-- **A worker thread that ends itself** with `process.exit()` ends at once, as on Node:
-  what it logged that has not left by then is not sent, and nothing is sent from then
-  on. (Bun 1.3, left to itself, does not end a worker that ends itself from a listener
-  for `beforeExit` while a request is open, and tells that listener again once the
-  request is answered: the SDK gives up its own requests as the worker ends.) Where your
-  listener for `beforeExit` logs and then ends the worker in the same callback, Bun tells
-  it once more before the worker ends, as it does any such listener that starts work and
-  then ends the worker.
+- **A worker thread that ends itself** with `process.exit()` ends at once, as on Node,
+  whichever `process.exit` it calls, also one that your app or a library took before
+  `init()` ran (`import { exit } from 'node:process'`, `const { exit } = process`): what
+  it logged that has not left by then is not sent, and nothing is sent from then on.
+  The report of a crash that has not been answered is given up too. (Bun 1.3, left to
+  itself, does not end a worker that ends itself from a listener for `beforeExit`, or
+  from work that listener started, while a request is open: it waits for the answer and
+  then tells that listener again, and again each time it ends the worker, your app's
+  own requests included. The SDK gives up its own requests as the worker ends.) Where
+  your listener for `beforeExit` logs and then ends the worker in the same callback, Bun
+  tells it once more before the worker ends, as it does any such listener that starts
+  work and then ends the worker. A `process.exit` that does not end the worker, such as
+  one that a test runner puts in place, changes nothing: what the worker logs after it
+  is sent. A copy of version 1.0.5 of the SDK in the same worker, which a library may
+  bring with it, still keeps the worker going while a request of that copy's is open.
 - **A worker thread that its parent ends with `terminate()`** once the worker has run out
   of work (while your listener for `beforeExit` runs, or while the SDK reports a rejection
   made in the worker's last callback) ends once what the SDK is sending is answered, and

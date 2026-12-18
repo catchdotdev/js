@@ -964,6 +964,37 @@ onBun('the Node build on Bun', () => {
       expect(result.stderr).toContain('error: the job failed');
     });
 
+    it("tells the app's own listener for beforeExit once where what it does as it is told has the package work, as Bun does", async () => {
+      // A line the listener logs, or a crash of its own: what the package
+      // does for them is no work of the app's, and Bun, left to itself, does
+      // not tell the listener again over it. (The package tells whether the
+      // listener started work from the timers made while it was told, and
+      // took its own for the app's: it told the listener twice, and sent its
+      // line twice.)
+      const fails =
+        `async function main() {\n` +
+        `  await new Promise((resolve) => setTimeout(resolve, 10));\n` +
+        `  throw new Error('the job failed');\n` +
+        `}\n` +
+        `main();\n`;
+      for (const [listener, sent] of [
+        [`() => { console.log('out of work'); log('the program is ending'); }`, ['the job failed', 'the program is ending']],
+        [`async () => { console.log('out of work'); await null; throw new Error('the cleanup failed'); }`, ['the cleanup failed', 'the job failed']],
+        [`() => { console.log('out of work'); Promise.reject(new Error('the cleanup failed')); }`, ['the cleanup failed', 'the job failed']],
+      ] as const) {
+        received = [];
+        const script = setUp() + `process.on('beforeExit', ${listener});\n` + fails;
+        const result = await run(script);
+        const plain = await run(without(script).replace(` log('the program is ending');`, ''));
+
+        expect(plain.code).toBe(1);
+        expect(plain.stdout).toBe('out of work\n');
+        expect(result.stdout).toBe(plain.stdout);
+        expect(result.code).toBe(1);
+        expect(messages().sort()).toEqual(sent);
+      }
+    });
+
     it("lets a rejection made in the program's last callback pass when the app's own listener for beforeExit handles it, as Bun does", async () => {
       // Bun, left to itself, finds such a rejection handled by the time it
       // deals with it: no crash, so the program ends with exit code 0 and
@@ -1609,14 +1640,15 @@ onBun('the Node build on Bun', () => {
 
     it('reports a crash in a worker thread that ends itself while the report leaves, which then ends with exit code 1, as Bun ends it without the package', async () => {
       // Bun, left to itself, ends the worker at once, with exit code 1, and
-      // tells its parent. With the package the worker runs on while the
-      // report leaves. If it ends itself then, later or in the crash's own
-      // turn, it ends with exit code 1, and the error is printed. (Its parent
-      // hears no 'error', and Bun tells a worker's listeners for 'exit' only
-      // now and then: see the README.)
+      // tells its parent; the worker's own listener for 'exit' is told 1.
+      // With the package the worker runs on while the report leaves. If it
+      // ends itself then, later or in the crash's own turn, it ends with exit
+      // code 1, and the error is printed. Its listener for 'exit' is told the
+      // code it gave, as in the main thread, and its parent hears no 'error'.
       answer.afterMs = 1500;
       for (const ends of [`setTimeout(() => process.exit(0), 300);\n`, `setTimeout(() => process.exit(5), 10);\n`]) {
         const body =
+          `process.on('exit', (code) => console.log('the worker was told ' + code));\n` +
           `setInterval(() => {}, 60000);\n` +
           `setTimeout(() => { throw new Error('the worker failed'); }, 10);\n` +
           ends;
@@ -1629,8 +1661,8 @@ onBun('the Node build on Bun', () => {
         const result = await run(worker(setUp() + body));
         const plain = await run(worker(body));
 
-        expect(plain.stdout).toBe('the parent heard: the worker failed\nthe worker ended with 1\n');
-        expect(result.stdout).toBe('the worker ended with 1\n');
+        expect(plain.stdout).toBe('the worker was told 1\nthe parent heard: the worker failed\nthe worker ended with 1\n');
+        expect(result.stdout).toBe(`the worker was told ${ends.includes('300') ? 0 : 5}\nthe worker ended with 1\n`);
         expect(result.stderr).toContain('error: the worker failed');
         expect(result.code).toBe(0);
         if (ends.includes('300')) expect(messages()).toEqual(['the worker failed']);
@@ -1853,6 +1885,151 @@ onBun('the Node build on Bun', () => {
           await new Promise((resolve) => setTimeout(resolve, 300));
           if (told === 1) expect(messages()).toEqual(['the worker is done']);
           else expect(messages().length).toBeLessThanOrEqual(1);
+        }
+      }
+    });
+
+    it("ends a worker thread at once where the app's own listener for beforeExit logs and then ends it with a process.exit taken before the package was set up", async () => {
+      // An app, or a library it loads, may hold process.exit from before
+      // init(): imported from 'node:process', taken out of process, or bound
+      // to it. Bun ends a worker through process.reallyExit whichever is
+      // called, and that is where the package learns that the worker is
+      // ending. (A process.exit of the package's own was passed by: the
+      // listener was told again each time its line was answered, and the
+      // worker never ended where the server never answered.)
+      for (const never of [false, true]) {
+        for (const held of [
+          `import { exit } from 'node:process';\n`,
+          `const { exit } = process;\n`,
+          `const exit = process.exit.bind(process);\n`,
+        ]) {
+          received = [];
+          answer.never = never;
+          const body =
+            `let told = 0;\n` +
+            `process.on('beforeExit', () => {\n` +
+            `  told++;\n` +
+            `  console.log('out of work');\n` +
+            `  if (told > 3) return;\n` +
+            `  log('the worker is done');\n` +
+            `  exit(5);\n` +
+            `});\n` +
+            `setTimeout(() => {}, 10);\n`;
+          // In front of the package's import and init(): imports are taken
+          // first, and the rest runs in order.
+          const result = await run(inAWorker(held + setUp() + body));
+          const plain = await run(inAWorker(`${held}const log = () => {};\n${body}`));
+          answer.never = false;
+
+          expect(plain.stdout).toBe('out of work\nthe worker ended with 5\n');
+          // Told once more, as where process.exit is called (see above).
+          expect(result.stdout).toBe('out of work\nout of work\nthe worker ended with 5\n');
+          expect(result.code).toBe(0);
+          expect(result.ms).toBeLessThan(1500);
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          expect(messages().length).toBeLessThanOrEqual(1);
+        }
+      }
+    });
+
+    it("goes on sending from a worker thread whose process.exit, put in place before the package was set up, does not end it, as a test runner's does not", async () => {
+      // A test runner puts in place a process.exit that throws, or does
+      // nothing, so that a test that calls it does not end the run. The
+      // worker goes on, and so does what it logs, and what crashes after.
+      // (The package took such a call for the end of the worker, and sent
+      // nothing more from it.)
+      for (const stub of [
+        `process.exit = (code) => { throw new Error('process.exit was called with ' + code); };\n`,
+        `process.exit = () => {};\n`,
+      ]) {
+        received = [];
+        const body =
+          `try { process.exit(1); } catch (error) { console.log('caught: ' + error.message); }\n` +
+          `setTimeout(() => log('logged after the exit'), 50);\n` +
+          `setTimeout(() => { throw new Error('crashed after the exit'); }, 300);\n`;
+        const result = await run(inAWorker(stub + setUp() + body));
+        const plain = await run(inAWorker(`${stub}const log = () => {};\n${body}`));
+
+        expect(plain.stdout).toMatch(/the parent heard: crashed after the exit\nthe worker ended with 1\n$/);
+        expect(result.stdout).toBe(plain.stdout);
+        expect(result.code).toBe(0);
+        expect(messages()).toEqual(['logged after the exit', 'crashed after the exit']);
+      }
+    });
+
+    it('ends a worker thread at once where a second copy of the package logs as it ends, whether or not the server answers', async () => {
+      // Each copy of the package gives up its own requests as the worker
+      // ends itself (see above).
+      const copy = path.join(dir, 'worker-copy');
+      cpSync(dist, path.join(copy, 'dist'), { recursive: true });
+      const second = pathToFileURL(path.join(copy, 'dist/node/index.js')).href;
+      const listen =
+        `let told = 0;\n` +
+        `process.on('beforeExit', () => {\n` +
+        `  told++;\n` +
+        `  console.log('out of work');\n` +
+        `  if (told > 3) return;\n` +
+        `  other.log('the worker is done');\n` +
+        `  process.exit(5);\n` +
+        `});\n` +
+        `setTimeout(() => {}, 10);\n`;
+      for (const never of [false, true]) {
+        received = [];
+        answer.never = never;
+        const result = await run(
+          inAWorker(
+            setUp() +
+              `const other = await import(${JSON.stringify(second)});\n` +
+              `other.init('another-key', '1.0.0', 'test', '${sinkUrl()}');\n` +
+              listen,
+          ),
+        );
+        const plain = await run(inAWorker(`const other = { log: () => {} };\n${listen}`));
+        answer.never = false;
+
+        expect(plain.stdout).toBe('out of work\nthe worker ended with 5\n');
+        expect(result.stdout).toBe('out of work\nout of work\nthe worker ended with 5\n');
+        expect(result.code).toBe(0);
+        expect(result.ms).toBeLessThan(1500);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(messages().length).toBeLessThanOrEqual(1);
+      }
+    });
+
+    it("ends a worker thread at once where the app's own listener for beforeExit ends it while the report of a rejection made in its last callback is on its way, and prints the rejection", async () => {
+      // Bun, left to itself, ends the worker over the rejection once that
+      // listener has started work, and tells its parent. With the package the
+      // worker runs on while the report leaves, and here the listener ends it
+      // first. Bun 1.3 does not end a worker that ends itself there while a
+      // request is open: it waits for the answer, and then tells the
+      // listener again, and again each time it ends the worker (without the
+      // package too, where the request is the app's). So the report is given
+      // up, unless it has been answered (named in the README), and the worker
+      // ends at once, with exit code 1 and the rejection printed, as where it
+      // ends itself while any crash is reported.
+      for (const never of [false, true]) {
+        for (const ends of [
+          `await new Promise((resolve) => setImmediate(resolve)); process.exit(0);`,
+          `setImmediate(() => process.exit(0));`,
+        ]) {
+          received = [];
+          answer.afterMs = 300;
+          answer.never = never;
+          const body =
+            `let told = 0;\n` +
+            `process.on('beforeExit', async () => { if (++told > 30) return; console.log('out of work'); ${ends} });\n` +
+            `async function main() {\n  await new Promise((resolve) => setTimeout(resolve, 10));\n  throw new Error('the job failed');\n}\n` +
+            `main();\n`;
+          const result = await run(inAWorker(setUp() + body));
+          const plain = await run(inAWorker(body));
+          answer.never = false;
+
+          expect(plain.stdout).toBe('out of work\nthe parent heard: the job failed\nthe worker ended with 0\n');
+          expect(result.stdout).toBe('out of work\nthe worker ended with 1\n');
+          expect(result.stderr.match(/error: the job failed/g)).toHaveLength(1);
+          expect(result.code).toBe(0);
+          expect(result.ms).toBeLessThan(1500);
+          expect(received.length).toBeLessThanOrEqual(1);
         }
       }
     });
