@@ -79,14 +79,29 @@ trace on the same page, so a report names it too.
 
 On the server, the header comes in with the request:
 
-- The Express, NestJS and Next.js packages report an error with the trace of the request
-  it happened in. Elsewhere, give `log` the request's header in `meta`, as `traceparent`.
-  The event then carries the trace and the caller's span, and the header itself is not
-  sent:
+- The Express package, and the NestJS package for HTTP requests, report an error with the
+  trace of the request it happened in.
+- With Next.js, your own code reports the error. The `onRequestError` hook and the route
+  handler in [its README](https://www.npmjs.com/package/@catch.dev/next#on-the-server)
+  pass the request's header. A hook of your own that doesn't pass it reports errors
+  without a trace.
+- Elsewhere, give `log` the request's header in `meta`, as `traceparent`. The event then
+  carries the trace and the caller's span, and the header itself is not sent. Where the
+  request's headers are an object, as in Node's `http`, Express and Fastify:
 
   ```ts
   log(caught.message, 'orders', undefined, undefined, caught, {
-    traceparent: request.headers.traceparent,
+    traceparent: req.headers.traceparent,
+  });
+  ```
+
+  Where the request is a Fetch API `Request`, as in `Bun.serve`, Deno, Hono (`c.req.raw`)
+  and Next.js route handlers, `request.headers.traceparent` is `undefined`. Ask for the
+  header by name:
+
+  ```ts
+  log(caught.message, 'orders', undefined, undefined, caught, {
+    traceparent: request.headers.get('traceparent'),
   });
   ```
 
@@ -94,19 +109,35 @@ On the server, the header comes in with the request:
   comma, is left out.
 - A server with OpenTelemetry continues the same trace in its own spans.
 
-On a server, `traceparent()` starts a new trace on every call and keeps nothing: a process
-answers many requests at once, so the trace of an error there is the one of the request
-it was answering.
+On a server, and in a worker, `traceparent()` starts a new trace on every call and keeps
+nothing. A server answers many requests at once, and a service worker or a shared worker
+serves every page of the site, so the trace of an error there is the one of the request it
+was answering.
 
-`traceparent({ sampled: false })` sets the header's sampled flag to `00` instead of `01`.
-OpenTelemetry's default sampler then records nothing of that trace on your servers.
-Catch reports the trace either way.
+`traceparent({ sampled: false })` sets the header's sampled flag to `00` instead of the
+default, `01`. Catch reports the trace either way; the flag tells your tracing tools
+whether to record it. `01` says the request is sampled, so a server whose sampler follows
+its caller, as OpenTelemetry's default (`ParentBased`) does, records every request that
+carries the header, even if it keeps only a share of the traces it starts itself. With
+`00` it records none of them.
+
+Because a trace lasts as long as the page stays on one path, a page left open on one path
+(a dashboard that polls, say) keeps adding to that one trace, and some tracing backends
+cap the size of a trace.
 
 **Requests to another origin.** A `traceparent` header turns a cross-origin request into
-one the browser checks first: it sends an `OPTIONS` request (a preflight), which costs a
-round trip, and blocks the request unless the server answers with
-`Access-Control-Allow-Headers: traceparent`. Add the header only to requests to servers
-you run and allow it on.
+one the browser checks first. It sends an `OPTIONS` request (a preflight), which costs a
+round trip, and then the request itself only if the server's answer:
+
+- has a 2xx status,
+- names the page's origin in `Access-Control-Allow-Origin` (or says `*`),
+- and lists `traceparent` in `Access-Control-Allow-Headers` (or says `*`).
+
+A request with credentials (`credentials: 'include'`, which sends cookies) also needs
+`Access-Control-Allow-Credentials: true`, and there `*` counts as neither an origin nor a
+header: name them. If your API has never had to answer a preflight, make it answer
+`OPTIONS` this way before your pages add the header: until then the browser refuses every
+request that carries it. Add the header only to requests to servers you run.
 
 ## What is sent, and what is stored
 

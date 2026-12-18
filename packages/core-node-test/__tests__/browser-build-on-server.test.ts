@@ -53,3 +53,48 @@ describe('the browser build, loaded on a server', () => {
     send.mockRestore();
   });
 });
+
+// A service worker, or a shared or dedicated one, bundled with the browser
+// build: it has a `location`, its own script's, and no window or document. It
+// serves every page of the site at once, as a server serves many people.
+describe('the browser build, in a worker', () => {
+  beforeAll(() => {
+    (globalThis as { location?: unknown }).location = { pathname: '/sw.js' };
+  });
+
+  afterAll(() => {
+    delete (globalThis as { location?: unknown }).location;
+  });
+
+  it("keeps no page's trace: a new one for each header, and none on what it reports", async () => {
+    const send = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('', { status: 200 }));
+    const traceOf = (header: string) => /^00-([0-9a-f]{32})-[0-9a-f]{16}-01$/.exec(header)?.[1];
+    init('test-key', '1.0.0', 'test', 'https://ingest.example');
+
+    // Two failures, met while serving two pages.
+    await log('the fetch for /orders failed', 'sw.js');
+    await log('the fetch for /settings failed', 'sw.js');
+    const first = traceOf(traceparent());
+    const second = traceOf(traceparent());
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    expect(second).not.toBe(first);
+    expect((globalThis as Record<symbol, unknown>)[Symbol.for('catch.dev/trace')]).toBeUndefined();
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const bodies = send.mock.calls.map((call) =>
+      JSON.parse((call[1] as RequestInit).body as string),
+    );
+    expect(bodies.map((body) => body.message)).toEqual([
+      'the fetch for /orders failed',
+      'the fetch for /settings failed',
+    ]);
+    for (const body of bodies) {
+      expect('traceId' in body).toBe(false);
+      expect('spanId' in body).toBe(false);
+    }
+    send.mockRestore();
+  });
+});

@@ -17,9 +17,9 @@ page's errors and reports can be found with the errors a server had while answer
 
 - `traceparent()` returns a W3C `traceparent` header, for a page's requests to its own
   servers. In a browser one trace lasts while the page stays on one path, and each call
-  makes a new span in it. On a server each call starts a new trace, and nothing is kept.
-  `traceparent({ sampled: false })` sets the sampled flag to `00`.
-- An event from a browser carries the page's trace (`traceId`).
+  makes a new span in it. On a server, and in a worker, each call starts a new trace, and
+  nothing is kept. `traceparent({ sampled: false })` sets the sampled flag to `00`.
+- An event from a page carries the page's trace (`traceId`).
 - An event reported with the request's header in `meta.traceparent` carries that trace
   and the caller's span (`traceId`, `spanId`). The header is not sent in `meta`. A value
   that is not one valid header (a list, two joined by a comma, ids of zeros) is left out.

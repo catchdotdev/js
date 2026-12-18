@@ -48,15 +48,25 @@ function fillRandom(values: Uint8Array): void {
   for (let i = 0; i < values.length; i++) values[i] = Math.floor(Math.random() * 256);
 }
 
+// How many times an id is drawn while it comes out as zeros. A working source
+// all but never gives zeros (once in 2^64 span ids); one that gives only zeros
+// (a test's stand-in for `crypto` that fills nothing, Math.random held at 0)
+// gives them every time, and drawing until it gives anything else never ends.
+const DRAWS = 3;
+
 /** This many random bytes as lowercase hex. Never all zeros: an id of zeros names nothing. */
 function randomId(bytes: number): string {
-  for (;;) {
-    const values = new Uint8Array(bytes);
+  const values = new Uint8Array(bytes);
+  const zeros = () => values.every((value) => value === 0);
+  for (let draw = 1; draw <= DRAWS; draw++) {
     fillRandom(values);
-    let id = "";
-    for (const value of values) id += value.toString(16).padStart(2, "0");
-    if (!ZEROS.test(id)) return id;
+    if (!zeros()) break;
   }
+  // Zeros every time: the id is made non-zero by setting its last byte.
+  if (zeros()) values[bytes - 1] = 1;
+  let id = "";
+  for (const value of values) id += value.toString(16).padStart(2, "0");
+  return id;
 }
 
 // Where the page's trace is kept: on the page itself, under a name every copy
@@ -67,8 +77,8 @@ const PAGE_TRACE = Symbol.for("catch.dev/trace");
 /**
  * The trace of the page as it is now. One for each path it shows: a page that
  * moves to another path (an app that routes in the browser) begins a new one.
- * None where there is no page (a server rendering the app), as a server
- * handles many people's requests at once.
+ * None where there is no page (a server rendering the app, a worker), as a
+ * server handles many people's requests at once.
  */
 export function pageTraceId(): string | undefined {
   const path = pagePath();
@@ -105,9 +115,10 @@ export function pageTraceId(): string | undefined {
  *
  * In a browser the trace is the page's: the same for every request sent from
  * one path, and the one the page's own errors are reported with. Each call
- * makes a new span id. On a server each call begins a new trace and nothing is
- * kept: there, the trace to report an error with is the one of the request
- * being handled, passed to `log()` as `meta.traceparent`.
+ * makes a new span id. On a server, and in a worker, each call begins a new
+ * trace and nothing is kept. On a server the trace to report an error with is
+ * the one of the request being handled, passed to `log()` as
+ * `meta.traceparent`.
  */
 export function traceparent(options?: TraceparentOptions): string {
   const flags = options?.sampled === false ? "00" : "01";

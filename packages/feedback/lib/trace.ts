@@ -31,22 +31,38 @@ function fillRandom(values: Uint8Array): void {
   for (let i = 0; i < values.length; i++) values[i] = Math.floor(Math.random() * 256);
 }
 
+// How many times an id is drawn while it comes out as zeros. A working source
+// all but never gives zeros (once in 2^64 span ids); one that gives only zeros
+// (a test's stand-in for `crypto` that fills nothing, Math.random held at 0)
+// gives them every time, and drawing until it gives anything else never ends.
+const DRAWS = 3;
+
 /** This many random bytes as lowercase hex. Never all zeros: an id of zeros names nothing. */
 function randomId(bytes: number): string {
-  for (;;) {
-    const values = new Uint8Array(bytes);
+  const values = new Uint8Array(bytes);
+  const zeros = () => values.every((value) => value === 0);
+  for (let draw = 1; draw <= DRAWS; draw++) {
     fillRandom(values);
-    let id = '';
-    for (const value of values) id += value.toString(16).padStart(2, '0');
-    if (!ZEROS.test(id)) return id;
+    if (!zeros()) break;
   }
+  // Zeros every time: the id is made non-zero by setting its last byte.
+  if (zeros()) values[bytes - 1] = 1;
+  let id = '';
+  for (const value of values) id += value.toString(16).padStart(2, '0');
+  return id;
 }
 
 /** Where the page's trace is kept, under a name every copy of Catch's SDKs knows. */
 const PAGE_TRACE = Symbol.for('catch.dev/trace');
 
-/** The path of the page, or undefined where there is none (a server rendering the app). */
+/**
+ * The path of the page, or undefined where there is none: a server rendering
+ * the app, or a worker. A service worker or a shared one has a `location` too,
+ * its own script's, and serves every page of the site at once. So a page is
+ * judged by its window and its document, as in @catch.dev/core.
+ */
 function pagePath(): string | undefined {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
   try {
     return typeof location === 'undefined' ? undefined : String(location.pathname);
   } catch {

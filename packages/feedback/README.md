@@ -209,5 +209,16 @@ await fetch('/api/orders', { headers: { traceparent: traceparent() } });
 
 `CatchDev.traceparent()` is the same function, for a page with the script tag. A trace lasts
 while the page stays on one path, and Catch's error tracker uses the same one on the same
-page. A request to another origin with this header needs the server to allow it first:
-see [Traces](https://www.npmjs.com/package/@catch.dev/core#traces) in `@catch.dev/core`.
+page. A page left open on one path keeps adding to that one trace, and some tracing
+backends cap the size of a trace.
+
+`traceparent({ sampled: false })` sets the header's sampled flag to `00` instead of the
+default, `01`. Catch reads the trace either way; the flag tells your tracing tools whether
+to record it. `01` says the request is sampled, so a server whose sampler follows its
+caller, as OpenTelemetry's default (`ParentBased`) does, records every request that
+carries the header, even if it keeps only a share of the traces it starts itself. With
+`00` it records none of them.
+
+A request to another origin with this header needs the server to answer the browser's
+check first (a preflight), with `traceparent` among the headers it allows: see
+[Traces](https://www.npmjs.com/package/@catch.dev/core#traces) in `@catch.dev/core`.

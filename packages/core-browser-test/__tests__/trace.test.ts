@@ -21,6 +21,39 @@ const pageTrace = () => partsOf(traceparent()).traceId;
 /** Go to another path in the page, as an app that routes in the browser does. */
 const goTo = (address: string) => history.pushState({}, '', address);
 
+/** Run `body` with `crypto` in place of the page's own (undefined: none), then put it back. */
+function withCrypto<T>(crypto: unknown, body: () => T): T {
+  const own = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  Object.defineProperty(globalThis, 'crypto', { value: crypto, configurable: true });
+  try {
+    return body();
+  } finally {
+    if (own) Object.defineProperty(globalThis, 'crypto', own);
+    else delete (globalThis as { crypto?: unknown }).crypto;
+  }
+}
+
+// Random sources that give only zeros, as a test's stand-ins can: a crypto
+// that fills nothing (a bare jest.fn()), one that returns a new array instead
+// of filling the one it is given, and Math.random held at 0. Each gives up
+// after a thousand calls (crypto refuses, Math.random gives 0.5), so that a
+// version that draws until it gets something else fails here, and doesn't hang.
+const GIVES_UP = 1000;
+const zeroCryptos: [string, (array: Uint8Array) => Uint8Array][] = [
+  ['fills nothing', (array) => array],
+  ['returns a new array instead', (array) => new Uint8Array(array.length).fill(7)],
+];
+function zeroCrypto(standIn: (array: Uint8Array) => Uint8Array) {
+  const crypto = {
+    calls: 0,
+    getRandomValues(array: Uint8Array) {
+      if (++crypto.calls > GIVES_UP) throw new Error('asked too often');
+      return standIn(array);
+    },
+  };
+  return crypto;
+}
+
 describe("the page's trace (browser)", () => {
   let send: jest.Mock;
   const sent = () =>
@@ -164,6 +197,38 @@ describe("the page's trace (browser)", () => {
       if (crypto) Object.defineProperty(globalThis, 'crypto', crypto);
       else delete (globalThis as { crypto?: unknown }).crypto;
     }
+  });
+
+  it.each(zeroCryptos)('writes a header at once from a crypto that %s', (_, standIn) => {
+    const crypto = zeroCrypto(standIn);
+    const { traceId, spanId } = withCrypto(crypto, () => partsOf(traceparent()));
+    // Three draws for each of the two ids at most, then ids that aren't zeros.
+    expect(crypto.calls).toBeLessThanOrEqual(6);
+    expect(traceId).not.toMatch(/^0+$/);
+    expect(spanId).not.toMatch(/^0+$/);
+  });
+
+  it('writes a header at once from Math.random held at 0, where there is no crypto', () => {
+    let calls = 0;
+    jest.spyOn(Math, 'random').mockImplementation(() => (++calls > GIVES_UP ? 0.5 : 0));
+    const { traceId, spanId } = withCrypto(undefined, () => partsOf(traceparent()));
+    // Three draws of a byte each for the two ids at most.
+    expect(calls).toBeLessThanOrEqual(3 * (16 + 8));
+    expect(traceId).not.toMatch(/^0+$/);
+    expect(spanId).not.toMatch(/^0+$/);
+  });
+
+  it('reports an event at once on a new path from a crypto that fills nothing', async () => {
+    goTo('/orders/43');
+    const crypto = zeroCrypto((array) => array);
+    const reported = withCrypto(crypto, () => log('the order did not load', 'orders.js'));
+    expect(crypto.calls).toBeLessThanOrEqual(3);
+    expect(await reported).toBe(true);
+    await delivered();
+    const [event] = sentWith('the order did not load');
+    expect(event.traceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(event.traceId).not.toMatch(/^0+$/);
+    expect(event.traceId).toBe(pageTrace());
   });
 
   it("reports an event with the page's trace, and no span", async () => {

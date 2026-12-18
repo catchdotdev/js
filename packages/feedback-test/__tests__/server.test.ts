@@ -40,9 +40,14 @@ describe('the widget, loaded on a server', () => {
   const headers =
     `const one = traceparent(), two = CatchDev.traceparent({ sampled: false });\n` +
     `console.log(JSON.stringify([one, two, globalThis[Symbol.for('catch.dev/trace')] ?? null]));\n`;
+  // Nor in a worker: a service worker or a shared one has a `location`, its own
+  // script's, and no window or document. It serves every page of the site at once.
+  const inAWorker = `globalThis.location = { pathname: '/sw.js' };\n${headers}`;
   it.each([
     ['an ES module', ['--input-type=module', '-e', `import { CatchDev, traceparent } from '@catch.dev/feedback';\n${headers}`]],
     ['CommonJS', ['-e', `const { CatchDev, traceparent } = require('@catch.dev/feedback');\n${headers}`]],
+    ['an ES module in a worker', ['--input-type=module', '-e', `import { CatchDev, traceparent } from '@catch.dev/feedback';\n${inAWorker}`]],
+    ['CommonJS in a worker', ['-e', `const { CatchDev, traceparent } = require('@catch.dev/feedback');\n${inAWorker}`]],
   ])('writes traceparent headers as %s with a new trace each, and keeps nothing', (_how, args) => {
     const result = spawnSync(process.execPath, args, {
       encoding: 'utf8',

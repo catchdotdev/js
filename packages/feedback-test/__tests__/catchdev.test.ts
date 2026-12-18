@@ -150,6 +150,44 @@ describe('CatchDev', () => {
     history.pushState({}, '', '/');
   });
 
+  it('opens the reporter at once on a new path from a crypto that fills nothing', async () => {
+    const fetchMock = jest
+      .fn<typeof fetch>()
+      .mockResolvedValue({ ok: true, status: 200, json: async () => ({ id: 'fb_zeros' }) } as Response);
+    global.fetch = fetchMock as unknown as typeof fetch;
+    history.pushState({}, '', '/orders/43');
+    // A test's stand-in for crypto that fills nothing, as a bare jest.fn() does. It
+    // gives up after a thousand calls, so that a version that draws until it gets
+    // something else fails here, and doesn't hang.
+    let calls = 0;
+    const getRandomValues = (array: Uint8Array) => {
+      if (++calls > 1000) throw new Error('asked too often');
+      return array;
+    };
+    const own = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    Object.defineProperty(globalThis, 'crypto', { value: { getRandomValues }, configurable: true });
+    try {
+      CatchDev.presentReporter();
+    } finally {
+      if (own) Object.defineProperty(globalThis, 'crypto', own);
+      else delete (globalThis as { crypto?: unknown }).crypto;
+    }
+    expect(calls).toBeLessThanOrEqual(3);
+
+    await settled();
+    const reporter = document.querySelector(REPORTER)!.shadowRoot!;
+    reporter.querySelector('textarea')!.value = 'the order page is blank';
+    reporter.querySelector<HTMLButtonElement>('[data-catchdev="catchdev.reporter.send"]')!.click();
+    await settled();
+    const sent = (fetchMock.mock.calls[0][1]!.body as FormData).get('traceId');
+    expect(sent).toMatch(/^[0-9a-f]{32}$/);
+    expect(sent).not.toMatch(/^0+$/);
+    reporter
+      .querySelector<HTMLButtonElement>('[data-catchdev="catchdev.reporter.success.done"]')!
+      .click();
+    history.pushState({}, '', '/');
+  });
+
   // Last: it moves the clock on.
   it('waits out a 429 in the next reporter too, without asking the server again', async () => {
     jest.useFakeTimers();
