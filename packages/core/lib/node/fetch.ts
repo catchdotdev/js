@@ -8,6 +8,29 @@ const TIMEOUT_MS = 10 * 1000;
 
 const bun = typeof process !== "undefined" && typeof process.versions?.bun === "string";
 
+// What gives up each request that is on its way (see stopWaiting).
+const onTheirWay = new Set<AbortController>();
+
+/**
+ * Gives up on every request of this package's that is still on its way. Each
+ * fails as one that got no answer, and the event waits to be tried again (see
+ * log.ts), on a timer that does not keep a program going. For when this
+ * package has stopped waiting for the report of a crash and the program goes
+ * on (see init.ts): on Bun, an open request keeps going a program that would
+ * otherwise end, for up to ten seconds, and a worker thread that ends itself
+ * then does not end until it is answered.
+ */
+export function stopWaiting(): void {
+  for (const controller of onTheirWay) {
+    try {
+      controller.abort();
+    } catch {
+      // Then it ends as it would have.
+    }
+  }
+  onTheirWay.clear();
+}
+
 const waitAsked = (header: unknown): number | undefined => {
   const seconds = Number(header);
   return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
@@ -34,6 +57,7 @@ export async function post(url: string, body: unknown): Promise<Answer> {
   }
 
   const controller = new AbortController();
+  onTheirWay.add(controller);
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   // The timer itself does not keep a finished program open. The request does,
   // until it is answered or given up on here: ten seconds at most.
@@ -51,6 +75,7 @@ export async function post(url: string, body: unknown): Promise<Answer> {
     };
   } finally {
     clearTimeout(timer);
+    onTheirWay.delete(controller);
   }
 }
 

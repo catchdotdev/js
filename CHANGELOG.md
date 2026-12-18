@@ -25,8 +25,11 @@ Bun
   script ends) is reported, in a worker thread too. Bun ended the process as soon as it
   had told the SDK of it, so the report never left. The process then ends as without
   the SDK: with exit code 1 and the error printed, also where an async listener of the
-  app's for `beforeExit` ends it after an `await`, and with the app's code where that
-  listener handles the rejection. What that listener starts runs to its end.
+  app's for `beforeExit` ends it after an `await`, or where what that listener starts
+  ends it with a code of its own. Where that listener handles the rejection, it is not
+  reported, and the process ends with the app's code. What that listener starts runs to
+  its end, and after a crash for 2 seconds at most. A report that gets no answer is
+  given up after 2 seconds, in a worker thread too.
 - What an async listener of the app's for `beforeExit` does after an `await` runs only
   where Bun runs it without the SDK: in a program that has used `process.nextTick`,
   directly or through a module such as `node:http`, or while something is still running,

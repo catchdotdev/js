@@ -241,23 +241,33 @@ Bun ([below](#bun)) deals with rejections in its own way. What the SDK does ther
   Your listener is told once, as without the SDK. Where it starts work, such as a
   timer, Bun runs only what is due at once (`setImmediate`, a timer of 0 ms) and tells
   your listener again; with the SDK all of that work runs to its end, watched as any
-  other, and your listener is told again only if the work outlasts the report. A
-  listener for `exit` is told 1, as on Node, where Bun tells it 0 or the code your app
-  set. The SDK ends the process with the `process.exit` there was when `init()` ran, so
-  one that a test runner puts in its place later does not keep it going. If your
-  listener for `beforeExit` handles the rejection (`Promise.allSettled` over the work it
-  started, or a `.catch` it adds), the process goes on, as it does without the SDK, and
-  ends with your code; the rejection is reported. The same holds where it handles the
-  rejection after an `await`, which without the SDK lets it pass only in a program that
-  has used `process.nextTick`. Of several such rejections, the ones it leaves unhandled
-  are printed, and a listener for `unhandledRejection` that it adds is handed them, as
-  without the SDK. When your app listens for `unhandledRejection` itself, the SDK leaves
-  such a rejection to Bun, and it is not reported. In a worker thread Bun does nothing
-  with such a rejection: the worker ends with exit code 0, and its parent hears nothing.
-  The SDK reports it, and the worker ends as it does without the SDK, but for its
-  listeners for `beforeExit`: Bun tells them again once the report has left, runs what
-  they do after an `await` while it leaves, and ends a worker that one of them ends from
-  there only once the SDK has stopped waiting for the report, after 2 seconds.
+  other, and your listener is told again only if the work outlasts the report. The
+  process then ends with exit code 1, also where that work ends it with a code of its
+  own (`process.exit(0)`), and at most 2 seconds after the crash where that work would
+  keep it going (a server, an interval). A report that gets no answer is given up after
+  2 seconds too. A listener for `exit` is told 1, as on Node, where Bun tells it 0 or the
+  code your app set. The SDK ends the process with the `process.exit` there was when
+  `init()` ran, so one that a test runner puts in its place later does not keep it
+  going. If your listener for `beforeExit` handles the rejection (`Promise.allSettled`
+  over the work it started, or a `.catch` it adds), the process goes on, as it does
+  without the SDK, and ends with your code; the rejection is not reported. The same
+  holds where it handles the rejection after an `await`, which without the SDK lets it
+  pass only in a program that has used `process.nextTick`. Bun decides once it has told
+  those listeners, and so does the SDK: a rejection handled only later, in a
+  `setImmediate` or a timer that your listener started, ends the process with exit code
+  1. Of several such rejections, the ones it leaves unhandled are reported, and printed
+  or handed to a listener for `unhandledRejection` that it adds, as without the SDK.
+  When your app listens for `unhandledRejection` itself, the SDK leaves such a rejection
+  to Bun, and it is not reported. Once Bun has emitted `beforeExit`, it tells no listener
+  of an exception, yours included: one thrown in your listener for `beforeExit`, or in
+  work it started, is printed and ends the process with exit code 1, and is not reported
+  (Bun 1.3). A rejection there is reported. In a worker thread Bun does nothing with such
+  a rejection: the worker ends with exit code 0, and its parent hears nothing. The SDK
+  reports it, and the worker ends as it does without the SDK (at most 2 seconds later,
+  where the report gets no answer), but for its listeners for `beforeExit`: Bun tells
+  them again once the report has left, runs what they do after an `await` while it
+  leaves, and ends a worker that one of them ends from there only once the SDK has
+  stopped waiting for the report, after 2 seconds.
 - **Started with `--unhandled-rejections`** (on the command line or in `BUN_OPTIONS`;
   Bun does not read `NODE_OPTIONS`), Bun raises, warns or ends the process as Node
   does in that mode, and the SDK does what it does on Node, with these differences:
