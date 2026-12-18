@@ -635,6 +635,22 @@ onBun('the Node build on Bun', () => {
       }
     });
 
+    it('lets a program that fails as it starts end itself from a setImmediate callback, which Bun never runs', async () => {
+      // Bun, left to itself, runs none of the setImmediate callbacks a program
+      // queued before it threw at its top level. The package counts them in
+      // the crash's turn, and one that ends the process ends it with its code
+      // (named in the README). The report has had no time to leave.
+      const script =
+        setUp() + `setImmediate(() => process.exit(0));\nthrow new Error('failed as it started');\n`;
+      const result = await run(script);
+      const plain = await run(without(script));
+
+      expect(plain.code).toBe(1);
+      expect(result.code).toBe(0);
+      expect(plain.stderr).toContain('error: failed as it started');
+      expect(result.stderr).toContain('error: failed as it started');
+    });
+
     it('prints a thrown value that is not an error as Bun prints one handed back, also when the program ends itself', async () => {
       // Bun shows where such a value was thrown, which it knows only while it
       // is thrown. Handed back, it prints the value again (named in the

@@ -290,12 +290,17 @@ these differences:
   `process.exit()` there ends the process with its code (with exit code 1 if it gives
   none), before the report has left. If the program ends itself later, while a report
   is on its way (`process.exit(0)` in a shutdown handler), the SDK prints the error, and
-  the exit code is 1, as the crash would have made it. Bun, left to itself, also runs a
-  little of what comes straight after that turn: after a rejection, the timers then
-  due, and after an exception, what the turn's `setImmediate` callbacks queue. A program
-  that ends itself there ends with its own code without the SDK, and with exit code 1
-  with it. Where something began to listen for `exit` after the crash, Bun ends the
-  process with the code the program gave.
+  the exit code is 1, as the crash would have made it. Where something began to listen
+  for `exit` after the crash, Bun ends the process with the code the program gave.
+- Where that turn ends is not quite where Bun ends it. Left to itself, Bun also runs a
+  little of what comes straight after: after a rejection, the timers then due, and after
+  an exception, what the turn's `setImmediate` callbacks queue. A program that ends
+  itself there keeps its own code without the SDK, and ends with exit code 1 with it.
+  The other way round, after an exception thrown as the program starts (at the top
+  level of its code), Bun runs none of the `setImmediate` callbacks it had queued, and
+  the SDK counts them in the turn. And once the report has left, the SDK hands the crash
+  back to Bun, which runs a little past that turn too. A program that ends itself in
+  either of those keeps its own code with the SDK, where without it the exit code was 1.
 
 ## Settings in Node.js
 
