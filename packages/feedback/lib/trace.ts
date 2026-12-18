@@ -18,9 +18,9 @@ const TRACE_ID = /^[0-9a-f]{32}$/;
 type RandomSource = { getRandomValues?: (array: Uint8Array) => Uint8Array };
 
 /**
- * The global object: the window on a page, `self` in a worker. Browsers older
- * than `globalThis` (Safari 12.0, Chrome 64 to 70, Firefox 58 to 64) run this
- * package's ES2018 without it, and a bare `globalThis` there throws.
+ * The global object: the window on a page, `self` in a worker. A browser older
+ * than `globalThis` (Chrome 71, Firefox 65, Safari 12.1) can still parse this
+ * package, whose syntax is ES2018, and a bare `globalThis` there throws.
  */
 function theGlobal(): Record<PropertyKey, unknown> | undefined {
   if (typeof globalThis !== 'undefined') return globalThis as unknown as Record<PropertyKey, unknown>;

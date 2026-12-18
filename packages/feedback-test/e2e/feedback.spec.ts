@@ -120,11 +120,12 @@ test("sends the page's trace with the report, the one the page's requests carry"
   expect(body).toContain(`name="traceId"\r\n\r\n${traceId}\r\n`);
 });
 
-// Safari 12.0, Chrome 64 to 70 and Firefox 58 to 64 run the widget's ES2018 but
-// have no globalThis: reading it there throws. The page asks for the header
-// itself and writes the answer on <html>: page.evaluate needs globalThis in the
-// page, and locators read from a world of their own.
-test('opens, sends and names the trace in a browser older than globalThis', async ({ page }) => {
+// A browser older than globalThis (Chrome 71, Firefox 65, Safari 12.1) can still
+// parse the widget, whose syntax is ES2018: reading globalThis there throws. This
+// page has none. It asks for the header itself and writes the answer on <html>:
+// page.evaluate needs globalThis in the page, and locators read from a world of
+// their own.
+test('opens, sends and names the trace in a page without globalThis', async ({ page }) => {
   await page.addInitScript(() => {
     delete (globalThis as { globalThis?: unknown }).globalThis;
     window.addEventListener('load', () => {
