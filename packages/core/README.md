@@ -358,11 +358,14 @@ these differences:
 - In a worker thread, Bun ends the worker at a crash and tells its parent, whose
   `Worker` emits `error`; the worker's exit code is 1 after an exception, and 0 after a
   rejection. With the SDK, the worker runs on while the report leaves. If it ends itself
-  in that time, in the crash's turn or later, it ends at once with exit code 1, and the
-  error is printed; its listeners for `exit` are told the code it gave, and its parent
-  hears only the exit code, not the error. The report
-  arrives if it had left by then, which it seldom has where the worker ends itself in
-  the crash's turn or within a few milliseconds of it.
+  in that time, in the crash's turn or later, it ends at once with exit code 1, also
+  where your listener for `exit` ends it again with a code of its own, and the error is
+  printed; its listeners for `exit` are told the code it gave (in a worker that is not
+  the first thread of the process to end too, see [Bun](#bun)), and its parent hears
+  only the exit code, not the error. The report arrives if it had left by then, which it
+  seldom has where the worker ends itself in the crash's turn or soon after: it has to
+  be sent first, which took 20 to 50 milliseconds to a server on the same machine, and
+  takes longer to one across the internet.
 - Where that turn ends is not quite where Bun ends it. Left to itself, Bun also runs a
   little of what comes straight after: after a rejection, the timers then due, and after
   an exception, what the turn's `setImmediate` callbacks queue. A program that ends
@@ -430,19 +433,31 @@ the same program on Node, or on Bun without the SDK.
   is reported.
 - **A worker thread that ends itself** with `process.exit()` ends at once, as on Node,
   whichever `process.exit` it calls, also one that your app or a library took before
-  `init()` ran (`import { exit } from 'node:process'`, `const { exit } = process`): what
-  it logged that has not left by then is not sent, and nothing is sent from then on.
-  The report of a crash that has not been answered is given up too. (Bun 1.3, left to
-  itself, does not end a worker that ends itself from a listener for `beforeExit`, or
-  from work that listener started, while a request is open: it waits for the answer and
-  then tells that listener again, and again each time it ends the worker, your app's
-  own requests included. The SDK gives up its own requests as the worker ends.) Where
-  your listener for `beforeExit` logs and then ends the worker in the same callback, Bun
-  tells it once more before the worker ends, as it does any such listener that starts
-  work and then ends the worker. A `process.exit` that does not end the worker, such as
-  one that a test runner puts in place, changes nothing: what the worker logs after it
-  is sent. A copy of version 1.0.5 of the SDK in the same worker, which a library may
-  bring with it, still keeps the worker going while a request of that copy's is open.
+  `init()` ran (`import { exit } from 'node:process'`, `const { exit } = process`), and
+  also where a library such as signal-exit, which execa and write-file-atomic load, has
+  put a `process.reallyExit` of its own in front of the SDK's (unless it did so after
+  the SDK last sent anything, and the worker then ends with a `process.exit` taken
+  before `init()`): what it logged that has not left by then is not sent, and nothing is
+  sent from then on. The report of a crash that has not been answered is given up too.
+  (Bun 1.3, left to itself, does not end a worker that ends itself from a listener for
+  `beforeExit`, or from work that listener started, while a request is open: it waits
+  for the answer and then tells that listener again, and again each time it ends the
+  worker, your app's own requests included. The SDK gives up its own requests as the
+  worker ends.) Where your listener for `beforeExit` logs and then ends the worker in
+  the same callback, Bun tells it once more before the worker ends, as it does any such
+  listener that starts work and then ends the worker. A `process.exit` that does not end
+  the worker, such as one that a test runner puts in place, changes nothing: what the
+  worker logs after it is sent. A copy of version 1.0.5 of the SDK in the same worker,
+  which a library may bring with it, still keeps the worker going while a request of
+  that copy's is open.
+- **Listeners for `exit`** are told by Bun 1.3 only in the first thread of a process to
+  end, the main thread included. A worker thread counts where it ends itself with
+  `process.exit()`, and also where it ends otherwise once it has listened for any event
+  of `process`, which one with the SDK set up always has. Bun tells those of no other
+  thread. Where the SDK is set up in such a thread, it tells them as the thread ends
+  itself with `process.exit()`, with the code it gave, as Bun does; where it holds a
+  crash then, the thread ends with exit code 1 and the error is printed. Nothing tells
+  them where the thread runs out of work, or where the SDK is not set up in it.
 - **A worker thread that its parent ends with `terminate()`** once the worker has run out
   of work (while your listener for `beforeExit` runs, or while the SDK reports a rejection
   made in the worker's last callback) ends once what the SDK is sending is answered, and

@@ -14,6 +14,8 @@ const onTheirWay = new Set<AbortController>();
 const givenUp = new WeakSet<AbortController>();
 // Whether the program has been told to end (see programEnds).
 let ended = false;
+// On Bun, what is done as each request starts (see whenSending).
+let asSending: (() => void) | undefined;
 
 /**
  * What a request fails with that this package gave up on (see stopWaiting).
@@ -63,6 +65,16 @@ export function programEnds(): void {
 }
 
 /**
+ * On Bun: `job` is done as each request starts. It puts this package's
+ * process.reallyExit back in front (see watchExit in init.ts), so that a
+ * thread that ends itself while a request is open gives the request up, also
+ * where a library put a process.reallyExit of its own in front since.
+ */
+export function whenSending(job: () => void): void {
+  asSending = job;
+}
+
+/**
  * What a request is sent with: on Bun, a signal that also ends it after ten
  * seconds by itself, in place of a timer of this package's (see post). Where
  * a worker thread's parent ends it with terminate() once it has run out of
@@ -107,6 +119,11 @@ export async function post(url: string, body: unknown): Promise<Answer> {
   }
 
   if (ended) throw new GivenUp("the program is ending");
+  try {
+    asSending?.();
+  } catch {
+    // Then it is sent all the same.
+  }
 
   const controller = new AbortController();
   onTheirWay.add(controller);
