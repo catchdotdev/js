@@ -70,12 +70,20 @@ import { traceparent } from '@catch.dev/core';
 const orders = await fetch('/api/orders', { headers: { traceparent: traceparent() } });
 ```
 
-In a browser, one trace lasts while the page stays on one path. The page's errors carry
-it, and each call to `traceparent()` makes a new span in it, one per request. A move to
-another path, `history.pushState` included, starts a new trace. A change to the query
-string or the fragment does not. The feedback widget,
+In a browser, the page has one trace at a time, and its errors carry it. Each call to
+`traceparent()` puts that trace in a header with a new span id. Each time Catch needs the
+trace (a call to `traceparent()`, an error to report), it compares the page's path with the
+one it found the time before. The same path keeps the trace, and a different one starts a
+new trace; a change to the query string or the fragment doesn't. Nothing watches the page
+in between, so a page that leaves a path and comes back, with nothing asking for the trace
+on the way, keeps the first trace. The feedback widget,
 [`@catch.dev/feedback`](https://www.npmjs.com/package/@catch.dev/feedback), uses the same
 trace on the same page, so a report names it too.
+
+The page's errors carry its trace when the copy of Catch that started first on the page is
+`@catch.dev/core` 1.1.0 or later, or the script tag (`@catch.dev/browser-script`) 1.1.0 or
+later. The hooks that catch the page's errors belong to that copy, so an older script tag
+that starts first reports uncaught errors without a trace.
 
 On the server, the header comes in with the request:
 
@@ -109,10 +117,38 @@ On the server, the header comes in with the request:
   comma, is left out.
 - A server with OpenTelemetry continues the same trace in its own spans.
 
-On a server, and in a worker, `traceparent()` starts a new trace on every call and keeps
-nothing. A server answers many requests at once, and a service worker or a shared worker
-serves every page of the site, so the trace of an error there is the one of the request it
+On a server, `traceparent()` starts a new trace on every call and keeps nothing: a server
+answers many requests at once, so the trace of an error there is the one of the request it
 was answering.
+
+**In a worker**, as on a server, `traceparent()` starts a new trace on every call and keeps
+nothing. Catch started there with `init` reports what your code passes to `log`, with no
+trace unless your code passes one:
+
+- In a service worker's `fetch` handler, pass the header of the request it is answering,
+  `event.request.headers.get('traceparent')`, as a server does.
+- In a worker that a page sends messages to, have the page send its header with the
+  message, and pass that:
+
+  ```ts
+  // On the page
+  worker.postMessage({ task, traceparent: traceparent() });
+
+  // In the worker
+  self.onmessage = ({ data }) => {
+    try {
+      run(data.task);
+    } catch (caught) {
+      log(caught.message, 'worker', undefined, undefined, caught, {
+        traceparent: data.traceparent,
+      });
+    }
+  };
+  ```
+
+An error that a dedicated worker doesn't catch goes to its page, and the page's copy of
+Catch reports it with the page's trace, unless the page cancels the `error` event on the
+`Worker` first.
 
 `traceparent({ sampled: false })` sets the header's sampled flag to `00` instead of the
 default, `01`. Catch reports the trace either way; the flag tells your tracing tools
@@ -124,6 +160,10 @@ carries the header, even if it keeps only a share of the traces it starts itself
 Because a trace lasts as long as the page stays on one path, a page left open on one path
 (a dashboard that polls, say) keeps adding to that one trace, and some tracing backends
 cap the size of a trace.
+
+Only a span id goes in the header: Catch records no span for the page and sends none to
+your tracing tools. In Jaeger, Tempo or Honeycomb, the server's span then names a parent
+that never arrives.
 
 **Requests to another origin.** A `traceparent` header turns a cross-origin request into
 one the browser checks first. It sends an `OPTIONS` request (a preflight), which costs a
@@ -149,7 +189,7 @@ time, your version and environment, and the access key. In a browser it also car
 | `userAgent`, `language` | from the browser |
 | `visitorId` | a random id, kept in `localStorage` under `catchdev.visitorId`, so one browser counts as one visitor |
 | `userId` | only after `identify()`, kept under `catchdev.userId` |
-| `traceId` | the page's trace (see [Traces](#traces)): a random id, kept in memory while the page stays on one path |
+| `traceId` | the page's trace (see [Traces](#traces)): a random id, kept in the page's memory until Catch finds the page on another path |
 
 An event reported with a request's `traceparent` header carries that trace's id and the
 caller's span id instead.

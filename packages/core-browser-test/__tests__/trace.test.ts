@@ -102,11 +102,22 @@ describe("the page's trace (browser)", () => {
     expect(order).not.toBe(home);
     goTo('/orders/42?tab=items#total');
     expect(pageTrace()).toBe(order);
-    // Back on the first path is another visit to it: a new trace again.
+    // Back on the first path, after a call on another: the path differs from the
+    // last call's, so a new trace again.
     goTo('/');
     const again = pageTrace();
     expect(again).not.toBe(home);
     expect(again).not.toBe(order);
+  });
+
+  it("compares the path with the last call's, so a page that leaves a path and comes back with no call in between keeps its trace", () => {
+    const home = pageTrace();
+    // Nothing asks for the trace on the way: no request, no error.
+    goTo('/orders/42');
+    goTo('/orders/42/items');
+    goTo('/');
+    expect(pageTrace()).toBe(home);
+    expect(page[KEPT]).toEqual({ traceId: home, path: '/' });
   });
 
   it('keeps the trace where every copy on the page finds it, and takes up one that another copy made', () => {
@@ -207,6 +218,20 @@ describe("the page's trace (browser)", () => {
     expect(traceId).not.toMatch(/^0+$/);
     expect(spanId).not.toMatch(/^0+$/);
   });
+
+  it.each(zeroCryptos)(
+    'writes a new span id at every call, and a new trace on every path, from a crypto that %s and a working Math.random',
+    (_, standIn) => {
+      const headers = withCrypto(zeroCrypto(standIn), () =>
+        ['/one', '/two', '/three'].flatMap((path) => {
+          goTo(path);
+          return [partsOf(traceparent()), partsOf(traceparent())];
+        }),
+      );
+      expect(new Set(headers.map((header) => header.traceId)).size).toBe(3);
+      expect(new Set(headers.map((header) => header.spanId)).size).toBe(6);
+    },
+  );
 
   it('writes a header at once from Math.random held at 0, where there is no crypto', () => {
     let calls = 0;

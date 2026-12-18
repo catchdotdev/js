@@ -31,38 +31,38 @@ const TRACEPARENT = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}/;
 
 type RandomSource = { getRandomValues?: (array: Uint8Array) => Uint8Array };
 
-/**
- * Random bytes from `crypto` where there is one (Node 18 has none by default),
- * else from Math.random.
- */
-function fillRandom(values: Uint8Array): void {
+/** Random bytes from `crypto`, where there is one (Node 18 has none by default). */
+function fromCrypto(values: Uint8Array): void {
   const random = (globalThis as { crypto?: RandomSource }).crypto;
   try {
-    if (typeof random?.getRandomValues === "function") {
-      random.getRandomValues(values);
-      return;
-    }
+    if (typeof random?.getRandomValues === "function") random.getRandomValues(values);
   } catch {
-    // Refused: Math.random below.
+    // Refused: the bytes are left as they were.
   }
+}
+
+/** Random bytes from Math.random. */
+function fromMathRandom(values: Uint8Array): void {
   for (let i = 0; i < values.length; i++) values[i] = Math.floor(Math.random() * 256);
 }
 
-// How many times an id is drawn while it comes out as zeros. A working source
-// all but never gives zeros (once in 2^64 span ids); one that gives only zeros
-// (a test's stand-in for `crypto` that fills nothing, Math.random held at 0)
-// gives them every time, and drawing until it gives anything else never ends.
+// How many times a source is asked while the id comes out as zeros. A working
+// one all but never gives zeros (once in 2^64 span ids). One that gives nothing
+// gives zeros every time: a `crypto` that fills nothing, a polyfill's that
+// returns a new array instead of filling the one it is given, Math.random held
+// at 0. Asking it until it gives anything else never ends.
 const DRAWS = 3;
 
-/** This many random bytes as lowercase hex. Never all zeros: an id of zeros names nothing. */
+/**
+ * This many random bytes as lowercase hex, from `crypto`, or from Math.random
+ * where `crypto` gives only zeros. Never all zeros: an id of zeros names nothing.
+ */
 function randomId(bytes: number): string {
   const values = new Uint8Array(bytes);
   const zeros = () => values.every((value) => value === 0);
-  for (let draw = 1; draw <= DRAWS; draw++) {
-    fillRandom(values);
-    if (!zeros()) break;
-  }
-  // Zeros every time: the id is made non-zero by setting its last byte.
+  for (let draw = 0; draw < DRAWS && zeros(); draw++) fromCrypto(values);
+  for (let draw = 0; draw < DRAWS && zeros(); draw++) fromMathRandom(values);
+  // Zeros from both: the id is made non-zero by setting its last byte.
   if (zeros()) values[bytes - 1] = 1;
   let id = "";
   for (const value of values) id += value.toString(16).padStart(2, "0");
@@ -75,10 +75,12 @@ function randomId(bytes: number): string {
 const PAGE_TRACE = Symbol.for("catch.dev/trace");
 
 /**
- * The trace of the page as it is now. One for each path it shows: a page that
- * moves to another path (an app that routes in the browser) begins a new one.
- * None where there is no page (a server rendering the app, a worker), as a
- * server handles many people's requests at once.
+ * The trace of the page as it is now. Each call compares the page's path with
+ * the last call's: the same path keeps the trace, another begins a new one (an
+ * app that routes in the browser). Nothing watches the page between calls, so a
+ * page that leaves a path and comes back with no call in between keeps the
+ * first trace. None where there is no page (a server rendering the app, a
+ * worker), as a server handles many people's requests at once.
  */
 export function pageTraceId(): string | undefined {
   const path = pagePath();
@@ -113,12 +115,13 @@ export function pageTraceId(): string | undefined {
  *
  *     fetch('/api/orders', { headers: { traceparent: traceparent() } });
  *
- * In a browser the trace is the page's: the same for every request sent from
- * one path, and the one the page's own errors are reported with. Each call
- * makes a new span id. On a server, and in a worker, each call begins a new
- * trace and nothing is kept. On a server the trace to report an error with is
- * the one of the request being handled, passed to `log()` as
- * `meta.traceparent`.
+ * In a browser the trace is the page's, and the one its own errors are
+ * reported with. It stays while each call finds the page on the path of the
+ * call before, and a call on another path begins a new one. Each call makes a
+ * new span id, for the header alone. On a server, and in a worker, each call
+ * begins a new trace and nothing is kept. There an error is reported in a trace
+ * when a header is passed to `log()` as `meta.traceparent`: the one of the
+ * request being handled, or one a page sent its worker.
  */
 export function traceparent(options?: TraceparentOptions): string {
   const flags = options?.sampled === false ? "00" : "01";

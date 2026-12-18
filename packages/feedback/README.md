@@ -207,10 +207,21 @@ import { traceparent } from '@catch.dev/feedback';
 await fetch('/api/orders', { headers: { traceparent: traceparent() } });
 ```
 
-`CatchDev.traceparent()` is the same function, for a page with the script tag. A trace lasts
-while the page stays on one path, and Catch's error tracker uses the same one on the same
-page. A page left open on one path keeps adding to that one trace, and some tracing
-backends cap the size of a trace.
+`CatchDev.traceparent()` is the same function, for a page with the script tag. Each call
+puts the page's trace in a header with a new span id. Each time the widget (or Catch's error
+tracker) needs the trace, it compares the page's path with the one found the time before:
+the same path keeps the trace, and a different one starts a new trace. Nothing watches the
+page in between, so a page that leaves a path and comes back, with nothing asking for the
+trace on the way, keeps the first trace.
+
+Catch's error tracker uses the same trace on the same page when the copy of it that started
+first there is `@catch.dev/core` 1.1.0 or later, or the script tag
+(`@catch.dev/browser-script`) 1.1.0 or later. An older one reports the page's errors
+without a trace.
+
+A page left open on one path keeps adding to that one trace, and some tracing backends cap
+the size of a trace. Only a span id goes in the header: Catch records no span for the page,
+so in your tracing tools the server's span names a parent that never arrives.
 
 `traceparent({ sampled: false })` sets the header's sampled flag to `00` instead of the
 default, `01`. Catch reads the trace either way; the flag tells your tracing tools whether

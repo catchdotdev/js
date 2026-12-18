@@ -96,6 +96,17 @@ describe('trace context (node)', () => {
     expect(spanId).not.toMatch(/^0+$/);
   });
 
+  it.each(zeroCryptos)(
+    'writes a new trace and span id at every call from a crypto that %s and a working Math.random',
+    (_, standIn) => {
+      const headers = withCrypto(zeroCrypto(standIn), () =>
+        Array.from({ length: 5 }, () => partsOf(traceparent())),
+      );
+      expect(new Set(headers.map((header) => header.traceId)).size).toBe(5);
+      expect(new Set(headers.map((header) => header.spanId)).size).toBe(5);
+    },
+  );
+
   it('writes a header at once from Math.random held at 0, where there is no crypto', () => {
     let calls = 0;
     jest.spyOn(Math, 'random').mockImplementation(() => (++calls > GIVES_UP ? 0.5 : 0));

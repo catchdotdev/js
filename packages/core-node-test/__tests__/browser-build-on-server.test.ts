@@ -97,4 +97,26 @@ describe('the browser build, in a worker', () => {
     }
     send.mockRestore();
   });
+
+  it("reports with the page's trace when the page hands the worker a header to report with", async () => {
+    const send = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('', { status: 200 }));
+    // What the page posted to its worker: a call to traceparent() on the page.
+    const fromPage = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    init('test-key', '1.0.0', 'test', 'https://ingest.example');
+
+    const failure = new Error('the thumbnail did not render');
+    await log(failure.message, 'worker.js', undefined, undefined, failure, {
+      traceparent: fromPage,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const [body] = send.mock.calls
+      .map((call) => JSON.parse((call[1] as RequestInit).body as string))
+      .filter((sent) => sent.message === failure.message);
+    expect(body.traceId).toBe('4bf92f3577b34da6a3ce929d0e0e4736');
+    expect(body.spanId).toBe('00f067aa0ba902b7');
+    expect(JSON.stringify(body.meta ?? {})).not.toContain('traceparent');
+    send.mockRestore();
+  });
 });

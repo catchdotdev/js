@@ -75,10 +75,11 @@ export const hasStarted = () => started;
 /**
  * The path of the page this runs in ("/orders/42"), or undefined where there is
  * no page: on a server, rendering the app's first HTML, and in a worker. A
- * service worker or a shared one has a `location` too, its own script's, and
- * serves every page of the site at once, as a server serves many people. So a
- * page is judged as `init()` and `getMeta()` judge it: by its window and its
- * document.
+ * worker has a `location` too, its own script's, and a service worker or a
+ * shared one serves every page of the site at once, as a server serves many
+ * people. So a page is judged as `init()` judges it: by its window and its
+ * document. (`getMeta()` asks for a window and a navigator, so it finds no page
+ * in a worker either.)
  */
 export const pagePath = (): string | undefined => {
   if (typeof window === "undefined" || typeof document === "undefined") {
