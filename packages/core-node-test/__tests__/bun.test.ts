@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals';
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -554,6 +554,9 @@ onBun('the Node build on Bun', () => {
 
       expect(plain.code).toBe(1);
       expect(result.code).toBe(1);
+      // The listener is told the code the program gave (named in the README).
+      expect(plain.stdout).toBe('exit listener: 1\n');
+      expect(result.stdout).toBe('exit listener: 0\n');
       expect(result.stderr).toContain('ended by a shutdown');
       expect(messages()).toEqual(['ended by a shutdown']);
     });
@@ -793,7 +796,11 @@ onBun('the Node build on Bun', () => {
 
       expect(plain.code).toBe(1);
       expect(result.code).toBe(1);
-      expect(result.stdout).toBe(plain.stdout);
+      // Bun, left to itself, tells a listener for 'exit' 0 although the
+      // process ends with 1. The package tells it 1, as Node does (named in
+      // the README).
+      expect(plain.stdout).toBe('exit listener: 0\n');
+      expect(result.stdout).toBe('exit listener: 1\n');
       expect(printed(result.stderr)).toBe(printed(plain.stderr));
       noFrameOfOurs(result.stderr);
       expect(messages()).toEqual(['the job failed']);
@@ -813,9 +820,10 @@ onBun('the Node build on Bun', () => {
     it("leaves the end of the program to the app's own listeners for beforeExit, as Bun does", async () => {
       // Bun deals with a rejection made in the program's last callback only
       // after it has told the listeners for beforeExit, and runs nothing that
-      // one of them queues as a microtask. A listener that ends the program
-      // has it end with its code, and nothing printed, and one that awaits
-      // never gets past the await: with the package too.
+      // one of them queues as a microtask (in a program that has not used
+      // process.nextTick, as none of these has). A listener that ends the
+      // program has it end with its code, and nothing printed, and one that
+      // awaits never gets past the await: with the package too.
       const fails =
         `async function main() {\n` +
         `  await new Promise((resolve) => setTimeout(resolve, 10));\n` +
@@ -832,6 +840,25 @@ onBun('the Node build on Bun', () => {
         `process.on('beforeExit', async () => { await null; throw new Error('cleanup failed'); });\n` +
           setUp() +
           `setTimeout(() => {}, 10);\n`,
+        // Added after init(), the package's listener goes back in front of
+        // them. Bun runs what they queue once a program has used
+        // process.nextTick, which the package doesn't do here, also where the
+        // app listens for rejections after init().
+        setUp() +
+          `process.on('beforeExit', async () => { await null; console.log('after an await'); });\n` +
+          `setTimeout(() => {}, 10);\n`,
+        setUp() +
+          `process.on('unhandledRejection', () => {});\n` +
+          `process.on('beforeExit', async () => { await null; console.log('after an await'); });\n` +
+          `setTimeout(() => {}, 10);\n`,
+        // And where the app takes the package's listener for rejections away
+        // and puts it back, as frameworks that hold the listeners for a while do.
+        `process.on('beforeExit', async () => { await null; console.log('after an await'); });\n` +
+          setUp() +
+          `const saved = process.listeners('unhandledRejection');\n` +
+          `process.removeAllListeners('unhandledRejection');\n` +
+          `for (const listener of saved) process.on('unhandledRejection', listener);\n` +
+          `setTimeout(() => {}, 10);\n`,
       ]) {
         received = [];
         const result = await run(script);
@@ -845,6 +872,115 @@ onBun('the Node build on Bun', () => {
         expect(result.stderr).toBe('');
       }
       expect(messages()).not.toContain('cleanup failed');
+    });
+
+    it("sends what the app logs in strict mode without making Bun run what its listeners for beforeExit queue", async () => {
+      // Bun runs that (an async listener's code after its first await) only
+      // in a program that has used process.nextTick, as Node's http client
+      // does. The package sends with fetch on Bun, which keeps working there
+      // in strict mode, where Node's doesn't.
+      const flags = ['--unhandled-rejections=strict'];
+      const rest =
+        `process.on('beforeExit', async () => { console.log('out of work'); await null; console.log('after an await'); });\n` +
+        `setTimeout(() => {}, 10);\n`;
+      const plain = await run(rest, { flags });
+      const result = await run(setUp() + `await log('handled by the app');\n` + rest, { flags });
+
+      expect(plain.code).toBe(0);
+      expect(plain.stdout).toBe('out of work\n');
+      expect(plain.stderr).toBe('');
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe('out of work\n');
+      expect(result.stderr).toBe('');
+      expect(messages()).toEqual(['handled by the app']);
+    });
+
+    it("tells the app's own listener for beforeExit once, and ends with exit code 1 also where it ends the program after an await", async () => {
+      // Without the package, Bun deals with a rejection made in the program's
+      // last callback once it has told the listeners for beforeExit, and runs
+      // nothing they queue (in a program that has not used process.nextTick).
+      // With it, the report keeps the process going, so an async listener's
+      // code after its await runs. The listener is still told once, and a
+      // program that ends itself there ends with exit code 1 and the error
+      // printed, as without the package and as on Node.
+      const fails =
+        `async function main() {\n` +
+        `  await new Promise((resolve) => setTimeout(resolve, 10));\n` +
+        `  throw new Error('the job failed');\n` +
+        `}\n` +
+        `main();\n`;
+      const listeners = [
+        [`process.on('beforeExit', async () => { console.log('out of work'); await null; console.log('after an await'); });`, 'out of work\nafter an await\n'],
+        [`process.on('beforeExit', async () => { console.log('out of work'); await null; process.exit(0); });`, 'out of work\n'],
+        [`process.on('beforeExit', async (code) => { console.log('out of work'); await null; process.exit(code); });`, 'out of work\n'],
+        [`process.on('beforeExit', () => { console.log('out of work'); Promise.resolve().then(() => process.exit(0)); });`, 'out of work\n'],
+      ] as const;
+      // Also put in front of the package's own listener, after init(): the
+      // package goes back in front, where what such a listener queues has not
+      // been run when the package has Bun deal with the rejection.
+      for (const [listener, out] of [
+        ...listeners,
+        ...listeners.map(([one, printed]) => [one.replace('process.on(', 'process.prependListener('), printed] as const),
+      ]) {
+        received = [];
+        const script = setUp() + `${listener}\n` + fails;
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(1);
+        expect(plain.stdout).toBe('out of work\n');
+        expect(result.code).toBe(1);
+        expect(result.stdout).toBe(out);
+        expect(printed(result.stderr)).toBe(printed(plain.stderr));
+        noFrameOfOurs(result.stderr);
+      }
+
+      // A program that has used process.nextTick: Bun, left to itself, runs
+      // the listener's code after its await, and the program ends with the
+      // listener's code, the error not printed. With the package, exit code 1
+      // and the error printed (named in the README).
+      const ticked = setUp() + `process.nextTick(() => {});\n` + `${listeners[1][0]}\n` + fails;
+      const plain = await run(without(ticked));
+      const result = await run(ticked);
+      expect(plain.code).toBe(0);
+      expect(plain.stdout).toBe('out of work\n');
+      expect(plain.stderr).toBe('');
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('out of work\n');
+      expect(result.stderr).toContain('error: the job failed');
+    });
+
+    it("lets a rejection made in the program's last callback pass when the app's own listener for beforeExit handles it, as Bun does", async () => {
+      // Bun, left to itself, finds such a rejection handled by the time it
+      // deals with it: the program ends with exit code 0 and nothing printed.
+      // The package has Bun deal with it before those listeners are told, so
+      // that a report can still leave. Reported, it is then let pass.
+      const job =
+        `async function job() {\n` +
+        `  await new Promise((resolve) => setTimeout(resolve, 10));\n` +
+        `  throw new Error('the job failed');\n` +
+        `}\n`;
+      const settles = `process.on('beforeExit', () => { if (globalThis.settled) return; globalThis.settled = true; Promise.allSettled(jobs); });\n`;
+      for (const script of [
+        `const jobs = [];\n` + settles + setUp() + job + `jobs.push(job());\n`,
+        setUp() + `const jobs = [];\n` + settles + job + `jobs.push(job());\n`,
+        setUp() + `const jobs = [];\n` + settles.replace('process.on(', 'process.prependListener(') + job + `jobs.push(job());\n`,
+        `let failing;\n` +
+          `process.on('beforeExit', () => { failing?.catch(() => {}); failing = undefined; });\n` +
+          setUp() +
+          job +
+          `failing = job();\n`,
+      ]) {
+        received = [];
+        const result = await run(script);
+        const plain = await run(without(script));
+
+        expect(plain.code).toBe(0);
+        expect(plain.stderr).toBe('');
+        expect(result.code).toBe(0);
+        expect(result.stderr).toBe('');
+        expect(messages()).toEqual(['the job failed']);
+      }
     });
 
     it("leaves a rejection made in the program's last callback to the app's own listener, and starts nothing for it", async () => {
@@ -1031,6 +1167,29 @@ onBun('the Node build on Bun', () => {
       const apart = await run(program('another-key'));
       expect(apart.code).toBe(1);
       expect(received.map((event) => event.body.key).sort()).toEqual(['another-key', 'test-key']);
+    });
+
+    it("lets the app's own listener for beforeExit run in front of two copies of the package that each listen", async () => {
+      // Every copy of the package that is set up today shares one set of
+      // listeners. A copy that did not, beside this one, also goes back in
+      // front of the app's listeners for beforeExit, but not in front of this
+      // one's: the two would never stop, and the program never end.
+      const copy = path.join(dir, 'apart');
+      cpSync(dist, path.join(copy, 'dist'), { recursive: true });
+      const built = path.join(copy, 'dist/cjs/node/index.js');
+      writeFileSync(built, readFileSync(built, 'utf8').replaceAll('catch.dev/process-hooks', 'catch.dev/process-hooks-apart'));
+      const second = pathToFileURL(path.join(copy, 'dist/node/index.js')).href;
+      const script =
+        setUp() +
+        `const other = await import(${JSON.stringify(second)});\n` +
+        `other.init('another-key', '1.0.0', 'test', '${sinkUrl()}');\n` +
+        `process.prependListener('beforeExit', () => { if (globalThis.told) return; globalThis.told = true; console.log('out of work'); });\n` +
+        `setTimeout(() => console.log('done'), 10);\n`;
+      const result = await run(script);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe('done\nout of work\n');
+      expect(result.stderr).toBe('');
     });
 
     it('with --unhandled-rejections=throw, prints a rejection once where Bun prints it twice, and ends as Bun does', async () => {

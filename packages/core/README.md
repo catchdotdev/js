@@ -177,10 +177,14 @@ What does differ from a process without the SDK:
   `uncaughtException` that is added in that time is handed the crash, and decides
   what becomes of the process. If the program ends in that time by itself (a shutdown
   handler that calls `process.exit(0)`), the SDK prints the error and sets the exit
-  code to 1, as the crash would have. In a worker thread it ends the worker with exit
+  code to 1, as the crash would have; a listener of yours for `exit` is still told the
+  code your program gave. In a worker thread it ends the worker with exit
   code 1 and tells its parent, whose `Worker` emits `error`, as the crash would have;
-  where something began to listen for `exit` after the crash, the error is printed
-  and the parent hears only the exit code.
+  code of yours that catches what `process.exit()` throws there (a `try`/`catch`
+  around it) is handed the error first. Where something began to listen for `exit`
+  after the crash, the error is printed and the parent hears only the exit code, and
+  so it is on Node before 20.16 (and 22 before 22.3), which have no
+  `process.getBuiltinModule` for the SDK to tell a worker by.
 - Above an uncaught exception, Node prints the line of source it was thrown from.
   Handed back by the SDK, the error is thrown from the SDK's file, so that is the line
   shown. Above an unhandled rejection Node shows a line of its own
@@ -190,7 +194,7 @@ What does differ from a process without the SDK:
 - A listener for `uncaughtExceptionMonitor` sees a crash that the SDK held back twice:
   when it happened, and when the SDK hands it back.
 - With `--unhandled-rejections=strict`, Node also prints its warning about the
-  rejection before the process ends. If your app listens for `unhandledRejection` in
+  rejection before the process ends (and tells a listener for `warning` of it). If your app listens for `unhandledRejection` in
   that mode (and not for `uncaughtException`), the process ends at once, as it does
   without the SDK, and the rejection is not reported: there is no moment for a report
   to leave in.
@@ -224,8 +228,19 @@ Bun ([below](#bun)) deals with rejections in its own way. What the SDK does ther
   `async main()` that fails as a script ends) only after it has emitted
   `beforeExit`, and then ends the process at once. The SDK has Bun deal with it as
   `beforeExit` is emitted, while the report can still leave: the process ends a
-  moment later, with exit code 1 and the error printed as before, and your
-  listener for `beforeExit` is called a second time. When your app listens for
+  moment later, with exit code 1 and the error printed as before. In that moment,
+  what an async listener of yours for `beforeExit` does after an `await` runs, and
+  if it ends the process, the exit code is still 1 and the error is printed; as with
+  any listener of yours that ends the process at once, the report may not have left
+  by then. (Bun,
+  left to itself, runs that code only in a program that has used `process.nextTick`,
+  directly or through a module that does, such as `node:http`. There, a listener
+  that ends the process ends it with its own code, and the error is not printed.) A
+  listener for `exit` is told 1, as on Node, where Bun tells it 0 or the code your
+  app set. If your listener for `beforeExit` handles the rejection
+  (`Promise.allSettled` over the work it started, or a `.catch` it adds), the
+  process goes on, as it does without the SDK; the rejection is reported, and your
+  listener is called a second time. When your app listens for
   `unhandledRejection` itself, the SDK leaves such a rejection to Bun, and it is
   not reported. In a worker thread Bun does nothing with such a rejection: the
   worker ends with exit code 0, and its parent hears nothing. The SDK reports it,
@@ -289,6 +304,10 @@ these differences:
   then what the promise was rejected with: an error twice, and any other value once in
   the error Bun wraps it in (`ERR_UNHANDLED_REJECTION`) and once as it is. With the SDK
   it prints the first only. The report has the value as it is.
+- A rejection made in the program's last callback, in a program that has never used
+  `process` itself: Bun prints it as it prints one made earlier, twice with `throw`, and
+  followed by its warnings with `strict`. The SDK uses `process`, and Bun then prints the
+  error once, as it does in any program that uses `process`.
 - A listener for `uncaughtExceptionMonitor` is told of a crash twice, as on Node. A
   rejection that Bun raised as an exception (with `throw` or `strict`, and a program
   that fails as it starts) is called an `uncaughtException` the second time.
@@ -361,7 +380,10 @@ the same program on Node, or on Bun without the SDK.
 - **`process.exitCode`** reads 0, where it reads `undefined` on Node, once a crash
   that the SDK held back has been handed to a listener for `uncaughtException` that your
   app added while the report left. Bun keeps an exit code once one has been set, and the
-  SDK sets 1 while it holds a crash, as Bun does as it prints one.
+  SDK sets 1 while it holds a crash, as Bun does as it prints one. The SDK then puts back
+  the code from before the crash, so where your app set 1 itself in that time, or Bun
+  did for a rejection it warned about (`--unhandled-rejections=warn-with-error-code`),
+  the process ends with 0.
 - **Once Bun has emitted `beforeExit`**, it ends the process over an uncaught exception
   at once and tells no listener, yours included (Bun 1.3). An exception thrown in work
   that a `beforeExit` listener started is printed, and not reported. A rejection there

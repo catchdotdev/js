@@ -977,6 +977,38 @@ describe('a crashing process (node)', () => {
     }
   });
 
+  it("tells a worker thread's parent about the error also when the worker's code catches what process.exit() throws while it is reported", async () => {
+    // The package ends such a worker by throwing the crash from its listener
+    // for 'exit', which process.exit() throws on to whoever called it. Code
+    // that catches it there is handed the error (named in the README), and
+    // the worker still ends with exit code 1, with its parent told.
+    firstAnswerAfterMs = 1500;
+    const worker = path.join(dir, 'worker-that-catches.mjs');
+    const parent =
+      `import { Worker } from 'node:worker_threads';\n` +
+      `const worker = new Worker(${JSON.stringify(worker)});\n` +
+      `worker.on('error', (error) => console.log('parent heard: ' + error.message));\n` +
+      `worker.on('exit', (code) => console.log('worker exit code: ' + code));\n` +
+      `setTimeout(() => { console.log('the parent gave up'); process.exit(9); }, 5000).unref();\n`;
+    const crash = `setInterval(() => {}, 60000);\nsetTimeout(() => { throw new Error('failed in the worker'); }, 10);\n`;
+    for (const ends of [
+      `setTimeout(() => { try { process.exit(0); } catch (error) { console.log('caught: ' + error.message); } }, 300);\n`,
+      `setTimeout(() => { Promise.resolve().then(() => process.exit(0)).catch((error) => console.log('caught: ' + error.message)); }, 300);\n`,
+      `process.on('unhandledRejection', (reason) => console.log('a rejection: ' + reason.message));\n` +
+        `setTimeout(async () => { await null; process.exit(0); }, 300);\n`,
+    ]) {
+      received = [];
+      writeFileSync(worker, setUp() + crash + ends);
+      const result = await run(parent);
+
+      expect(result.stdout).toContain('parent heard: failed in the worker\n');
+      expect(result.stdout).toContain('worker exit code: 1\n');
+      expect(result.stdout).not.toContain('the parent gave up');
+      expect(result.code).toBe(0);
+      expect(messages()).toEqual(['failed in the worker']);
+    }
+  });
+
   it("runs a worker's listener for 'exit' that came after the crash, and its parent then hears only of the exit code", async () => {
     // Thrown from a listener for 'exit', the error would keep the ones after
     // it from running. One that the app added after the crash runs, and the
@@ -1137,16 +1169,23 @@ describe('a crashing process (node)', () => {
     // end it in that time. Without this package it had ended at the crash,
     // with the error printed and exit code 1.
     firstAnswerAfterMs = 1000;
-    const result = await run(
+    const script =
       setUp() +
-        `setInterval(() => {}, 60000);\n` +
-        `setTimeout(() => { throw new Error('crashed, then exited'); }, 10);\n` +
-        `setTimeout(() => process.exit(0), 200);\n`,
-    );
+      `process.on('exit', (code) => console.log('exit listener: ' + code));\n` +
+      `setInterval(() => {}, 60000);\n` +
+      `setTimeout(() => { throw new Error('crashed, then exited'); }, 10);\n` +
+      `setTimeout(() => process.exit(0), 200);\n`;
+    const result = await run(script);
+    const plain = await run(without(script));
 
+    expect(plain.code).toBe(1);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('Error: crashed, then exited');
     expect(result.ms).toBeLessThan(900);
+    // A listener for 'exit' is told the code the program gave (named in the
+    // README).
+    expect(plain.stdout).toBe('exit listener: 1\n');
+    expect(result.stdout).toBe('exit listener: 0\n');
   });
 
   it('lets Node print an unhandled rejection, as it does', async () => {

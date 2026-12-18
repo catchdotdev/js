@@ -59,6 +59,12 @@ type Reporter = (thrown: unknown, last: boolean, seen?: Set<string>) => Promise<
 // only the first installs the listeners.
 const SHARED = Symbol.for("catch.dev/process-hooks");
 
+// What marks this package's listener for 'beforeExit' on Bun, in whichever
+// copy of it (see the end of the file).
+const OUT_OF_WORK = Symbol.for("catch.dev/out-of-work");
+const isOutOfWork = (listener: unknown): boolean =>
+  typeof listener === "function" && OUT_OF_WORK in listener;
+
 // Next.js 16 sets this once it has put its own handler in front of every
 // `unhandledRejection` listener (see onRejection).
 const NEXT_REJECTION_FILTER = Symbol.for("next.unhandledRejectionFilter");
@@ -175,6 +181,21 @@ const isErrorLike = (value: unknown): boolean =>
 
 /** Whether this is Bun, which runs this build as Node does. */
 const bun = typeof process !== "undefined" && typeof process.versions?.bun === "string";
+
+/**
+ * Run `job` once the code that is running now is done.
+ *
+ * On Bun from a microtask, not process.nextTick: once a program has used that,
+ * Bun runs what its listeners for 'beforeExit' queue (an async one's code
+ * after its first `await`), which it never runs otherwise (Bun 1.3), and this
+ * package is not to be what makes it. On Node from process.nextTick: Node
+ * 22.13 and later throw from queueMicrotask while they raise the second and
+ * later rejections of a turn.
+ */
+const soon = (job: () => void): void => {
+  if (bun) queueMicrotask(job);
+  else process.nextTick(job);
+};
 
 /**
  * Have Bun write out an error's stack now, for a report that starts later.
@@ -403,6 +424,16 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // left waiting when the event loop ran out of work (see the end of this
   // file).
   let draining = false;
+  // On Bun: for each crash held back as the event loop ran out of work, what
+  // marks that the app's own listeners for 'beforeExit' have all been told of
+  // it (see handBack and the end of this file).
+  const toldAtEnd: Array<() => void> = [];
+  // On Bun: the rejections among such crashes, each with what marks that the
+  // app has handled it since (see onRejection).
+  const whenHandled = new WeakMap<object, () => void>();
+  // On Bun: what puts this package's listener for 'beforeExit' back in front
+  // of the app's own (see the end of this file).
+  let keepInFront: (() => void) | undefined;
   // The crash `hold` was made a listener for, and where Node said it came from.
   let awaited: unknown = NOTHING;
   let awaitedOrigin = "uncaughtException";
@@ -602,6 +633,8 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
    * other crashes of its turn go back after it (see Turn), and `came` says
    * where the crash came (see Came). `setsCode`: on Bun, the exit code is set
    * to 1 while it is held, as Bun sets it as it prints an exception.
+   * `handledSince`: on Bun, whether the app has handled the rejection since,
+   * in what its listeners for 'beforeExit' did (see onRejection).
    */
   const handBack = (
     error: unknown,
@@ -609,6 +642,7 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     asRejection: () => boolean,
     came: Came = "inTurn",
     setsCode = false,
+    handledSince: () => boolean = () => false,
   ): void => {
     ending = true;
     let done = false;
@@ -620,6 +654,14 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     // it: the worker ends as if nothing had happened, and its parent hears
     // nothing. Reported, and then dropped as Bun drops it.
     const dropped = came === "atEnd" && !mainThread();
+    // Where the event loop had run out of work: whether Bun is still telling
+    // the listeners for 'beforeExit' (see endedSomeOtherWay).
+    let telling = came === "atEnd";
+    if (telling) {
+      toldAtEnd.push(() => {
+        telling = false;
+      });
+    }
     const codeBefore = process.exitCode;
     if (setsCode) process.exitCode = 1;
     if (turn) {
@@ -645,8 +687,15 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // Bun, left to itself, never deals with what came where the event loop
       // had run out of work if the program ends itself first, in a listener
       // for `beforeExit`; in a worker thread, it never deals with it at all.
-      // Nothing is printed then, and the exit code is the program's.
-      if (dropped || (came === "atEnd" && turn && sameTurn === turn)) return;
+      // Nothing is printed then, and the exit code is the program's. Only as
+      // Bun tells those listeners: what they leave for later (an async one's
+      // code after its first `await`) Bun runs only in a program that has used
+      // process.nextTick, and the crash is then lost if that code ends the
+      // process. It runs now because the report keeps the process going, and a
+      // program that ends itself there still owes the crash, as on Node (named
+      // in the README). Unless the app has handled the rejection there:
+      // nothing is owed then.
+      if (dropped || (telling && turn && sameTurn === turn) || handledSince()) return;
       // In a worker thread, Node prints nothing of a crash: it ends the worker
       // with exit code 1 and tells its parent, whose Worker emits 'error'.
       // Thrown from the last listener for 'exit', the crash still is, once
@@ -668,6 +717,15 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
         cameBack = false;
         ending = false;
         process.exitCode = 1;
+        // Thrown out of process.exit(), where the app can catch it (a
+        // try/catch, a promise chain's .catch): the worker then ran on, its
+        // crash neither printed nor handed back, and its parent never heard
+        // that it ended. Unless it has come round by then, it is thrown again
+        // from a microtask, where nothing of the app's can catch it. (Not from
+        // process.nextTick, which does nothing once the process is exiting.)
+        queueMicrotask(() => {
+          if (!cameBack) throw error;
+        });
         throw error;
       }
       sayError(error);
@@ -756,6 +814,13 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
           forget();
           return;
         }
+        if (handledSince() && (turn?.after.length ?? 0) === 0) {
+          // Handled by the app in what its listeners for 'beforeExit' did: Bun,
+          // left to itself, lets the rejection pass, and the process goes on
+          // to its end. So it does here, and this package goes on as before.
+          forget();
+          return;
+        }
         // A listener of the app's that has come since takes the crash, and
         // decides what becomes of the process: the exit code is not the
         // crash's, as it is not where such a listener was there before. Bun
@@ -774,6 +839,25 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
         } catch {
           // Thrown, then: nothing of this package's may be what ends the
           // process in place of the app's own error.
+        }
+        if (rejected && bun && came === "atEnd") {
+          // Bun, left to itself, deals with a rejection made in the program's
+          // last callback once it has told the listeners for 'beforeExit': it
+          // prints it and ends the process, with exit code 1. Given back now,
+          // in a turn of its own, it is a crash that Bun tells those listeners
+          // of again first: the app's would be called a second time, which
+          // never happens without this package. So the process ends here, as
+          // Bun would have ended it: every crash of the turn printed, and exit
+          // code 1. (A listener for 'exit' is told 1, as on Node. Bun, left to
+          // itself, tells it the code the app had set, or 0.)
+          sayError(error);
+          for (const { value } of turn?.after ?? []) sayError(value);
+          try {
+            process.exit(1);
+          } catch {
+            // A listener of the app's for 'exit' threw: as at any other end.
+          }
+          return;
         }
         if (rejected) {
           // It came as a rejection and goes back as one, so that it is raised
@@ -1056,6 +1140,21 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // with prependOnceListener, or a test runner that steps aside to pass
       // the rejection on). Found alone then, this package gave the rejection
       // back, and Bun ended a process that the app had kept.
+      //
+      // As the event loop runs out of work (see the end of this file), Bun
+      // goes on to tell the app's own listeners for 'beforeExit', which may
+      // handle the rejection: a `.catch` added there, or Promise.allSettled
+      // over the work the app started. Bun, left to itself, then lets it pass.
+      // Bun says so only once the microtasks after them have run, and by then
+      // an async listener's code after an `await` has run too, which Bun runs
+      // without this package only in a program that has used
+      // process.nextTick: handled there, it is let pass all the same.
+      let handled = false;
+      if (draining && isObject(promise)) {
+        whenHandled.set(promise, () => {
+          handled = true;
+        });
+      }
       handBack(
         reason,
         reportAll(reason, true),
@@ -1067,6 +1166,8 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
           return othersForRejections() === 0;
         },
         draining ? "atEnd" : "inTurn",
+        false,
+        () => handled,
       );
       return;
     }
@@ -1211,6 +1312,12 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   };
 
   process.on("newListener", (event: unknown, listener: unknown) => {
+    if (event === "beforeExit" && keepInFront && !isOutOfWork(listener)) {
+      // Whether the new one goes in front of this package's listener is seen
+      // once it is in place.
+      soon(keepInFront);
+      return;
+    }
     if (event !== "unhandledRejection" || byUs) return;
     if (listener === onRejection) {
       // This package's listener, about to be registered by something else (a
@@ -1219,7 +1326,7 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // at all is looked at once this one is in place.
       remove();
       listening = true;
-      process.nextTick(settle);
+      soon(settle);
       return;
     }
     // Something else is about to listen for rejections (Node says so before
@@ -1235,14 +1342,14 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // Whether the new one goes in front of this package's listener is seen
       // once it is in place.
       inFront = true;
-      process.nextTick(lookWhereItIs);
+      soon(lookWhereItIs);
     }
   });
   process.on("removeListener", (event: unknown, listener: unknown) => {
     if (event !== "unhandledRejection" || byUs) return;
     if (listener === onRejection) {
       // Taken away by something that clears the listeners for this event.
-      process.nextTick(settle);
+      soon(settle);
       return;
     }
     // The last of the others may just have gone (a listener added with `once`
@@ -1265,10 +1372,12 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     // let start what it never runs without this package. (Bun 1.3.)
     //
     // In front of the app's own listeners for `beforeExit`: Bun has run every
-    // microtask by then but the ones they queue, which it never runs, and
-    // which draining here would run. And only when Bun itself says that the
-    // event loop is out of work, not when a library emits the event by hand,
-    // in the middle of its turn: draining then ran its microtasks out of turn.
+    // microtask by then but the ones they queue, which it runs only in a
+    // program that has used process.nextTick, and which draining here would
+    // run. (So this package's listener goes back in front of one that the app
+    // puts there.) And only when Bun itself says that the event loop is out of
+    // work, not when a library emits the event by hand, in the middle of its
+    // turn: draining then ran its microtasks out of turn.
     const jsc = builtin<{ drainMicrotasks?: unknown }>("bun:jsc");
     const outOfWork = (): void => {
       try {
@@ -1287,12 +1396,49 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
           } finally {
             draining = false;
           }
+          // A crash held back in that drain is left to the app's own listeners
+          // for 'beforeExit' while Bun tells them, and no longer (see handBack).
+          // They come after this package's listener: a microtask queued here
+          // runs once they have all been told, and before any that they queued.
+          if (toldAtEnd.length > 0) {
+            const told = toldAtEnd.splice(0);
+            queueMicrotask(() => {
+              for (const done of told) done();
+            });
+          }
         }
       } catch {
         // Then as Bun does it.
       }
     };
+    // Another copy of this package's is not one of the app's: two that each
+    // went back in front of the other would never stop.
+    Object.defineProperty(outOfWork, OUT_OF_WORK, { value: true });
     process.prependListener("beforeExit", outOfWork);
+    keepInFront = () => {
+      try {
+        const all = process.listeners("beforeExit") as unknown[];
+        const at = all.indexOf(outOfWork);
+        // Taken away (by removeAllListeners), or in front already.
+        if (at < 0 || all.slice(0, at).every(isOutOfWork)) return;
+        process.removeListener("beforeExit", outOfWork);
+        process.prependListener("beforeExit", outOfWork);
+      } catch {
+        // Then where it is.
+      }
+    };
+    // Bun says so when a rejection that its listeners were told of is handled
+    // after all.
+    process.on("rejectionHandled", (promise: unknown) => {
+      try {
+        const handled = isObject(promise) ? whenHandled.get(promise) : undefined;
+        if (!handled) return;
+        whenHandled.delete(promise as object);
+        handled();
+      } catch {
+        // Then it ends the process as a rejection nobody handled.
+      }
+    });
   }
 
   if (fromWarnings) {

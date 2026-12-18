@@ -102,6 +102,10 @@ const triggers = {
   // mode and with whatever was thrown, without its handling of rejections.
   failsAtTheTop: (r) => `throw ${r};`,
   rejectsAtTheTop: (r) => `await Promise.reject(${r});`,
+  // A rejection made in the program's last callback, once the timers of the
+  // tail below have run: nothing is left to keep the program going. Bun deals
+  // with it only once it has said that the event loop is out of work.
+  rejectAtTheEnd: (r) => `setTimeout(() => { Promise.reject(${r}); }, 320);`,
 };
 // These two go last in the program: nothing after them runs.
 const last = new Set(['failsAtTheTop', 'rejectsAtTheTop']);
@@ -129,6 +133,10 @@ const listeners = {
     `process.on('unhandledRejection', runner);`,
   rejectionHandled: `process.on('rejectionHandled', () => console.log('H'));`,
   warning: `process.on('warning', (w) => console.log('W ' + w.name));`,
+  // An async listener for the end of the event loop: Bun, left to itself,
+  // runs its code after the await only in a program that has used
+  // process.nextTick, which none of these does.
+  beforeExit: `process.on('beforeExit', async () => { console.log('B'); await null; console.log('B after'); });`,
 };
 
 const modes = [
@@ -196,12 +204,20 @@ const withoutSecondSighting = (out) =>
     .join('\n');
 
 // Named in the README: in "strict" mode Node goes on to print its warning
-// about a rejection whose crash was held back.
-const withoutWarnings = (err) =>
-  err
-    .split('\n')
-    .filter((line) => !/UnhandledPromiseRejectionWarning|Use `node --trace-warnings/.test(line))
-    .join('\n');
+// about a rejection whose crash was held back (with the error's frames, where
+// it is an error).
+const withoutWarnings = (err) => {
+  const kept = [];
+  let inWarning = false;
+  for (const line of err.split('\n')) {
+    if (/UnhandledPromiseRejectionWarning|Use `node --trace-warnings/.test(line)) inWarning = true;
+    else if (!(inWarning && /^\s+at /.test(line))) {
+      inWarning = false;
+      kept.push(line);
+    }
+  }
+  return kept.join('\n');
+};
 
 /** Whether every line of `few` is in `many`, in that order. */
 function within(few, many) {
@@ -223,6 +239,9 @@ function blocks(err) {
   return all.map((block) => block.join('\n'));
 }
 const isWarning = (block) => /^UnhandledPromiseRejectionWarning/.test(block);
+// Bun's warning about a rejection that was handled after it was said to be
+// unhandled: printed where the program, running on, handles one late.
+const isHandledLate = (block) => /^PromiseRejectionHandledWarning: /.test(block);
 
 // A thrown value that is not an error is printed again under "error", where Bun
 // showed the line it was thrown from.
@@ -295,8 +314,9 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
   const plainBlocks = errOf(plainErr);
   const sdkBlocks = errOf(sdkErr);
   // The same blocks in the same order. With "throw", a run of the same block
-  // (Bun's own two of one rejection, or two rejections that print alike) may
-  // be shorter with the package, down to half: never longer, and never gone.
+  // (Bun's own two of one rejection, or two rejections that print alike) is
+  // as long with the package, where it left the rejections to Bun, or half as
+  // long, where it printed them: never anything else.
   const sameBlocks = (plainAll, sdkAll) => {
     if (!mode.endsWith('=throw')) return plainAll.join('\n') === sdkAll.join('\n');
     const runs = (all) =>
@@ -313,8 +333,7 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
       plainRuns.every(
         ({ block, times }, at) =>
           sdkRuns[at].block === block &&
-          sdkRuns[at].times <= times &&
-          sdkRuns[at].times >= Math.ceil(times / 2),
+          (sdkRuns[at].times === times || sdkRuns[at].times * 2 === times),
       )
     );
   };
@@ -322,8 +341,13 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
   // error; with "strict", it is printed also where Bun ends the process first.
   const others = (all) => all.filter((block) => !isWarning(block));
   const warnings = (all) => all.filter(isWarning);
+  // In a program that has never used \`process\`, Bun prints a rejection made
+  // in its last callback as it prints one made earlier: with "strict", its
+  // warnings follow the error. The package uses \`process\`, and Bun then
+  // prints the error alone, as in any program that uses it.
+  const neverUsedProcess = trigger === 'rejectAtTheEnd' && listener === 'none';
   const knownWarnings = mode.endsWith('=strict')
-    ? among(warnings(plainBlocks), warnings(sdkBlocks))
+    ? neverUsedProcess || among(warnings(plainBlocks), warnings(sdkBlocks))
     : among(warnings(plainBlocks), warnings(sdkBlocks)) &&
       warnings(plainBlocks).length === warnings(sdkBlocks).length;
   const sameEnd = plain.code === sdk.code && plain.signal === sdk.signal;
@@ -333,7 +357,13 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
   const sameTurnRejection = /=(throw|strict)$/.test(mode) && trigger === 'rejectThenThrow';
   const sightings = sightingsKnown(plain.out, sdk.out, sameTurnRejection);
   const plainOut = withoutSightings(plain.out);
-  const sdkOut = withoutSightings(sdk.out);
+  // Where Bun, left to itself, deals with a rejection made in the program's
+  // last callback, the package tells a listener for 'exit' 1 where Bun tells
+  // it 0, and an async listener for 'beforeExit' gets past its await.
+  const atTheEnd = trigger === 'rejectAtTheEnd' && mode === '';
+  const sdkOut = withoutSightings(sdk.out)
+    .map((line) => (atTheEnd && line === 'exit event 1' ? 'exit event 0' : line))
+    .filter((line) => !(atTheEnd && line === 'B after'));
   if (
     sameEnd &&
     sightings &&
@@ -357,6 +387,7 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
     crashed &&
     sightings &&
     within(plainOut.filter(Boolean), sdkOut.filter(Boolean)) &&
+    printedAgain.length === others(sdkBlocks).filter((block) => !isHandledLate(block)).length &&
     sameBlocks(others(plainBlocks), printedAgain) &&
     among(warnings(plainBlocks), warnings(sdkBlocks))
   ) {
@@ -432,7 +463,13 @@ async function one({ mode, trigger, how, reason, value, listener, code, place })
     return;
   }
 
-  const outKnown = withoutSecondSighting(plain.out) === withoutSecondSighting(sdk.out);
+  // With "strict", a listener for 'warning' is told of that warning too.
+  const withoutWarningEvents = (out) =>
+    withoutSecondSighting(out)
+      .split('\n')
+      .filter((line) => !(mode.endsWith('strict') && line === 'W UnhandledPromiseRejectionWarning'))
+      .join('\n');
+  const outKnown = withoutWarningEvents(plain.out) === withoutWarningEvents(sdk.out);
   const errKnown =
     plainErr === sdkErr ||
     (mode.endsWith('strict') && withoutWarnings(plainErr) === withoutWarnings(sdkErr));

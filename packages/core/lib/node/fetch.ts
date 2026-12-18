@@ -6,6 +6,8 @@ export type Answer = { status: number; retryAfterSeconds?: number };
 
 const TIMEOUT_MS = 10 * 1000;
 
+const bun = typeof process !== "undefined" && typeof process.versions?.bun === "string";
+
 const waitAsked = (header: unknown): number | undefined => {
   const seconds = Number(header);
   return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
@@ -22,8 +24,11 @@ export async function post(url: string, body: unknown): Promise<Answer> {
   // uncaught exception straight away, and from then on no fetch in that process
   // ever gets an answer (Node 22.13 and 22.19: tried at once, seconds later,
   // and with fetch already used before). Node's own http client keeps working,
-  // so in that mode it is what sends, from the start.
-  if (rejectionMode() === "strict") {
+  // so in that mode it is what sends, from the start. Not on Bun, where fetch
+  // keeps working (Bun 1.3), and where a program that has used the http client
+  // runs what its listeners for 'beforeExit' queue, which it never runs
+  // otherwise.
+  if (rejectionMode() === "strict" && !bun) {
     const client = httpClient(url);
     if (client) return postWith(client, url, body);
   }
