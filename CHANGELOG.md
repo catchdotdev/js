@@ -23,14 +23,15 @@ Bun
   `process.exit()` it had queued used to set the code.
 - A rejection made in a program's last callback (an `async main()` that fails as a
   script ends) is reported, in a worker thread too. Bun ended the process as soon as it
-  had told the SDK of it, so the report never left. The process then ends with exit
-  code 1 and the error printed, as without the SDK, also where an async listener of the
-  app's for `beforeExit` ends it after an `await`. Where that listener handles the
-  rejection, the process goes on, as without the SDK.
+  had told the SDK of it, so the report never left. The process then ends as without
+  the SDK: with exit code 1 and the error printed, also where an async listener of the
+  app's for `beforeExit` ends it after an `await`, and with the app's code where that
+  listener handles the rejection. What that listener starts runs to its end.
 - What an async listener of the app's for `beforeExit` does after an `await` runs only
-  where it runs without the SDK: in a program that has used `process.nextTick`, directly
-  or through a module such as `node:http`. The SDK used it once the app added a listener
-  for rejections after `init()`, or put the SDK's back, and, with
+  where Bun runs it without the SDK: in a program that has used `process.nextTick`,
+  directly or through a module such as `node:http`, or while something is still running,
+  a report on its way included. The SDK used `process.nextTick` once the app added a
+  listener for rejections after `init()`, or put the SDK's back, and, with
   `--unhandled-rejections=strict`, to send what the app logs, which now goes with `fetch`.
 - The stack of a program that failed as it started, in a top-level `await`, keeps its
   message.
@@ -39,8 +40,9 @@ Node.js
 
 - A worker thread that crashes, and ends itself with `process.exit()` while the report
   leaves, ends with exit code 1, and its parent's `Worker` emits `error`, as without the
-  SDK, also where the worker's code catches what `process.exit()` throws. The parent
-  used to hear only the exit code. On Node 20.16 and later, and 22.3 and later.
+  SDK, also where the worker's code catches what `process.exit()` throws, and where it
+  then calls `process.exit()` again. The parent used to hear only the exit code. On
+  Node 20.16 and later, and 22.3 and later.
 
 ## @catch.dev/feedback 0.1.1
 

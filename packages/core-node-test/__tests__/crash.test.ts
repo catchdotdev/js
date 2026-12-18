@@ -996,12 +996,64 @@ describe('a crashing process (node)', () => {
       `setTimeout(() => { Promise.resolve().then(() => process.exit(0)).catch((error) => console.log('caught: ' + error.message)); }, 300);\n`,
       `process.on('unhandledRejection', (reason) => console.log('a rejection: ' + reason.message));\n` +
         `setTimeout(async () => { await null; process.exit(0); }, 300);\n`,
+      // A shutdown that ends the worker itself when it fails, as many do: a
+      // second process.exit() tells no listener for 'exit', and the code it
+      // was given would have been the worker's.
+      `setTimeout(() => { try { process.exit(0); } catch (error) { console.log('caught: ' + error.message); process.exit(0); } }, 300);\n`,
+      `setTimeout(() => { try { process.exit(0); } catch (error) { console.log('caught: ' + error.message); process.exit(4); } }, 300);\n`,
+      `setTimeout(() => { try { process.exit(0); } catch (error) { console.log('caught: ' + error.message); process.exit(); } }, 300);\n`,
+      `setTimeout(async () => { try { await null; process.exit(0); } catch (error) { console.log('caught: ' + error.message); process.exit(4); } }, 300);\n`,
+      `setTimeout(() => { try { process.exit(0); } finally { process.exit(2); } }, 300);\n`,
+      `setTimeout(() => { try { process.exit(0); } catch (error) { console.log('caught: ' + error.message); process.exitCode = 3; } }, 300);\n`,
     ]) {
       received = [];
       writeFileSync(worker, setUp() + crash + ends);
       const result = await run(parent);
 
       expect(result.stdout).toContain('parent heard: failed in the worker\n');
+      expect(result.stdout).toContain('worker exit code: 1\n');
+      expect(result.stdout).not.toContain('the parent gave up');
+      expect(result.code).toBe(0);
+      expect(messages()).toEqual(['failed in the worker']);
+    }
+  });
+
+  it("tells a worker thread's parent of the error that ends it, when the worker's code throws its own over what process.exit() throws", async () => {
+    // Its own error, with the crash as its cause, is what ends the worker
+    // then: with exit code 1, as for any crash, and with the parent told of
+    // it. And in strict mode, a rejection whose listener ends the worker:
+    // Node 22.13 to 22.19 throw from queueMicrotask in such a listener, and
+    // the parent heard of that instead of the crash.
+    firstAnswerAfterMs = 1500;
+    const worker = path.join(dir, 'worker-that-throws-its-own.mjs');
+    const parent =
+      `import { Worker } from 'node:worker_threads';\n` +
+      `const worker = new Worker(${JSON.stringify(worker)});\n` +
+      `worker.on('error', (error) => console.log('parent heard: ' + error.message + (error.cause ? ' (' + error.cause.message + ')' : '')));\n` +
+      `worker.on('exit', (code) => console.log('worker exit code: ' + code));\n` +
+      `setTimeout(() => { console.log('the parent gave up'); process.exit(9); }, 5000).unref();\n`;
+    const crash = `setInterval(() => {}, 60000);\nsetTimeout(() => { throw new Error('failed in the worker'); }, 10);\n`;
+    for (const [ends, flags, heard] of [
+      [
+        `setTimeout(() => { try { process.exit(0); } catch (error) { throw new Error('shutdown failed', { cause: error }); } }, 300);\n`,
+        [],
+        'parent heard: shutdown failed (failed in the worker)\n',
+      ],
+      ...[1, 0].map(
+        (code) =>
+          [
+            `process.on('unhandledRejection', (reason) => { console.log('a rejection: ' + reason.message); process.exit(${code}); });\n` +
+              `setTimeout(() => { Promise.reject(new Error('a later rejection')); }, 300);\n`,
+            ['--unhandled-rejections=strict'],
+            'parent heard: failed in the worker\n',
+          ] as const,
+      ),
+    ] as const) {
+      received = [];
+      writeFileSync(worker, setUp() + crash + ends);
+      const result = await run(parent, [...flags]);
+
+      expect(result.stdout).toContain(heard);
       expect(result.stdout).toContain('worker exit code: 1\n');
       expect(result.stdout).not.toContain('the parent gave up');
       expect(result.code).toBe(0);
