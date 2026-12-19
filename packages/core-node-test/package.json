@@ -15,6 +15,7 @@
     "jest-environment-jsdom": "^29.7.0",
     "jest-fetch-mock": "^3.0.3",
     "signal-exit": "^3.0.7",
+    "signal-exit-4": "npm:signal-exit@^4.0.1",
     "supertest": "^7.0.0",
     "ts-jest": "^29.2.5",
     "typescript": "^5.7.3"

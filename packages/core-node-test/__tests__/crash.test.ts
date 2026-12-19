@@ -1102,11 +1102,9 @@ describe('a crashing process (node)', () => {
     firstAnswerAfterMs = 1500;
     const resolve = createRequire(path.join(process.cwd(), 'package.json')).resolve;
     const signalExit = JSON.stringify(pathToFileURL(resolve('signal-exit')).href);
-    // signal-exit 4, which foreground-child brings into this repository.
+    // signal-exit 4, which these tests depend on as signal-exit-4.
     const signalExit4 = JSON.stringify(
-      pathToFileURL(
-        path.join(path.dirname(createRequire(resolve('foreground-child')).resolve('signal-exit')), '../mjs/index.js'),
-      ).href,
+      pathToFileURL(path.join(path.dirname(resolve('signal-exit-4')), '../mjs/index.js')).href,
     );
     const worker = path.join(dir, 'worker-with-signal-exit.mjs');
     const parent =

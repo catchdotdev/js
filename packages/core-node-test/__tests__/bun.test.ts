@@ -39,16 +39,12 @@ onBun('the Node build on Bun', () => {
     pathToFileURL(createRequire(path.join(process.cwd(), 'package.json')).resolve('signal-exit')).href,
   );
   // signal-exit 4 (execa 6 and later, write-file-atomic 5, foreground-child)
-  // does the same with a process.reallyExit of its own. It is in this
-  // repository as a dependency of foreground-child, which glob brings.
+  // does the same with a process.reallyExit of its own. These tests depend on
+  // it as signal-exit-4.
   const signalExit4 = JSON.stringify(
     pathToFileURL(
       path.join(
-        path.dirname(
-          createRequire(createRequire(path.join(process.cwd(), 'package.json')).resolve('foreground-child')).resolve(
-            'signal-exit',
-          ),
-        ),
+        path.dirname(createRequire(path.join(process.cwd(), 'package.json')).resolve('signal-exit-4')),
         '../mjs/index.js',
       ),
     ).href,
