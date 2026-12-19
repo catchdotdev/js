@@ -318,6 +318,11 @@ Bun ([below](#bun)) deals with rejections in its own way. What the SDK does ther
   - With `throw` and `strict`, Bun raises a rejection made in the program's last
     callback once the event loop is done, and tells no listener of it, yours
     included (Bun 1.3). It is printed, the exit code is 1, and it is not reported.
+    While a request of the SDK's is on its way (the report of an earlier crash,
+    or what your app logged), the event loop is not done, as it is not while a
+    request of your app's is: Bun then raises such a rejection in its turn and
+    hands it to your listener for `uncaughtException`, as Node does, and it is
+    reported.
 
 What Bun prints, and tells your listeners, with the SDK is what it does without it, with
 these differences:
@@ -354,7 +359,10 @@ these differences:
   none), before the report has left. If the program ends itself later, while a report
   is on its way (`process.exit(0)` in a shutdown handler), the SDK prints the error, and
   the exit code is 1, as the crash would have made it, also where something began to
-  listen for `exit` after the crash (it is told the code the program gave).
+  listen for `exit` after the crash (it is told the code the program gave). Where a
+  listener for `exit` of yours that was there before the crash ends the program itself
+  then, with a code of its own, the program ends with that code, as it does without the
+  SDK, and the error is printed (a worker thread ends with 1, see below).
 - In a worker thread, Bun ends the worker at a crash and tells its parent, whose
   `Worker` emits `error`; the worker's exit code is 1 after an exception, and 0 after a
   rejection. With the SDK, the worker runs on while the report leaves. If it ends itself
@@ -457,7 +465,15 @@ the same program on Node, or on Bun without the SDK.
   thread. Where the SDK is set up in such a thread, it tells them as the thread ends
   itself with `process.exit()`, with the code it gave, as Bun does; where it holds a
   crash then, the thread ends with exit code 1 and the error is printed. Nothing tells
-  them where the thread runs out of work, or where the SDK is not set up in it.
+  them where the thread runs out of work, or where the SDK is not set up in it, or where
+  a library such as signal-exit has put a `process.reallyExit` of its own in front of the
+  SDK's after the SDK last sent anything, and the thread then ends with a `process.exit`
+  taken before `init()`: that passes the SDK by, and a crash it holds then is not
+  printed, and does not change the exit code (its report arrives if it had left). A
+  thread that ends itself with a `process.reallyExit()` call of its own (Bun's function
+  that `process.exit()` calls once it has told the listeners) has them told twice where
+  it is the first thread of its process to end: by the SDK, with the code it gave, and
+  then by Bun, with the code it ends with.
 - **A worker thread that its parent ends with `terminate()`** once the worker has run out
   of work (while your listener for `beforeExit` runs, or while the SDK reports a rejection
   made in the worker's last callback) ends once what the SDK is sending is answered, and

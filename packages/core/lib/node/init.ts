@@ -1,7 +1,7 @@
 import type { LogFunction, LogActivityFunction } from "../log";
 import { logAndWait } from "../log";
 import { builtin } from "./builtin.js";
-import { programEnds, stopWaiting, whenSending } from "./fetch.js";
+import { programEnds, programGoesOn, stopWaiting, whenSending } from "./fetch.js";
 import { rejectionMode, rejectionModeGiven } from "./rejections.js";
 
 // Hooks into the process.
@@ -395,6 +395,8 @@ function mainThread(): boolean {
 type Ending = {
   /** What each copy of this package does then. */
   told: Array<() => void>;
+  /** What each copy does where the thread did not end after all. */
+  goOn: Array<() => void>;
   /** Puts this package's process.reallyExit back in front. */
   keepOnTop: () => void;
   /** The thread ends with exit code 1, whatever code it is given (see endWithOne). */
@@ -416,14 +418,20 @@ type Ending = {
  *   given, as Bun tells them. Bun 1.3 tells them only in the first thread of a
  *   process to end, the main thread included, where a worker thread counts
  *   once it has listened for any event of the process (as this package's
- *   does), and sets process._exiting as it tells them. (A thread that runs out
- *   of work ends with no process.reallyExit, and its listeners are not told.)
+ *   does), and sets process._exiting as it tells them. Where there are none,
+ *   it tells nobody and leaves process._exiting as it was, and so does this
+ *   package. It tells them as Bun does, with Bun's own process.emit: not with
+ *   one that a library put on the process in its place (signal-exit does),
+ *   which Bun does not call. (A thread that runs out of work ends with no
+ *   process.reallyExit, and its listeners are not told.)
  * - Gives up this package's requests that are still on their way, and starts
  *   none from then on (see programEnds): Bun 1.3 does not end a worker that
  *   ends itself once it has run out of work while a request is open, and then
  *   tells its listeners for 'beforeExit' again. A thread that ends itself while
  *   it has work to do ends at once, as on Node: what had not left by then
- *   never does.
+ *   never does. Where what it hands on to throws, the thread does not end, and
+ *   the error goes on as a crash of the app's: requests are started again (see
+ *   programGoesOn), so that it is reported.
  * - Does what `own` asks for, in the copy of this package that installed
  *   the hooks: in a worker thread, prints a crash that is held while its
  *   report leaves, and ends the worker with exit code 1 (see handBack). Also
@@ -435,13 +443,17 @@ type Ending = {
  *   makes one before Bun's own.
  *
  * A library may put a process.reallyExit of its own in front of it, one that
- * calls the process.reallyExit the library took as it loaded, before init():
- * signal-exit, which execa and write-file-atomic use, does that the first
- * time it is asked to do something as the process ends. So this package's is
- * put back in front (see keepOnTop) as process.exit() is called, as a request
- * of this package's starts (see whenSending: also for a process.exit taken
- * before init() ran, which does not pass through this package's), and where
- * it asks for exit code 1.
+ * calls the process.reallyExit the library took as it loaded: signal-exit,
+ * which execa and write-file-atomic use, does that the first time it is asked
+ * to do something as the process ends, and what it calls is Bun's own where
+ * it loaded before init(). So this package puts one of its own back in front
+ * (see keepOnTop) as process.exit() is called, as a request of this package's
+ * starts (see whenSending: also for a process.exit taken before init() ran,
+ * which does not pass through this package's), and where it asks for exit
+ * code 1. Each of those hands on to what it was put in front of, as Bun has
+ * them all call each other without this package: two versions of signal-exit
+ * loaded after init(), with a request of this package's between them, each
+ * run what they were given.
  */
 function watchExit(own?: () => number | undefined): Ending | undefined {
   if (!bun) return undefined;
@@ -450,6 +462,7 @@ function watchExit(own?: () => number | undefined): Ending | undefined {
     const there = shared[ENDING];
     if (there) {
       if (Array.isArray(there.told)) there.told.push(programEnds);
+      if (Array.isArray(there.goOn)) there.goOn.push(programGoesOn);
       if (typeof there.keepOnTop === "function") whenSending(there.keepOnTop);
       return there;
     }
@@ -457,66 +470,79 @@ function watchExit(own?: () => number | undefined): Ending | undefined {
     const host = process as unknown as { reallyExit?: unknown; exit?: unknown; _exiting?: unknown };
     const first = host.reallyExit;
     const exitBefore = host.exit;
+    const inherited = (Object.getPrototypeOf(process) as { emit?: unknown } | null)?.emit;
+    const emit = typeof inherited === "function" ? inherited : process.emit;
     if (typeof first !== "function" || typeof exitBefore !== "function") return undefined;
-    // What it hands on to: what it was put in front of, or what it was put
-    // back in front of since.
-    let below = first as Call;
-    let inside = false;
+    if (typeof emit !== "function") return undefined;
+    const listened = (): boolean => {
+      try {
+        return process.listenerCount("exit") > 0;
+      } catch {
+        return true;
+      }
+    };
     let one = false;
     const told: Array<() => void> = [programEnds];
-    const ending = function (this: unknown, ...given: unknown[]): unknown {
-      // Called by what it hands on to: one put in front of it that took it
-      // for the one that was there before, as signal-exit does where it is
-      // loaded after init(). What it took that one for is called.
-      if (inside) return (first as Call).apply(this, given);
-      if (host._exiting === false) {
-        host._exiting = true;
-        try {
-          process.emit("exit", given[0] as number);
-        } catch (error) {
-          // Bun 1.3's process.emit prints what a listener throws and tells the
-          // next, as where Bun tells them itself. Where an emit throws all the
-          // same (signal-exit's, around it, does where a function it was
-          // given throws), it is printed, and the thread ends all the same.
-          sayError(error);
+    const goOn: Array<() => void> = [programGoesOn];
+    const ours = new WeakSet<object>();
+    /**
+     * A process.reallyExit of this package's, in front of `below`. One further
+     * down, which `below` calls in turn, does the same again: each step is
+     * done once however often it is asked for.
+     */
+    const inFront = (below: Call): Call => {
+      const ending = function (this: unknown, ...given: unknown[]): unknown {
+        if (host._exiting === false && listened()) {
+          host._exiting = true;
+          // Bun 1.3's own process.emit prints what a listener throws and
+          // tells the next, as where Bun tells them itself.
+          emit.call(process, "exit", given[0]);
         }
-      }
-      for (const end of told) {
+        for (const end of told) {
+          try {
+            end();
+          } catch {
+            // Then as that copy would have it.
+          }
+        }
         try {
-          end();
+          if (own?.() === 1) one = true;
         } catch {
-          // Then as that copy would have it.
+          // Then with the code given.
         }
-      }
-      try {
-        if (own?.() === 1) one = true;
-      } catch {
-        // Then with the code given.
-      }
-      inside = true;
-      try {
-        return below.apply(this, one ? [1] : given);
-      } finally {
-        inside = false;
-      }
+        try {
+          return below.apply(this, one ? [1] : given);
+        } catch (error) {
+          for (const back of goOn) {
+            try {
+              back();
+            } catch {
+              // Then as that copy would have it.
+            }
+          }
+          throw error;
+        }
+      };
+      ours.add(ending);
+      return ending;
     };
     const keepOnTop = (): void => {
       try {
         const now = host.reallyExit;
-        if (now === ending || typeof now !== "function") return;
-        below = now as Call;
-        host.reallyExit = ending;
+        if (typeof now !== "function" || ours.has(now)) return;
+        host.reallyExit = inFront(now as Call);
       } catch {
         // Then where it is.
       }
     };
-    host.reallyExit = ending;
+    host.reallyExit = inFront(first as Call);
     host.exit = function exit(this: unknown, ...given: unknown[]): unknown {
       keepOnTop();
       return (exitBefore as Call).apply(this, given);
     };
     const made: Ending = {
       told,
+      goOn,
       keepOnTop,
       withOne: () => {
         one = true;
@@ -587,8 +613,14 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   // In a worker thread on Bun, while a crash is held back: what is done as
   // the worker ends itself (see handBack).
   let exitAsked: (() => number | undefined) | undefined;
+  // In the main thread on Bun, while crashes are held back: what each does as
+  // the program ends itself (see printOwed in handBack).
+  const printAtExit = new Set<() => void>();
   // On Bun: what is done as a thread ends itself (see watchExit).
-  const ourExit = watchExit(() => exitAsked?.());
+  const ourExit = watchExit(() => {
+    for (const print of printAtExit) print();
+    return exitAsked?.();
+  });
   // The exit code that the app has given, or 0.
   const theirs = (): number => {
     const code = Number(process.exitCode ?? 0);
@@ -960,6 +992,9 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
   ): void => {
     ending = true;
     let done = false;
+    // On Bun, whether what is owed has been printed as the program ends (see
+    // endedSomeOtherWay).
+    let printed = false;
     const crashedAt = Date.now();
     const turn: Turn | undefined = bun ? { after: [], sent: [] } : undefined;
     // Bun had run out of work: it ends the process when this turn is over,
@@ -1033,6 +1068,10 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       // in the README). Unless the app has handled the rejections there:
       // nothing is owed then, and of some, only what it has not handled.
       if (telling && turn && sameTurn === turn) return;
+      // Bun 1.3 tells these listeners a second time where the app ends the
+      // first thread of its process to end with a process.reallyExit() call
+      // of its own, after this package has told them (see watchExit).
+      if (bun && printed) return;
       const left = owed();
       if (left.length === 0) return;
       // In a worker thread, Node prints nothing of a crash: it ends the worker
@@ -1092,6 +1131,7 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
         }
         throw error;
       }
+      printed = true;
       for (const { value } of left) sayError(value);
       // Still in the turn of the crash. Bun, left to itself, would have run
       // what ended the process too, and ended it with that code. Not where
@@ -1112,28 +1152,39 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     // code run, what ends it included. So what is owed is printed, and the
     // worker ends with exit code 1. Its report is given up there if it has
     // not been answered, as everything else of this package's on its way (see
-    // programEnds), and its parent hears no 'error'. Nothing of the crash's
-    // keeps the worker going from then on: Bun 1.3 does not end a worker that
-    // ends itself once it has run out of work while a timer is due, and
-    // waited for this one, 2 seconds after the crash.
+    // programEnds), and its parent hears no 'error'.
     const asked = (): number | undefined => {
-      if (done) return undefined;
-      done = true;
-      clearTimeout(giveUp);
-      process.removeListener("exit", endedSomeOtherWay);
       // A rejection made in the worker's last callback, which Bun drops: the
       // worker ends with its own code, and nothing is printed. Such a worker
       // has no listener for 'beforeExit' of the app's (see putInPlace), so
       // nothing of the app's ends it there. Its parent may, with terminate():
       // Bun then tells the listener for 'exit' once the worker is done.
-      if (dropped) return undefined;
+      if (done || dropped) return undefined;
       const left = owed();
       if (left.length === 0) return undefined;
+      done = true;
+      clearTimeout(giveUp);
+      process.removeListener("exit", endedSomeOtherWay);
       for (const { value } of left) sayError(value);
       process.exitCode = 1;
       return 1;
     };
     if (bun && !mainThread()) exitAsked = asked;
+    // In the main thread on Bun, as the program ends itself while the crash
+    // is held, where this package's listener for 'exit' has not printed what
+    // is owed: a listener for 'exit' of the app's that Bun tells first and
+    // that ends the program itself (a process.exit(7) of its own) leaves the
+    // others untold. Bun, left to itself, had printed the crash, and ended the
+    // process with the code that listener gave. So does this package.
+    const printOwed = (): void => {
+      if (done || printed) return;
+      if (telling && turn && sameTurn === turn) return;
+      const left = owed();
+      if (left.length === 0) return;
+      printed = true;
+      for (const { value } of left) sayError(value);
+    };
+    if (bun && mainThread()) printAtExit.add(printOwed);
     // On Bun, the other crashes of the turn, after this one: thrown again as
     // they were thrown, rejected again as they were rejected, once this
     // package has stepped aside for rejections. Not in a worker thread, where
@@ -1165,6 +1216,7 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
     const back = (): void => {
       process.removeListener("exit", endedSomeOtherWay);
       if (exitAsked === asked) exitAsked = undefined;
+      printAtExit.delete(printOwed);
       // Taken away here, in the turn that hands the error back, and not when
       // the wait ended: a second crash in between would put `hold` back and
       // leave it there, and the error handed back would then be handled, by
@@ -1367,6 +1419,18 @@ export const init = (_log: LogFunction, _logActivity: LogActivityFunction) => {
       if (bun && came === "atEnd") stopWaiting();
       giveBack();
     }, LAST_REPORT_MS);
+    // A worker thread that dropped a rejection made in its last callback has
+    // nothing left to do but send its report, which keeps it going until it
+    // is answered. Its parent may end it with terminate(): Bun 1.3 then runs
+    // nothing more of it, this timer included, and ended it only once the
+    // timer was due, 2 seconds after the rejection.
+    if (dropped) {
+      try {
+        (giveUp as { unref?: () => unknown }).unref?.();
+      } catch {
+        // Then it ends once the timer is due.
+      }
+    }
     void sent.then(giveBack, giveBack);
   };
 

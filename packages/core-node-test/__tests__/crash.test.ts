@@ -2370,8 +2370,14 @@ describe('a crashing process (node)', () => {
         ['R1', 'R2', 'R3'],
       ],
       // (It ends the process at once: what has been reported by then varies.)
+      // With work left, as in the other shapes: Bun 1.3 hands a rejection
+      // made in the program's last callback to no listener for exceptions,
+      // but the report of R1, while on its way, is work left too (see
+      // bun.test.ts). With nothing else to do, this shape ended as Bun alone
+      // ends it only where that report had been answered by then.
       'the app ends with a code taken from the first exception': [
-        `process.on('uncaughtException', (error) => { console.log('fatal: ' + error.message); process.exit(error.exitCode); });\n`,
+        `process.on('uncaughtException', (error) => { console.log('fatal: ' + error.message); process.exit(error.exitCode); });\n` +
+          `setTimeout(() => {}, 400);\n`,
         undefined,
       ],
       'the app starts listening for rejections at its first exception': [
@@ -2394,6 +2400,9 @@ describe('a crashing process (node)', () => {
       });
       if (reports) {
         expect({ shape, reported: messages().sort() }).toEqual({ shape, reported: reports });
+      } else {
+        expect(plain.stdout).toBe('app saw: R1\nfatal: R2\n');
+        expect(plain.code).toBe(78);
       }
     }
   });

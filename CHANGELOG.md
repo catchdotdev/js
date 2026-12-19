@@ -21,16 +21,22 @@ Bun
   too, `process.exit()` ends the process with its code, as without the SDK. A worker
   thread ends with exit code 1 in both cases, also where a library such as signal-exit
   (which execa and write-file-atomic load) has put a `process.reallyExit` of its own in
-  front of the SDK's, and its parent hears the exit code, not the error (Bun, left to
-  itself, ends it at the crash and tells its parent, with exit code 0 after a
-  rejection). Its report arrives only if it had left by then.
+  front of the SDK's (unless it did so after the SDK last sent anything, and the worker
+  then ends with a `process.exit` taken before `init()`), and its parent hears the exit
+  code, not the error (Bun, left to itself, ends it at the crash and tells its parent,
+  with exit code 0 after a rejection). Its report arrives only if it had left by then.
+- Where the app's own listener for `exit` ends the main thread itself, with a code of
+  its own, while the report of a crash leaves, the error is printed, and the program
+  ends with that code, as without the SDK. It used to end with the error unprinted.
 - Bun 1.3 tells the listeners for `exit` only in the first thread of a process to end,
   and a worker thread with the SDK set up counts. In any other thread with the SDK set
   up, the main thread's included, the SDK tells them as the thread ends itself with
   `process.exit()`, with the code it gave, and a crash it holds then still ends the
-  thread with exit code 1 and is printed. Once such a worker had ended, the main
-  thread's listeners were never told, and it ended with the code it gave, its error
-  unprinted.
+  thread with exit code 1 and is printed, unless a library such as signal-exit has put a
+  `process.reallyExit` of its own in front of the SDK's after the SDK last sent anything,
+  and the thread ends with a `process.exit` taken before `init()`. Once such a worker had
+  ended, the main thread's listeners were never told, and it ended with the code it
+  gave, its error unprinted.
 - A program that fails as it starts ends with exit code 1, as without the SDK. A
   `process.exit()` it had queued used to set the code.
 - A rejection made in a program's last callback (an `async main()` that fails as a

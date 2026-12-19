@@ -356,14 +356,25 @@ function namedOnBun({ mode, reason, trigger, listener, code }, plain, sdk, plain
   // With the package, which holds the exception, they are told of it.
   const sameTurnRejection = /=(throw|strict)$/.test(mode) && trigger === 'rejectThenThrow';
   const sightings = sightingsKnown(plain.out, sdk.out, sameTurnRejection);
-  const plainOut = withoutSightings(plain.out);
+  // With "strict", a rejection that the program handles 5 ms later, where Bun
+  // ends the process over it: whether that timer runs first, and its line is
+  // printed, is a race in Bun itself. Bun 1.3, left to itself, printed it in 8
+  // of 20 runs of the same program.
+  const lateCatchRace =
+    mode.endsWith('=strict') &&
+    trigger === 'rejectLaterHandled' &&
+    plain.code === 1 &&
+    !plain.out.includes('alive at 250');
+  const notRaced = (line) => !(lateCatchRace && line === 'caught late');
+  const plainOut = withoutSightings(plain.out).filter(notRaced);
   // Where Bun, left to itself, deals with a rejection made in the program's
   // last callback, the package tells a listener for 'exit' 1 where Bun tells
   // it 0, and an async listener for 'beforeExit' gets past its await.
   const atTheEnd = trigger === 'rejectAtTheEnd' && mode === '';
   const sdkOut = withoutSightings(sdk.out)
     .map((line) => (atTheEnd && line === 'exit event 1' ? 'exit event 0' : line))
-    .filter((line) => !(atTheEnd && line === 'B after'));
+    .filter((line) => !(atTheEnd && line === 'B after'))
+    .filter(notRaced);
   if (
     sameEnd &&
     sightings &&

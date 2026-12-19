@@ -65,6 +65,17 @@ export function programEnds(): void {
 }
 
 /**
+ * For a thread on Bun that was told to end and did not (see watchExit in
+ * init.ts): what process.exit() handed on to threw, such as a handler of a
+ * library's that runs as the thread ends, and the error goes on from there as
+ * a crash of the app's. Requests are started again, its report included. What
+ * was given up by then stays given up.
+ */
+export function programGoesOn(): void {
+  ended = false;
+}
+
+/**
  * On Bun: `job` is done as each request starts. It puts this package's
  * process.reallyExit back in front (see watchExit in init.ts), so that a
  * thread that ends itself while a request is open gives the request up, also
