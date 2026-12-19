@@ -21,10 +21,11 @@ Bun
   too, `process.exit()` ends the process with its code, as without the SDK. A worker
   thread ends with exit code 1 in both cases, also where a library such as signal-exit
   (which execa and write-file-atomic load) has put a `process.reallyExit` of its own in
-  front of the SDK's (unless it did so after the SDK last sent anything, and the worker
-  then ends with a `process.exit` taken before `init()`), and its parent hears the exit
-  code, not the error (Bun, left to itself, ends it at the crash and tells its parent,
-  with exit code 0 after a rejection). Its report arrives only if it had left by then.
+  front of the SDK's (unless it did so after the SDK last sent anything, or has put back
+  the one it found as it loaded, and the worker then ends with a `process.exit` taken
+  before `init()`), and its parent hears the exit code, not the error (Bun, left to
+  itself, ends it at the crash and tells its parent, with exit code 0 after a
+  rejection). Its report arrives only if it had left by then.
 - Where the app's own listener for `exit` ends the main thread itself, with a code of
   its own, while the report of a crash leaves, the error is printed, and the program
   ends with that code, as without the SDK. It used to end with the error unprinted.
@@ -33,10 +34,12 @@ Bun
   up, the main thread's included, the SDK tells them as the thread ends itself with
   `process.exit()`, with the code it gave, and a crash it holds then still ends the
   thread with exit code 1 and is printed, unless a library such as signal-exit has put a
-  `process.reallyExit` of its own in front of the SDK's after the SDK last sent anything,
-  and the thread ends with a `process.exit` taken before `init()`. Once such a worker had
-  ended, the main thread's listeners were never told, and it ended with the code it
-  gave, its error unprinted.
+  `process.reallyExit` of its own in front of the SDK's after the SDK last sent
+  anything, or has put back the one it found as it loaded, and the thread ends with a
+  `process.exit` taken before `init()`. What a listener throws is printed, and the next
+  is told, also while a crash is held, as Bun does in the main thread. Once such a
+  worker had ended, the main thread's listeners were never told, and it ended with the
+  code it gave, its error unprinted.
 - A program that fails as it starts ends with exit code 1, as without the SDK. A
   `process.exit()` it had queued used to set the code.
 - A rejection made in a program's last callback (an `async main()` that fails as a
@@ -61,12 +64,13 @@ Bun
 - The stack of a program that failed as it started, in a top-level `await`, keeps its
   message.
 - A worker thread that ends itself with `process.exit()` from a listener for
-  `beforeExit` ends at once, with its code, also while something it logged is on its
-  way, which is then not sent, as on Node, whichever `process.exit` it calls, one taken
-  before `init()` included, and also where a library such as signal-exit has put a
-  `process.reallyExit` of its own in front of the SDK's. It used to wait for the answer,
-  for good where none came, and Bun then told that listener again: one that logged and
-  then ended the worker sent its line over a hundred times.
+  `beforeExit` ends with its code once what the SDK is sending is answered, and 10
+  seconds after it left at most (Bun 1.3 does not end such a worker while a request is
+  open), whichever `process.exit` it calls, one taken before `init()` included, and also
+  where a library such as signal-exit has put a `process.reallyExit` of its own in front
+  of the SDK's. It used to wait for good where that listener logged a line and then
+  ended the worker, and Bun told it again each time: it sent its line over a hundred
+  times.
 - A listener of the app's for `beforeExit` that logs a line as a rejection made in the
   program's last callback is reported is told once, as without the SDK. It used to be
   told twice, and its line was sent twice.

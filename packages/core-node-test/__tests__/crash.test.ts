@@ -1090,6 +1090,54 @@ describe('a crashing process (node)', () => {
     expect(messages()).toEqual(['failed in the worker']);
   });
 
+  it("ends a worker thread with exit code 1, and tells its parent of the crash, where a handler of signal-exit's throws as the worker ends itself while the crash is reported", async () => {
+    // signal-exit runs its handlers from its own process.reallyExit, which
+    // Node calls as it ends the worker over the crash that the package throws
+    // from its listener for 'exit'. Node, left to itself, runs them as it
+    // tells the listeners for 'exit', and ignores what they throw: here, what
+    // one throws comes out of process.reallyExit, inside what Node ends the
+    // worker with, and a throw there ends it with exit code 7. The package
+    // calls signal-exit's process.reallyExit again, which runs its handlers
+    // once and then ends the worker. (It ended with exit code 7.)
+    firstAnswerAfterMs = 1500;
+    const resolve = createRequire(path.join(process.cwd(), 'package.json')).resolve;
+    const signalExit = JSON.stringify(pathToFileURL(resolve('signal-exit')).href);
+    // signal-exit 4, which foreground-child brings into this repository.
+    const signalExit4 = JSON.stringify(
+      pathToFileURL(
+        path.join(path.dirname(createRequire(resolve('foreground-child')).resolve('signal-exit')), '../mjs/index.js'),
+      ).href,
+    );
+    const worker = path.join(dir, 'worker-with-signal-exit.mjs');
+    const parent =
+      `import { Worker } from 'node:worker_threads';\n` +
+      `const worker = new Worker(${JSON.stringify(worker)});\n` +
+      `worker.on('error', (error) => console.log('parent heard: ' + error.message));\n` +
+      `worker.on('exit', (code) => console.log('worker exit code: ' + code));\n`;
+    const body =
+      `onExit(() => { console.log('the handler runs'); throw new Error('the exit handler failed'); });\n` +
+      `setInterval(() => {}, 60000);\n` +
+      `setTimeout(() => { throw new Error('failed in the worker'); }, 10);\n` +
+      `setTimeout(() => process.exit(0), 300);\n`;
+    for (const library of [`import onExit from ${signalExit};\n`, `import { onExit } from ${signalExit4};\n`]) {
+      writeFileSync(worker, library + body);
+      const plain = await run(parent);
+      received = [];
+      writeFileSync(worker, library + setUp() + body);
+      const result = await run(parent);
+
+      expect(plain.stdout).toBe('the handler runs\nparent heard: failed in the worker\nworker exit code: 1\n');
+      // What the worker logs reaches the parent's output in a turn of its
+      // own, so the handler's line may come after the parent hears the crash.
+      const lines = (text: string) => text.split('\n').sort();
+      expect(lines(result.stdout)).toEqual(lines(plain.stdout));
+      expect(result.stdout.endsWith('worker exit code: 1\n')).toBe(true);
+      expect(result.stderr).toBe(plain.stderr);
+      expect(result.code).toBe(0);
+      expect(messages()).toEqual(['failed in the worker']);
+    }
+  });
+
   it('ends the process, and reports once per destination, when two copies of the package are loaded', async () => {
     // Two versions in node_modules is enough. Each copy used to take the other
     // for the app's own listener, report, and leave the crashed process up.
