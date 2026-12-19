@@ -360,15 +360,18 @@ these differences:
   on its way (`process.exit(0)` in a shutdown handler), the SDK prints the error, and
   the exit code is 1, as the crash would have made it, also where something began to
   listen for `exit` after the crash (it is told the code the program gave), and where
-  something that `process.exit()` runs throws, such as a handler of signal-exit's: that
-  error is printed too (the parent of a worker thread hears it), and where your code
-  catches it as it comes out of `process.exit()`, the program ends there, with exit code
-  1. Where a listener for `exit` of yours that was there before the crash ends the
-  program itself then, with a code of its own, the program ends with that code, as it
-  does without the SDK, and the error is printed (a worker thread ends with 1, see
-  below). What a listener for `exit` of yours throws then is printed too, before the
-  crash where that listener was there before the crash (Bun prints the crash first), and
-  also in a worker thread, where Bun prints nothing and tells the parent of the crash.
+  something that `process.exit()` runs throws, such as a handler of signal-exit's, also
+  where `process.exit()` was called from an async function: that error is printed too
+  (the parent of a worker thread hears it), and where your code catches it as it comes
+  out of `process.exit()`, the program ends with exit code 1 once that code has
+  returned. Where a listener for `exit` of yours that was there before the crash ends
+  the program itself then, with a code of its own, the program ends with that code, as
+  it does without the SDK, and the error is printed (a worker thread ends with 1, see
+  below); where what that runs throws, its error is printed too, the next listener is
+  told, and the program ends with exit code 1, the crash's. What a listener for `exit`
+  of yours throws then is printed too, before the crash where that listener was there
+  before the crash (Bun prints the crash first), and also in a worker thread, where Bun
+  prints nothing and tells the parent of the crash.
 - In a worker thread, Bun ends the worker at a crash and tells its parent, whose
   `Worker` emits `error`; the worker's exit code is 1 after an exception, and 0 after a
   rejection. With the SDK, the worker runs on while the report leaves. If it ends itself
@@ -471,22 +474,28 @@ the same program on Node, or on Bun without the SDK.
   thread. Where the SDK is set up in such a thread, it tells them as the thread ends
   itself with `process.exit()`, with the code it gave, as Bun does; where it holds a
   crash then, the thread ends with exit code 1 and the error is printed. What a listener
-  throws is printed, and the next is told, as Bun does in the main thread. (In a worker
-  thread that is the first of its process to end, where Bun tells them itself, a
-  listener that throws kills the whole process with SIGTRAP, with nothing printed,
-  where nothing listens for `uncaughtException`: with the SDK as without it, unless it
-  holds a crash then.) Nothing tells them where the thread runs out of work, or where
-  the SDK is not set up in it, or where a library such as signal-exit has put a
-  `process.reallyExit` of its own in front of the SDK's after the SDK last sent
-  anything, or has put back the one it found as it loaded (signal-exit does once its
-  last handler is removed), and the thread then ends with a `process.exit` taken before
-  `init()`: that passes the SDK by, and a crash it holds then is not printed, and does
-  not change the exit code (its report arrives if it had left). A thread that ends
-  itself with a `process.reallyExit()` call of its own (Bun's function that
-  `process.exit()` calls once it has told the listeners) has them told by the SDK, with
-  the code it gave. Bun, left to itself, tells them then only in the main thread, and
-  only where it is the first thread of its process to end: they are told a second time
-  there, by Bun, with the code it ends with.
+  throws is printed, or goes to your listener for `uncaughtException` where one is there
+  by then, and the next is told, as Bun does in the main thread. As Bun does in the
+  first thread, the SDK tells them only the first time the thread ends itself: where it
+  does not end after all (what `process.exit()` runs throws, and your code catches it),
+  none is told as it ends later, not even one added since. (In a worker thread that is
+  the first of its process to end, where Bun tells them itself, a listener that throws
+  kills the whole process with SIGTRAP, with nothing printed, where nothing listens for
+  `uncaughtException`: with the SDK as without it. While the SDK holds a crash, it takes
+  that error, prints it, and the next listener is told, except where the crash is a
+  rejection, the worker ends itself with a `process.exit` taken before `init()`, and a
+  listener of yours ends it again, and what that runs throws.) Nothing tells them where
+  the thread runs out of work, or where the SDK is not set up in it, or where a library
+  such as signal-exit has put a `process.reallyExit` of its own in front of the SDK's
+  after the SDK last sent anything, or has put back the one it found as it loaded
+  (signal-exit does once its last handler is removed), and the thread then ends with a
+  `process.exit` taken before `init()`: that passes the SDK by, and a crash it holds
+  then is not printed, and does not change the exit code (its report arrives if it had
+  left). A thread that ends itself with a `process.reallyExit()` call of its own (Bun's
+  function that `process.exit()` calls once it has told the listeners) has them told by
+  the SDK, with the code it gave. Bun, left to itself, tells them then only in the main
+  thread, and only where it is the first thread of its process to end: they are told a
+  second time there, by Bun, with the code it ends with.
 - **A worker thread that its parent ends with `terminate()`** once the worker has run out
   of work (while your listener for `beforeExit` runs, or while the SDK reports a rejection
   made in the worker's last callback) ends once what the SDK is sending is answered, and

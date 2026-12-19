@@ -29,6 +29,15 @@ Bun
 - Where the app's own listener for `exit` ends the main thread itself, with a code of
   its own, while the report of a crash leaves, the error is printed, and the program
   ends with that code, as without the SDK. It used to end with the error unprinted.
+- Where something that `process.exit()` runs throws as a program ends itself while the
+  report of its crash leaves, such as a handler of signal-exit's, that error is printed
+  too, or the parent of a worker thread hears it, and the thread ends with exit code 1
+  at once, as Bun ends it at the crash without the SDK. So also where the app's own
+  listener for `exit` ends it with a code of its own, where `process.exit()` was called
+  from an async function, and where the app took every listener for `exit` away first.
+  Where the app catches that error as it comes out of `process.exit()`, the thread ends
+  with exit code 1 once the code that caught it has returned. The program used to run
+  on until the crash's report was answered, and that error was not printed.
 - Bun 1.3 tells the listeners for `exit` only in the first thread of a process to end,
   and a worker thread with the SDK set up counts. In any other thread with the SDK set
   up, the main thread's included, the SDK tells them as the thread ends itself with
@@ -36,10 +45,16 @@ Bun
   thread with exit code 1 and is printed, unless a library such as signal-exit has put a
   `process.reallyExit` of its own in front of the SDK's after the SDK last sent
   anything, or has put back the one it found as it loaded, and the thread ends with a
-  `process.exit` taken before `init()`. What a listener throws is printed, and the next
-  is told, also while a crash is held, as Bun does in the main thread. Once such a
-  worker had ended, the main thread's listeners were never told, and it ended with the
-  code it gave, its error unprinted.
+  `process.exit` taken before `init()`. What a listener throws is printed, or goes to
+  the app's listener for `uncaughtException` where one is there by then, and the next is
+  told, also while a crash is held, as Bun does in the main thread. They are told only
+  the first time the thread ends itself, as Bun tells them in the first thread. Once
+  such a worker had ended, the main thread's listeners were never told, and it ended
+  with the code it gave, its error unprinted.
+- In a worker thread that is the first of its process to end, a listener for `exit`
+  that throws as the worker ends itself while the report of a rejection leaves no longer
+  kills the whole process (SIGTRAP, nothing printed): its error is printed and the next
+  listener is told, as while the report of an exception leaves.
 - A program that fails as it starts ends with exit code 1, as without the SDK. A
   `process.exit()` it had queued used to set the code.
 - A rejection made in a program's last callback (an `async main()` that fails as a

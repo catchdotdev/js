@@ -2172,10 +2172,9 @@ onBun('the Node build on Bun', () => {
       // place (above). In a worker thread where nothing listens for
       // 'uncaughtException', Bun 1.3 kills the whole process over an error
       // thrown as the worker ends (SIGTRAP, nothing printed), as it does where
-      // it tells them itself, in the first thread to end. The package listens
-      // while it tells them, prints what one throws, and tells the next, as
-      // Bun's process.emit does in the main thread. (The whole process was
-      // killed with SIGTRAP.)
+      // it tells them itself, in the first thread to end. The package takes
+      // what one throws, prints it, and tells the next, as Bun's process.emit
+      // does in the main thread. (The whole process was killed with SIGTRAP.)
       const body =
         `process.on('exit', (code) => { console.log('the worker was told ' + code); throw new Error('the listener failed'); });\n` +
         `process.on('exit', (code) => console.log('the next listener was told ' + code));\n` +
@@ -2354,9 +2353,9 @@ onBun('the Node build on Bun', () => {
       // holds. The package lets the crash go, and the error goes on as
       // without the package: Bun prints it and ends the thread with exit code
       // 1, and the parent of a worker thread hears it. Where the app catches
-      // it as it comes out of process.exit(), the thread ends there and then,
-      // with exit code 1. So also for a process.reallyExit of the app's own
-      // that throws. (The crash took the error, and the thread ran on for
+      // it as it comes out of process.exit(), the thread ends soon after, once
+      // the code that caught it has returned, with exit code 1. So also for a
+      // process.reallyExit of the app's own that throws. (The crash took the error, and the thread ran on for
       // good, half ended: the crash was to be handed back from
       // process.nextTick, which Bun runs no more once a thread has begun to
       // end.)
@@ -2673,34 +2672,583 @@ onBun('the Node build on Bun', () => {
       // crash, its own listener does, and took the error: the package prints
       // it. Also in a worker thread, where Bun, left to itself, ends the
       // worker at the crash, and then drops what the listener throws. (Only
-      // the crash was printed.)
+      // the crash was printed.) A rejection the package holds is held with no
+      // such listener: in a worker thread that is the first of its process to
+      // end, the package takes the error as it comes, and prints it. (Bun
+      // killed the whole process over it, SIGTRAP, nothing printed, as it does
+      // where no crash is held.)
       answer.afterMs = 1500;
-      const body =
+      const crashes = {
+        exception: `{ throw new Error('the thread failed'); }`,
+        rejection: `{ Promise.reject(new Error('the thread failed')); }`,
+      };
+      const body = (crash: string) =>
         `process.on('exit', (code) => { console.log('told ' + code); throw new Error('the listener failed'); });\n` +
+        `process.on('exit', (code) => console.log('the next listener was told ' + code));\n` +
+        `setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => ${crash}, 10);\n` +
+        `setTimeout(() => process.exit(0), 300);\n`;
+      for (const [kind, crash] of Object.entries(crashes)) {
+        for (const where of ['main thread', 'worker'] as const) {
+          received = [];
+          const inPlace = (code: string) => (where === 'worker' ? inAWorker(code) : code);
+          const result = await run(inPlace(setUp() + body(crash)));
+          const plain = await run(inPlace(body(crash)));
+
+          // Bun, left to itself, tells the listeners as it ends the thread at
+          // the crash: 1 after an exception, and 0 after a rejection, with
+          // which it ends a worker thread, where it ends the main thread with
+          // exit code 1.
+          const code = kind === 'rejection' ? 0 : 1;
+          const told = (given: number) => `told ${given}\nthe next listener was told ${given}\n`;
+          if (where === 'worker') {
+            expect(plain.stdout).toBe(told(code) + `the parent heard: the thread failed\nthe worker ended with ${code}\n`);
+            expect(result.stdout).toBe(told(0) + 'the worker ended with 1\n');
+            expect(result.code).toBe(0);
+          } else {
+            // In the main thread Bun tells no further listener once one has
+            // thrown as it ends the process over a crash.
+            expect(plain.stdout).toBe(`told ${code}\n`);
+            expect(plain.stderr.match(/error: the listener failed/g)).toHaveLength(1);
+            expect(plain.code).toBe(1);
+            expect(result.stdout).toBe(told(0));
+            expect(result.code).toBe(1);
+          }
+          expect(result.signal).toBeNull();
+          expect(result.stderr.match(/error: the listener failed/g)).toHaveLength(1);
+          expect(result.stderr.match(/error: the thread failed/g)).toHaveLength(1);
+          expect(messages()).toEqual(['the thread failed']);
+        }
+      }
+      // Also where the worker ends itself with a process.exit taken before
+      // init(), which the package does not see running.
+      received = [];
+      const taken = `import { exit } from 'node:process';\n`;
+      const result = await run(inAWorker(taken + setUp() + body(crashes.rejection).replace('process.exit(0)', 'exit(0)')));
+      expect(result.stdout).toBe('told 0\nthe next listener was told 0\nthe worker ended with 1\n');
+      expect(result.signal).toBeNull();
+      expect(result.code).toBe(0);
+      expect(result.stderr.match(/error: the listener failed/g)).toHaveLength(1);
+      expect(result.stderr.match(/error: the thread failed/g)).toHaveLength(1);
+      expect(messages()).toEqual(['the thread failed']);
+    });
+
+    it("ends a thread with exit code 1, and prints both errors, where the app's own listener for exit ends it again while a crash's report leaves and what that runs throws, as Bun ends it at the crash without the package", async () => {
+      // The listener's process.exit(7) runs what the thread ends with, a
+      // handler of signal-exit's or a process.reallyExit of the app's own,
+      // which throws. The error goes back into the telling of the listeners
+      // for 'exit', which goes on to the next: the crash the package holds
+      // takes it there, and the package prints it. The thread then ends with
+      // exit code 1, the crash's. Also where the package tells the listeners
+      // in Bun's place, in a thread that ends after another. (A worker
+      // thread's error killed the whole process with SIGTRAP, and the main
+      // thread ended with exit code 0.)
+      answer.afterMs = 1500;
+      const throws = `{ console.log('the handler runs'); throw new Error('the exit handler failed'); }`;
+      const below = [
+        { library: `import onExit from ${signalExit};\n`, handler: `onExit(() => ${throws});\n` },
+        // The app's own, put in place once the package is set up, that throws
+        // the first time it is called.
+        {
+          library: '',
+          handler:
+            `const reallyExit = process.reallyExit;\n` +
+            `let calls = 0;\n` +
+            `process.reallyExit = function (code) { calls += 1; if (calls === 1) ${throws} return reallyExit.call(process, code); };\n`,
+        },
+      ];
+      const body = (handler: string) =>
+        handler +
+        `process.on('exit', (code) => { console.log('told ' + code); process.exit(7); });\n` +
+        `process.on('exit', (code) => console.log('the next listener was told ' + code));\n` +
         `setInterval(() => {}, 60000);\n` +
         `setTimeout(() => { throw new Error('the thread failed'); }, 10);\n` +
         `setTimeout(() => process.exit(0), 300);\n`;
+      const afterAnother = `import { Worker } from 'node:worker_threads';\nawait new Promise((resolve) => new Worker('process.exit(0)', { eval: true }).on('exit', resolve));\n`;
+      const places = {
+        'main thread': (code: string) => code,
+        'main thread after a worker': (code: string) => afterAnother + code,
+        worker: (code: string) => inAWorker(code),
+        'worker after another': (code: string) => afterAnother + inAWorker(code).replace(/^import .*\n/, ''),
+      };
+      for (const { library, handler } of below) {
+        for (const [where, inPlace] of Object.entries(places)) {
+          received = [];
+          const result = await run(inPlace(library + setUp() + body(handler)));
+
+          const said = 'told 0\nthe handler runs\nthe next listener was told 0\n';
+          if (where.startsWith('worker')) {
+            expect(result.stdout).toBe(said + 'the worker ended with 1\n');
+            expect(result.signal).toBeNull();
+            expect(result.code).toBe(0);
+          } else {
+            expect(result.stdout).toBe(said);
+            expect(result.code).toBe(1);
+          }
+          expect(result.stderr.match(/error: the thread failed/g)).toHaveLength(1);
+          expect(result.stderr.match(/error: the exit handler failed/g)).toHaveLength(1);
+          expect(messages()).toEqual(['the thread failed']);
+          // At once: the report is not waited for.
+          expect(result.ms).toBeLessThan(1400);
+        }
+      }
+      // Bun without the package ends at the crash: with exit code 1, where its
+      // listener is told 1 (and ends the main thread with 1, what it runs
+      // having thrown), and the parent of a worker thread hears the crash.
+      const plain = await run(`import onExit from ${signalExit};\n` + body(below[0].handler));
+      expect(plain.stdout).toBe('told 1\nthe handler runs\n');
+      expect(plain.code).toBe(1);
+      const plainWorker = await run(inAWorker(`import onExit from ${signalExit};\n` + body(below[0].handler)));
+      expect(plainWorker.stdout).toContain('the parent heard: the thread failed\n');
+      // A rejection the package holds, in a worker thread that is the first of
+      // its process to end: the package takes the error there too. (Bun killed
+      // the whole process over it, SIGTRAP: no listener of the package's took
+      // it, as one does while it holds an exception.)
+      received = [];
+      const rejected = body(below[0].handler).replace(
+        `{ throw new Error('the thread failed'); }`,
+        `{ Promise.reject(new Error('the thread failed')); }`,
+      );
+      const result = await run(inAWorker(`import onExit from ${signalExit};\n` + setUp() + rejected));
+      expect(result.stdout).toBe('told 0\nthe handler runs\nthe next listener was told 0\nthe worker ended with 1\n');
+      expect(result.signal).toBeNull();
+      expect(result.code).toBe(0);
+      expect(result.stderr.match(/error: the thread failed/g)).toHaveLength(1);
+      expect(result.stderr.match(/error: the exit handler failed/g)).toHaveLength(1);
+      expect(messages()).toEqual(['the thread failed']);
+    });
+
+    it("ends a thread at once with exit code 1, and prints the crash it holds once, where the app takes every listener for exit away while the report leaves, then ends the thread itself, and a handler of signal-exit's throws, as Bun ends it at the crash without the package", async () => {
+      // No listener for 'exit' is told, the package's neither: the package
+      // prints what is owed from its process.reallyExit. What the handler
+      // throws goes on as it does without the package: Bun prints it and ends
+      // the thread with exit code 1, and the parent of a worker thread hears
+      // it. Where the app catches it, the thread ends soon after, with exit
+      // code 1. (A worker thread that was the first of its process to end ran
+      // on for good, and the main thread printed the crash twice once that
+      // was put right.)
+      answer.afterMs = 1500;
+      const body = (caught: boolean) =>
+        `onExit(() => { console.log('the handler runs'); throw new Error('the exit handler failed'); });\n` +
+        `setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => { throw new Error('the thread failed'); }, 10);\n` +
+        `setTimeout(() => {\n` +
+        `  process.removeAllListeners('exit');\n` +
+        (caught
+          ? `  try { process.exit(0); } catch (error) { console.log('caught: ' + error.message); }\n`
+          : `  process.exit(0);\n`) +
+        `}, 300);\n`;
+      const library = `import onExit from ${signalExit};\n`;
+      const afterAnother = `import { Worker } from 'node:worker_threads';\nawait new Promise((resolve) => new Worker('process.exit(0)', { eval: true }).on('exit', resolve));\n`;
+      const places = {
+        'main thread': (code: string) => code,
+        worker: (code: string) => inAWorker(code),
+        'worker after another': (code: string) => afterAnother + inAWorker(code).replace(/^import .*\n/, ''),
+      };
+      for (const [where, inPlace] of Object.entries(places)) {
+        for (const caught of [false, true]) {
+          received = [];
+          const result = await run(inPlace(library + setUp() + body(caught)), { limitMs: 10000 });
+
+          const said = 'the handler runs\n' + (caught ? 'caught: the exit handler failed\n' : '');
+          if (where === 'main thread') {
+            expect(result.stdout).toBe(said);
+            expect(result.stderr.match(/error: the exit handler failed/g) ?? []).toHaveLength(caught ? 0 : 1);
+            expect(result.code).toBe(1);
+          } else {
+            expect(result.stdout).toBe(
+              said + (caught ? '' : 'the parent heard: the exit handler failed\n') + 'the worker ended with 1\n',
+            );
+            expect(result.code).toBe(0);
+          }
+          expect(result.stderr.match(/error: the thread failed/g)).toHaveLength(1);
+          expect(messages()).toEqual(['the thread failed']);
+          expect(result.ms).toBeLessThan(1400);
+        }
+      }
+      const plain = await run(library + body(false));
+      expect(plain.stderr.match(/error: the thread failed/g)).toHaveLength(1);
+      expect(plain.code).toBe(1);
+      const plainWorker = await run(inAWorker(library + body(false)));
+      expect(plainWorker.stdout).toBe('the parent heard: the thread failed\nthe worker ended with 1\n');
+    });
+
+    it("ends with exit code 1, as Bun ends it at the crash without the package, where the app takes every listener for exit away while a crash's report leaves, puts one of its own back, and then ends the thread itself", async () => {
+      // The package's listener went with the others, and is not told: the
+      // package prints what is owed from its process.reallyExit, and ends the
+      // thread with exit code 1 there. The app's own listener is told the
+      // code the app gave. (The main thread ended with exit code 0.)
+      answer.afterMs = 1500;
+      const body =
+        `setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => { throw new Error('the thread failed'); }, 10);\n` +
+        `setTimeout(() => {\n` +
+        `  process.removeAllListeners('exit');\n` +
+        `  process.on('exit', (code) => console.log('its own listener was told ' + code));\n` +
+        `  process.exit(0);\n` +
+        `}, 300);\n`;
       for (const where of ['main thread', 'worker'] as const) {
         received = [];
         const inPlace = (code: string) => (where === 'worker' ? inAWorker(code) : code);
         const result = await run(inPlace(setUp() + body));
-        const plain = await run(inPlace(body));
 
         if (where === 'worker') {
-          expect(plain.stdout).toBe('told 1\nthe parent heard: the thread failed\nthe worker ended with 1\n');
-          expect(result.stdout).toBe('told 0\nthe worker ended with 1\n');
+          expect(result.stdout).toBe('its own listener was told 0\nthe worker ended with 1\n');
           expect(result.code).toBe(0);
         } else {
-          expect(plain.stdout).toBe('told 1\n');
-          expect(plain.stderr.match(/error: the listener failed/g)).toHaveLength(1);
-          expect(plain.code).toBe(1);
-          expect(result.stdout).toBe('told 0\n');
+          expect(result.stdout).toBe('its own listener was told 0\n');
           expect(result.code).toBe(1);
         }
-        expect(result.stderr.match(/error: the listener failed/g)).toHaveLength(1);
         expect(result.stderr.match(/error: the thread failed/g)).toHaveLength(1);
         expect(messages()).toEqual(['the thread failed']);
+        expect(result.ms).toBeLessThan(1400);
       }
+      const plain = await run(body);
+      expect(plain.stdout).toBe('');
+      expect(plain.code).toBe(1);
+    });
+
+    it("prints what a handler of signal-exit's throws where the program ends itself from an async function while a crash's report leaves, and ends with exit code 1, as Bun ends it at the crash without the package", async () => {
+      // What process.exit() throws there comes out of the async function as
+      // a rejection of its promise. The package steps aside for it, and Bun
+      // deals with it as it does without the package: it prints it and ends
+      // the thread with exit code 1, and the parent of a worker thread hears
+      // it. (It was neither printed nor heard.)
+      answer.afterMs = 1500;
+      const body = (wait: boolean) =>
+        `onExit(() => { console.log('the handler runs'); throw new Error('the exit handler failed'); });\n` +
+        `setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => { throw new Error('the thread failed'); }, 10);\n` +
+        `setTimeout(() => { (async () => { ${wait ? 'await null; ' : ''}process.exit(0); })(); }, 300);\n`;
+      const library = `import onExit from ${signalExit};\n`;
+      for (const where of ['main thread', 'worker'] as const) {
+        for (const wait of [false, true]) {
+          received = [];
+          const inPlace = (code: string) => (where === 'worker' ? inAWorker(code) : code);
+          const result = await run(inPlace(library + setUp() + body(wait)));
+
+          if (where === 'worker') {
+            expect(result.stdout).toBe(
+              'the handler runs\nthe parent heard: the exit handler failed\nthe worker ended with 1\n',
+            );
+            expect(result.code).toBe(0);
+          } else {
+            expect(result.stdout).toBe('the handler runs\n');
+            expect(result.stderr.match(/error: the exit handler failed/g)).toHaveLength(1);
+            expect(result.code).toBe(1);
+          }
+          expect(result.stderr.match(/error: the thread failed/g)).toHaveLength(1);
+          expect(messages()).toEqual(['the thread failed']);
+          expect(result.ms).toBeLessThan(1400);
+        }
+      }
+      const plain = await run(library + body(false));
+      expect(plain.stderr.match(/error: the thread failed/g)).toHaveLength(1);
+      expect(plain.code).toBe(1);
+    });
+
+    it("in a worker thread that ends itself after another thread has ended, prints what a listener for exit throws where an earlier listener took every listener for uncaughtException away, and leaves it to one that an earlier listener added, as Bun does in the main thread", async () => {
+      // The package tells the listeners for 'exit' in Bun's place there. What
+      // one of them throws is taken as it is thrown, which is when Bun 1.3
+      // decides whether it kills the whole process over it (SIGTRAP, nothing
+      // printed): where nothing of the app's listens for 'uncaughtException'
+      // then, the package prints it, and where something does, that has it,
+      // as Bun's process.emit does in the main thread. (The package listened
+      // from before it told them, so an earlier listener that took every
+      // listener away killed the whole process, and one of the app's that an
+      // earlier listener added was told, and the error printed as well.)
+      const first = {
+        'takes them away': `process.removeAllListeners('uncaughtException');`,
+        'adds its own': `process.on('uncaughtException', (error) => console.log('the app took: ' + error.message));`,
+      };
+      const program = (setUpHere: string, firstDoes: string) => {
+        const body =
+          setUpHere +
+          `process.on('exit', (code) => { console.log('the first listener was told ' + code); ${firstDoes} });\n` +
+          `process.on('exit', (code) => { console.log('the second listener was told ' + code); throw new Error('the listener failed'); });\n` +
+          `process.on('exit', (code) => console.log('the third listener was told ' + code));\n` +
+          `setTimeout(() => process.exit(0), 10);\n`;
+        return (
+          `import { Worker } from 'node:worker_threads';\n` +
+          `await new Promise((resolve) => new Worker('process.exit(0)', { eval: true }).on('exit', resolve));\n` +
+          `const worker = new Worker(${JSON.stringify(body)}, { eval: true });\n` +
+          `worker.on('error', (error) => console.log('the parent heard: ' + error.message));\n` +
+          `worker.on('exit', (code) => { console.log('the worker ended with ' + code); setTimeout(() => console.log('the main thread goes on'), 10); });\n`
+        );
+      };
+      for (const [what, firstDoes] of Object.entries(first)) {
+        const result = await run(program(setUp(), firstDoes));
+        const plain = await run(program('', firstDoes));
+
+        expect(plain.stdout).toBe('the worker ended with 0\nthe main thread goes on\n');
+        const told = 'the first listener was told 0\nthe second listener was told 0\n';
+        const rest = 'the third listener was told 0\nthe worker ended with 0\nthe main thread goes on\n';
+        if (what === 'adds its own') {
+          expect(result.stdout).toBe(told + 'the app took: the listener failed\n' + rest);
+          expect(result.stderr).not.toContain('the listener failed');
+        } else {
+          expect(result.stdout).toBe(told + rest);
+          expect(result.stderr.match(/error: the listener failed/g)).toHaveLength(1);
+        }
+        expect(result.signal).toBeNull();
+        expect(result.code).toBe(0);
+      }
+    });
+
+    it("leaves a worker thread that is the first of its process to end to Bun where a listener for exit throws as it ends itself and the package holds no crash, with the package as without it", async () => {
+      // Bun tells the listeners itself there, and Bun 1.3 kills the whole
+      // process over what one of them throws (SIGTRAP, nothing printed) where
+      // nothing listens for 'uncaughtException'. The package changes nothing
+      // of it: it takes such an error only where it tells the listeners
+      // itself, or holds a crash (named in the README).
+      const body =
+        `process.on('exit', (code) => { console.log('the worker was told ' + code); throw new Error('the listener failed'); });\n` +
+        `process.on('exit', (code) => console.log('the next listener was told ' + code));\n` +
+        `setTimeout(() => process.exit(0), 10);\n`;
+      const result = await run(inAWorker(setUp() + body));
+      const plain = await run(inAWorker(body));
+
+      // Whether the parent hears the error before the process is killed is
+      // Bun's to decide, run by run.
+      const told = (text: string) => text.replace(/^the parent heard: .*\n/m, '');
+      expect(told(result.stdout)).toBe(told(plain.stdout));
+      expect(result.code).toBe(plain.code);
+      expect(result.signal).toBe(plain.signal);
+      expect(result.stderr.includes('error: the listener failed')).toBe(plain.stderr.includes('error: the listener failed'));
+    });
+
+    it("tells the listeners for exit once, and reports a crash that comes after, where the thread's end failed and was caught in a thread that ends after another, as Bun goes on without the package", async () => {
+      // The package tells the listeners in Bun's place as the thread ends
+      // itself, and sets process._exiting as Bun does where it tells them.
+      // Where the thread does not end after all (a handler of signal-exit's
+      // threw, and the app caught it), the package puts it back as it was, as
+      // Bun leaves it in such a thread: a crash after that is a crash,
+      // reported and printed, and the listeners are not told again as the
+      // thread then ends, as Bun tells them once in the first thread to end.
+      // Also where the listener throws as the package tells it, in a worker
+      // thread: what the package does to take that error is undone with it,
+      // and the crash after it ends the worker. (The crash was taken for one
+      // thrown as the thread ended, and not reported.)
+      const body = (then: string, throwing: boolean) =>
+        `onExit(() => { console.log('the handler runs'); throw new Error('the exit handler failed'); });\n` +
+        `process.on('exit', (code) => { console.log('told ' + code);${throwing ? ` throw new Error('the listener failed');` : ''} });\n` +
+        `setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => { try { process.exit(0); } catch (error) { console.log('caught: ' + error.message); } }, 20);\n` +
+        `setTimeout(() => ${then}, 70);\n`;
+      const library = `import onExit from ${signalExit};\n`;
+      const afterAnother = `import { Worker } from 'node:worker_threads';\nawait new Promise((resolve) => new Worker('process.exit(0)', { eval: true }).on('exit', resolve));\n`;
+      const places = {
+        'main thread after a worker': (code: string) => afterAnother + code,
+        'worker after another': (code: string) => afterAnother + inAWorker(code).replace(/^import .*\n/, ''),
+      };
+      const cases = [
+        { crashed: true, throwing: false },
+        { crashed: false, throwing: false },
+        { crashed: true, throwing: true },
+      ];
+      for (const [where, inPlace] of Object.entries(places)) {
+        for (const { crashed, throwing } of cases) {
+          received = [];
+          const then = crashed ? `{ throw new Error('the thread failed'); }` : `process.exit(3)`;
+          const result = await run(inPlace(library + setUp() + body(then, throwing)), { limitMs: 10000 });
+          const plain = await run(inPlace(library + body(then, throwing)));
+
+          const said = 'the handler runs\ncaught: the exit handler failed\n';
+          if (where.startsWith('worker')) {
+            const end = (crashed ? 'the parent heard: the thread failed\n' : '') + `the worker ended with ${crashed ? 1 : 3}\n`;
+            expect(plain.stdout).toBe(said + end);
+            expect(result.stdout).toBe('told 0\n' + said + end);
+            expect(result.code).toBe(0);
+            expect(messages()).toEqual(crashed ? ['the thread failed'] : []);
+          } else if (throwing) {
+            // Bun ends the main thread soon after an error thrown as the
+            // listeners for 'exit' are told, with exit code 1, as it does
+            // without the package in the first thread to end, where it tells
+            // them itself: the crash never comes.
+            expect(result.stdout).toBe('told 0\n' + said);
+            expect(result.code).toBe(1);
+            expect(result.stderr).not.toContain('error: the thread failed');
+            expect(messages()).toEqual([]);
+          } else {
+            expect(plain.stdout).toBe(said);
+            expect(result.stdout).toBe('told 0\n' + said);
+            expect(result.code).toBe(crashed ? 1 : 3);
+            expect(plain.code).toBe(result.code);
+            if (crashed) expect(result.stderr.match(/error: the thread failed/g)).toHaveLength(1);
+            expect(messages()).toEqual(crashed ? ['the thread failed'] : []);
+          }
+          expect(result.stderr.match(/error: the listener failed/g) ?? []).toHaveLength(throwing ? 1 : 0);
+        }
+      }
+    });
+
+    it("tells no listener for exit added after the thread's end failed where none listened then, and leaves process._exiting as it was, as Bun does without the package", async () => {
+      // Bun tells the listeners for 'exit' at a thread's first process.exit()
+      // and at no later one, also where none listened then, and where none
+      // do, it leaves process._exiting as it was. So does the package, in
+      // every thread: where the thread does not end after all (what
+      // process.exit() runs throws, and the app catches it), a listener
+      // added after that is not told as the thread ends later. (The package
+      // told it, in every thread.)
+      const handlers = {
+        "signal-exit's": {
+          before: `import onExit from ${signalExit};\nlet first = true;\n`,
+          after:
+            `onExit(() => { console.log('the handler runs, exiting ' + process._exiting); ` +
+            `if (first) { first = false; throw new Error('the exit handler failed'); } });\n`,
+          said: 'the handler runs, exiting false\n',
+        },
+        "the app's own process.reallyExit": {
+          before: '',
+          after:
+            `const below = process.reallyExit;\nlet first = true;\n` +
+            `process.reallyExit = function (code) { console.log('reallyExit ' + code + ', exiting ' + process._exiting); ` +
+            `if (first) { first = false; throw new Error('the exit handler failed'); } return below.call(process, code); };\n`,
+          said: 'reallyExit 0, exiting false\n',
+        },
+      };
+      const end =
+        `setTimeout(() => {\n` +
+        `  try { process.exit(0); } catch (error) { console.log('caught, exiting ' + process._exiting); }\n` +
+        `  process.on('exit', (code) => console.log('told ' + code));\n` +
+        `  setTimeout(() => process.exit(3), 20);\n` +
+        `}, 10);\n`;
+      const afterAnother = `import { Worker } from 'node:worker_threads';\nawait new Promise((resolve) => new Worker('process.exit(0)', { eval: true }).on('exit', resolve));\n`;
+      const places = {
+        'main thread': (code: string) => code,
+        'main thread after a worker': (code: string) => afterAnother + code,
+        worker: (code: string) => inAWorker(code),
+        'worker after another': (code: string) => afterAnother + inAWorker(code).replace(/^import .*\n/, ''),
+      };
+      for (const [what, { before, after, said }] of Object.entries(handlers)) {
+        for (const [where, inPlace] of Object.entries(places)) {
+          const result = await run(inPlace(before + setUp() + after + end));
+          const plain = await run(inPlace(before + after + end));
+
+          const last = what === "the app's own process.reallyExit" ? 'reallyExit 3, exiting false\n' : '';
+          const ended = where.startsWith('worker') ? 'the worker ended with 3\n' : '';
+          expect(plain.stdout).toBe(said + 'caught, exiting false\n' + last + ended);
+          expect(result.stdout).toBe(plain.stdout);
+          expect(result.code).toBe(where.startsWith('worker') ? 0 : 3);
+          expect(plain.code).toBe(result.code);
+        }
+      }
+    });
+
+    it("prints a rejection made in the program's last callback once where the app's own listener for beforeExit ends the program while its report leaves and what that runs throws, as Bun prints it once without the package", async () => {
+      // The package prints the rejection as the program begins to end
+      // itself. What the handler throws goes on as it does without the
+      // package (Bun prints it, and ends with exit code 1); where the app
+      // catches it, the program runs on, and once the rejection is handed
+      // back it ends with exit code 1, the rejection not printed again. (It
+      // was printed twice.)
+      answer.afterMs = 1500;
+      const body = (caught: boolean) =>
+        `onExit(() => { console.log('the handler runs'); throw new Error('the exit handler failed'); });\n` +
+        `let told = 0;\n` +
+        `process.on('beforeExit', () => {\n` +
+        `  told += 1;\n` +
+        `  console.log('told ' + told);\n` +
+        `  if (told > 1) return;\n` +
+        (caught
+          ? `  setTimeout(() => { try { process.exit(0); } catch (error) { console.log('caught: ' + error.message); } }, 100);\n`
+          : `  setTimeout(() => process.exit(0), 100);\n`) +
+        `});\n` +
+        `setTimeout(() => { Promise.reject(new Error('the last rejection')); }, 10);\n`;
+      const library = `import onExit from ${signalExit};\n`;
+      for (const caught of [false, true]) {
+        received = [];
+        const result = await run(library + setUp() + body(caught));
+
+        expect(result.stdout).toBe(
+          'told 1\nthe handler runs\n' + (caught ? 'caught: the exit handler failed\ntold 2\n' : ''),
+        );
+        expect(result.stderr.match(/error: the last rejection/g)).toHaveLength(1);
+        expect(result.stderr.match(/error: the exit handler failed/g) ?? []).toHaveLength(caught ? 0 : 1);
+        expect(result.code).toBe(1);
+        expect(messages()).toEqual(['the last rejection']);
+      }
+      // Bun without the package tells the listener twice, prints the
+      // rejection, and ends: what the listener started never runs.
+      const plain = await run(library + body(true));
+      expect(plain.stdout).toBe('told 1\ntold 2\n');
+      expect(plain.stderr.match(/error: the last rejection/g)).toHaveLength(1);
+      expect(plain.code).toBe(1);
+    });
+
+    it("ends with the code the program gives where its end fails and is caught after the crash it held was handed to a listener for uncaughtException that the app added while the report left", async () => {
+      // That listener takes the crash, and decides what becomes of the
+      // process (see above): the program runs on. The package then has
+      // nothing of the crash's left to do as the program ends itself, also
+      // where that end fails (a handler of signal-exit's throws, and the app
+      // catches it), and the program ends with the code it next gives.
+      answer.afterMs = 300;
+      const body =
+        `onExit(() => { console.log('the handler runs'); throw new Error('the exit handler failed'); });\n` +
+        `setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => { throw new Error('the main thread failed'); }, 10);\n` +
+        `setTimeout(() => process.on('uncaughtException', (error) => console.log('the app took: ' + error.message)), 100);\n` +
+        `setTimeout(() => { try { process.exit(0); } catch (error) { console.log('caught: ' + error.message); } }, 800);\n` +
+        `setTimeout(() => process.exit(3), 900);\n`;
+      const result = await run(`import onExit from ${signalExit};\n` + setUp() + body);
+
+      expect(result.stdout).toBe(
+        'the app took: the main thread failed\nthe handler runs\ncaught: the exit handler failed\n',
+      );
+      expect(result.code).toBe(3);
+      expect(messages()).toEqual(['the main thread failed']);
+    });
+
+    it("ends with the code the program gives where it takes every listener for exit away and ends itself in the turn of a crash, as Bun does", async () => {
+      // Bun runs the rest of a crash's turn before it ends the program over
+      // it, and so does the package (named in the README): a process.exit()
+      // there ends the program with its code, also where no listener for
+      // 'exit' is left, the package's neither.
+      const body =
+        `setTimeout(() => {\n` +
+        `  queueMicrotask(() => { process.removeAllListeners('exit'); process.exit(5); });\n` +
+        `  throw new Error('the main thread failed');\n` +
+        `}, 10);\n`;
+      const result = await run(setUp() + body);
+      const plain = await run(body);
+
+      expect(plain.code).toBe(5);
+      expect(result.code).toBe(5);
+      expect(result.stderr.match(/error: the main thread failed/g)).toHaveLength(1);
+    });
+
+    it("ends with the code the app's own listener for exit gives where the app ends the program with a process.reallyExit() call of its own while a crash's report leaves", async () => {
+      // The package tells the listeners as the app's call ends the program
+      // (see above), and the listener's process.exit(7) ends it there, with
+      // its code, as it does without the package where Bun tells it. Also in
+      // a thread that ends after another, where Bun tells it nothing. The
+      // package prints the crash. (It ended with exit code 1 there.)
+      answer.afterMs = 1500;
+      const program = (setUpHere: string, afterAWorker: boolean) =>
+        `import { Worker } from 'node:worker_threads';\n` +
+        (afterAWorker
+          ? `await new Promise((resolve) => new Worker('process.exit(0)', { eval: true }).on('exit', resolve));\n`
+          : '') +
+        setUpHere +
+        `process.on('exit', (code) => { console.log('told ' + code); process.exit(7); });\n` +
+        `setInterval(() => {}, 60000);\n` +
+        `setTimeout(() => { throw new Error('the main thread failed'); }, 10);\n` +
+        `setTimeout(() => process.reallyExit(0), 300);\n`;
+      for (const afterAWorker of [false, true]) {
+        received = [];
+        const result = await run(program(setUp(), afterAWorker));
+
+        // Bun tells the listener a second time where it is the first thread
+        // of the process to end (see above).
+        expect(result.stdout).toBe(afterAWorker ? 'told 0\n' : 'told 0\ntold 7\n');
+        expect(result.stderr.match(/error: the main thread failed/g)).toHaveLength(1);
+        expect(result.code).toBe(7);
+        expect(messages()).toEqual(['the main thread failed']);
+        expect(result.ms).toBeLessThan(1400);
+      }
+      const plain = await run(program('', false));
+      expect(plain.stdout).toBe('told 1\n');
+      expect(plain.code).toBe(7);
     });
 
     it('keeps to 120 events a minute, and still reports the crash that ends the program', async () => {
